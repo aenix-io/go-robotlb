@@ -3,6 +3,7 @@ package fakehcloud
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -165,16 +166,9 @@ func (s *Server) newBalancer(r *http.Request, req *schema.LoadBalancerCreateRequ
 		return nil, &apiError{http.StatusBadRequest, codeJSONError, err.Error()}
 	}
 
-	if req.Name == "" {
-		return nil, invalidInput("name is required")
-	}
-
-	if s.nameTaken(req.Name, 0) {
-		return nil, &apiError{http.StatusConflict, "uniqueness_error", "name is already used"}
-	}
-
-	if len(req.Services) > 0 || len(req.Targets) > 0 || req.Network != nil || req.PublicNet != nil {
-		return nil, invalidInput("the fake creates balancers without services, targets, networks or public IPs")
+	apiErr := s.checkCreate(req)
+	if apiErr != nil {
+		return nil, apiErr
 	}
 
 	lbType, ok := s.typeByName(req.LoadBalancerType.Name)
@@ -206,7 +200,36 @@ func (s *Server) newBalancer(r *http.Request, req *schema.LoadBalancerCreateRequ
 	balancer.PublicNet = publicNet(balancer.ID)
 	balancer.PublicNet.Enabled = req.PublicInterface == nil || *req.PublicInterface
 
+	if req.Network != nil {
+		apiErr = s.attach(balancer, *req.Network, nil)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+	}
+
 	return balancer, nil
+}
+
+// caller holds mu.
+func (s *Server) checkCreate(req *schema.LoadBalancerCreateRequest) *apiError {
+	switch {
+	case req.Name == "":
+		return invalidInput("name is required")
+	case s.nameTaken(req.Name, 0):
+		return &apiError{http.StatusConflict, "uniqueness_error", "name is already used"}
+	case len(req.Services) > 0 || len(req.Targets) > 0 || req.PublicNet != nil:
+		return invalidInput("the fake creates balancers without services, targets or public IPs")
+	case req.PublicInterface != nil && !*req.PublicInterface && req.Network == nil:
+		return noInterface()
+	}
+
+	return nil
+}
+
+// noInterface is the fake's answer to a change that would leave a
+// balancer with neither a public interface nor a network.
+func noInterface() *apiError {
+	return invalidInput("the load balancer would have neither a public interface nor a network")
 }
 
 func (s *Server) updateBalancer(w http.ResponseWriter, r *http.Request) {
@@ -279,6 +302,18 @@ func (s *Server) applyAction(command string, balancer *schema.LoadBalancer, body
 		return s.attachToNetwork(balancer, body)
 	case "detach_from_network":
 		return detachFromNetwork(balancer, body)
+	case "enable_public_interface":
+		balancer.PublicNet.Enabled = true
+
+		return nil
+	case "disable_public_interface":
+		if len(balancer.PrivateNet) == 0 {
+			return noInterface()
+		}
+
+		balancer.PublicNet.Enabled = false
+
+		return nil
 	case "add_service":
 		return addService(balancer, body)
 	case "update_service":
@@ -305,11 +340,9 @@ func (s *Server) balancerAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var body json.RawMessage
-
-	err := json.NewDecoder(r.Body).Decode(&body)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, codeJSONError, err.Error())
+	body, err := io.ReadAll(r.Body)
+	if err != nil || len(body) > 0 && !json.Valid(body) {
+		writeError(w, http.StatusBadRequest, codeJSONError, "the body is not JSON")
 
 		return
 	}
@@ -377,20 +410,27 @@ func (s *Server) attachToNetwork(balancer *schema.LoadBalancer, body []byte) *ap
 		return apiErr
 	}
 
-	if !slices.ContainsFunc(s.networks, func(n schema.Network) bool { return n.ID == req.Network }) {
-		return notFound("network with ID %d not found", req.Network)
+	return s.attach(balancer, req.Network, req.IP)
+}
+
+// attach attaches balancer to the network with networkID at the requested
+// address, or at one of the fake's choice when requested is nil. caller
+// holds mu.
+func (s *Server) attach(balancer *schema.LoadBalancer, networkID int64, requested *string) *apiError {
+	if !slices.ContainsFunc(s.networks, func(n schema.Network) bool { return n.ID == networkID }) {
+		return notFound("network with ID %d not found", networkID)
 	}
 
-	if slices.ContainsFunc(balancer.PrivateNet, func(n schema.LoadBalancerPrivateNet) bool { return n.Network == req.Network }) {
+	if slices.ContainsFunc(balancer.PrivateNet, func(n schema.LoadBalancerPrivateNet) bool { return n.Network == networkID }) {
 		return &apiError{http.StatusConflict, "load_balancer_already_attached", "already attached to the network"}
 	}
 
-	ip := fmt.Sprintf("10.0.%d.%d", balancer.ID/ipOctets%ipOctets, balancer.ID%ipOctets)
-	if req.IP != nil {
-		ip = *req.IP
+	address := fmt.Sprintf("10.0.%d.%d", balancer.ID/ipOctets%ipOctets, balancer.ID%ipOctets)
+	if requested != nil {
+		address = *requested
 	}
 
-	balancer.PrivateNet = append(balancer.PrivateNet, schema.LoadBalancerPrivateNet{Network: req.Network, IP: ip})
+	balancer.PrivateNet = append(balancer.PrivateNet, schema.LoadBalancerPrivateNet{Network: networkID, IP: address})
 
 	return nil
 }
@@ -406,6 +446,10 @@ func detachFromNetwork(balancer *schema.LoadBalancer, body []byte) *apiError {
 	i := slices.IndexFunc(balancer.PrivateNet, func(n schema.LoadBalancerPrivateNet) bool { return n.Network == req.Network })
 	if i < 0 {
 		return &apiError{http.StatusConflict, "load_balancer_not_attached_to_network", "not attached to the network"}
+	}
+
+	if !balancer.PublicNet.Enabled && len(balancer.PrivateNet) == 1 {
+		return noInterface()
 	}
 
 	balancer.PrivateNet = slices.Delete(balancer.PrivateNet, i, i+1)
