@@ -1,0 +1,218 @@
+suite: values schema
+templates:
+  - deployment.yaml
+tests:
+  - it: accepts the default values
+    asserts:
+      - isKind:
+          of: Deployment
+
+  # A misspelt key would otherwise be dropped without a word.
+  - it: rejects an unknown top-level key
+    set:
+      replicaCount: 2
+    asserts:
+      - failedTemplate:
+          errorPattern: replicaCount
+
+  - it: rejects an unknown key under leaderElection
+    set:
+      leaderElection:
+        enable: true
+    asserts:
+      - failedTemplate:
+          errorPattern: enable
+
+  - it: rejects an unknown key under metrics
+    set:
+      metrics:
+        servicePort: 9090
+    asserts:
+      - failedTemplate:
+          errorPattern: servicePort
+
+  - it: rejects an unknown key under serviceAccount
+    set:
+      serviceAccount:
+        annotation: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: annotation
+
+  # An umbrella chart hands its globals to every subchart.
+  - it: accepts global
+    set:
+      global:
+        imageRegistry: registry.example.com
+    asserts:
+      - isKind:
+          of: Deployment
+
+  # "1" passes the template's own replicas check, so only the schema can
+  # reject it.
+  - it: rejects replicas as a string
+    set:
+      replicas: "1"
+    asserts:
+      - failedTemplate:
+          errorPattern: replicas
+
+  - it: rejects negative replicas
+    set:
+      replicas: -1
+    asserts:
+      - failedTemplate:
+          errorPattern: replicas
+
+  - it: rejects leaderElection.enabled as a string
+    set:
+      leaderElection:
+        enabled: "true"
+    asserts:
+      - failedTemplate:
+          errorPattern: enabled
+
+  - it: rejects envs as a list
+    set:
+      envs:
+        - ROBOTLB_LOG_LEVEL=DEBUG
+    asserts:
+      - failedTemplate:
+          errorPattern: envs
+
+  - it: rejects an envs value that is a map
+    set:
+      envs:
+        ROBOTLB_LOG_LEVEL:
+          level: DEBUG
+    asserts:
+      - failedTemplate:
+          errorPattern: ROBOTLB_LOG_LEVEL
+
+  - it: rejects existingSecrets as a string
+    set:
+      existingSecrets: hcloud-token
+    asserts:
+      - failedTemplate:
+          errorPattern: existingSecrets
+
+  - it: rejects an empty Secret name in existingSecrets
+    set:
+      existingSecrets:
+        - ""
+    asserts:
+      - failedTemplate:
+          errorPattern: existingSecrets
+
+  - it: rejects image.tag as a number
+    set:
+      image:
+        tag: 1.5
+    asserts:
+      - failedTemplate:
+          errorPattern: tag
+
+  - it: rejects an unknown image.pullPolicy
+    set:
+      image:
+        pullPolicy: Sometimes
+    asserts:
+      - failedTemplate:
+          errorPattern: pullPolicy
+
+  - it: rejects a metrics.port above 65535
+    set:
+      metrics:
+        port: 70000
+    asserts:
+      - failedTemplate:
+          errorPattern: port
+
+  - it: rejects probes.port as a string
+    set:
+      probes:
+        port: "8081"
+    asserts:
+      - failedTemplate:
+          errorPattern: port
+
+  - it: rejects metrics.service.enabled as a string
+    set:
+      metrics:
+        service:
+          enabled: "true"
+    asserts:
+      - failedTemplate:
+          errorPattern: enabled
+
+  - it: rejects an unknown key under metrics.serviceMonitor
+    set:
+      metrics:
+        serviceMonitor:
+          scrapeInterval: 30s
+    asserts:
+      - failedTemplate:
+          errorPattern: scrapeInterval
+
+  - it: rejects a metrics.serviceMonitor.interval that is not a duration
+    set:
+      metrics:
+        serviceMonitor:
+          interval: 30 seconds
+    asserts:
+      - failedTemplate:
+          errorPattern: interval
+
+  - it: rejects metrics.serviceMonitor.labels as a list
+    set:
+      metrics:
+        serviceMonitor:
+          labels:
+            - release
+    asserts:
+      - failedTemplate:
+          errorPattern: labels
+
+  - it: rejects a permission without verbs
+    set:
+      serviceAccount:
+        permissions:
+          - apiGroups:
+              - ""
+            resources:
+              - services
+    asserts:
+      - failedTemplate:
+          errorPattern: verbs
+
+  - it: rejects serviceAccount.create as a string
+    set:
+      serviceAccount:
+        create: "false"
+    asserts:
+      - failedTemplate:
+          errorPattern: create
+
+  - it: rejects podAnnotations as a list
+    set:
+      podAnnotations:
+        - example.com/scrape
+    asserts:
+      - failedTemplate:
+          errorPattern: podAnnotations
+
+  - it: rejects a pod annotation value that is not a string
+    set:
+      podAnnotations:
+        example.com/scrape: true
+    asserts:
+      - failedTemplate:
+          errorPattern: podAnnotations
+
+  - it: rejects tolerations as a map
+    set:
+      tolerations:
+        key: node-role.kubernetes.io/control-plane
+    asserts:
+      - failedTemplate:
+          errorPattern: tolerations

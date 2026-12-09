@@ -1,0 +1,100 @@
+suite: ports and probes
+templates:
+  - deployment.yaml
+tests:
+  - it: serves metrics on 8080 and probes on 8081 by default
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].ports
+          value:
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+            - name: probes
+              containerPort: 8081
+              protocol: TCP
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_METRICS_BIND_ADDRESS
+            value: ":8080"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_HEALTH_PROBE_BIND_ADDRESS
+            value: ":8081"
+
+  - it: checks liveness at /healthz and readiness at /readyz on the probe port
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet
+          value:
+            path: /healthz
+            port: probes
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet
+          value:
+            path: /readyz
+            port: probes
+
+  - it: moves the metrics listener and its container port together with metrics.port
+    set:
+      metrics:
+        port: 9090
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            name: metrics
+            containerPort: 9090
+            protocol: TCP
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_METRICS_BIND_ADDRESS
+            value: ":9090"
+
+  - it: moves the probe listener and its container port together with probes.port
+    set:
+      probes:
+        port: 9091
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            name: probes
+            containerPort: 9091
+            protocol: TCP
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_HEALTH_PROBE_BIND_ADDRESS
+            value: ":9091"
+
+  # A listen address set in envs would move the listener away from the
+  # container port and the probes, so the chart owns both variables.
+  - it: refuses ROBOTLB_METRICS_BIND_ADDRESS in envs
+    set:
+      envs:
+        ROBOTLB_METRICS_BIND_ADDRESS: ":9090"
+    asserts:
+      - failedTemplate:
+          errorPattern: "ROBOTLB_METRICS_BIND_ADDRESS.*metrics\\.port"
+
+  - it: refuses ROBOTLB_HEALTH_PROBE_BIND_ADDRESS in envs
+    set:
+      envs:
+        ROBOTLB_HEALTH_PROBE_BIND_ADDRESS: ":9091"
+    asserts:
+      - failedTemplate:
+          errorPattern: "ROBOTLB_HEALTH_PROBE_BIND_ADDRESS.*probes\\.port"
+
+  - it: refuses the same port for metrics and probes
+    set:
+      metrics:
+        port: 9000
+      probes:
+        port: 9000
+    asserts:
+      - failedTemplate:
+          errorPattern: "metrics\\.port and probes\\.port"

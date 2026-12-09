@@ -1,0 +1,72 @@
+suite: metrics service
+templates:
+  - service-metrics.yaml
+tests:
+  - it: renders no metrics Service by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: exposes the metrics port through a Service with metrics.service.enabled
+    set:
+      metrics:
+        service:
+          enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Service
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-robotlb-metrics
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - equal:
+          path: spec.ports
+          value:
+            - name: metrics
+              port: 8080
+              targetPort: metrics
+              protocol: TCP
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: robotlb
+            app.kubernetes.io/instance: RELEASE-NAME
+
+  - it: labels the metrics Service as the metrics component
+    set:
+      metrics:
+        service:
+          enabled: true
+    asserts:
+      - isSubset:
+          path: metadata.labels
+          content:
+            app.kubernetes.io/name: robotlb
+            app.kubernetes.io/instance: RELEASE-NAME
+            app.kubernetes.io/component: metrics
+
+  - it: keeps the metrics Service name a DNS label for a 63-character fullname
+    set:
+      fullnameOverride: a-very-long-release-name-that-fills-the-whole-dns-label-limit-x
+      metrics:
+        service:
+          enabled: true
+    asserts:
+      - equal:
+          path: metadata.name
+          value: a-very-long-release-name-that-fills-the-whole-dns-label-metrics
+
+  - it: follows metrics.port
+    set:
+      metrics:
+        port: 9090
+        service:
+          enabled: true
+    asserts:
+      - equal:
+          path: spec.ports[0].port
+          value: 9090

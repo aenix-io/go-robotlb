@@ -1,0 +1,126 @@
+image:
+  # -- Controller image repository
+  repository: ghcr.io/aenix-io/robotlb
+  # -- Image pull policy
+  pullPolicy: IfNotPresent
+  # -- Image tag; empty runs the chart's appVersion
+  tag: ""
+
+# -- Secrets for pulling the image, as `- name: <secret>` entries
+imagePullSecrets: []
+# -- Replaces the chart name in object names
+nameOverride: ""
+# -- Replaces the whole object name prefix
+fullnameOverride: ""
+
+# -- Controller pods; more than one needs `leaderElection.enabled`
+replicas: 1
+
+leaderElection:
+  # -- Run the controller with a leader lease in the release namespace (sets `ROBOTLB_LEADER_ELECT` and `ROBOTLB_LEADER_ELECTION_NAMESPACE`, grants the lease through a namespaced Role, rolls pods instead of recreating them)
+  enabled: false
+
+# -- Controller settings as `ROBOTLB_*` environment variables, `NAME: value`. The Hetzner token belongs in a Secret listed in `existingSecrets`. The listen address and leader election variables come from `metrics.port`, `probes.port` and `leaderElection.enabled`, and are refused here.
+envs:
+  ROBOTLB_LOG_LEVEL: "INFO"
+
+# -- Secrets in the release namespace whose keys become environment variables of the controller; one of them holds `ROBOTLB_HCLOUD_TOKEN`
+existingSecrets: []
+
+serviceAccount:
+  # -- Create the ServiceAccount
+  create: true
+  # -- Mount the ServiceAccount's API token; the controller needs it to reach the API server
+  automount: true
+  # -- ServiceAccount annotations
+  annotations: {}
+  # -- ServiceAccount name; empty is the release fullname, or `default` when `create` is false
+  name: ""
+  # -- RBAC rules of the controller's ClusterRole, rendered as given. The leader lease is granted separately.
+  # @default -- Services and their status, Nodes, EndpointSlices, Events
+  permissions:
+    - apiGroups:
+        - ""
+      resources:
+        - services
+        - services/status
+      verbs:
+        - get
+        - list
+        - watch
+        - patch
+        - update
+    - apiGroups:
+        - ""
+      resources:
+        - nodes
+      verbs:
+        - get
+        - list
+        - watch
+    - apiGroups:
+        - discovery.k8s.io
+      resources:
+        - endpointslices
+      verbs:
+        - get
+        - list
+        - watch
+    - apiGroups:
+        - events.k8s.io
+      resources:
+        - events
+      verbs:
+        - create
+        - patch
+
+metrics:
+  # -- Port of the metrics endpoint; sets `ROBOTLB_METRICS_BIND_ADDRESS` and the `metrics` container port
+  port: 8080
+  service:
+    # -- Expose the metrics port through a ClusterIP Service
+    enabled: false
+  serviceMonitor:
+    # -- Create a Prometheus Operator ServiceMonitor for the metrics Service; needs `metrics.service.enabled`
+    enabled: false
+    # -- Scrape interval, such as `30s`; empty is the Prometheus default
+    interval: ""
+    # -- Labels added to the ServiceMonitor, for a Prometheus that selects monitors by label
+    labels: {}
+
+probes:
+  # -- Port of `/healthz` and `/readyz`; sets `ROBOTLB_HEALTH_PROBE_BIND_ADDRESS` and the `probes` container port
+  port: 8081
+
+# -- Pod annotations
+podAnnotations: {}
+# -- Pod labels
+podLabels: {}
+
+# -- Pod security context; set a key to null to drop a default
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+  seccompProfile:
+    type: RuntimeDefault
+
+# -- Container security context; set a key to null to drop a default
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+  readOnlyRootFilesystem: true
+
+# -- Container resources
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+
+# -- Node selector
+nodeSelector: {}
+# -- Tolerations
+tolerations: []
+# -- Affinity
+affinity: {}

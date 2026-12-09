@@ -1,0 +1,199 @@
+suite: service account and cluster RBAC
+templates:
+  - serviceaccount.yaml
+  - clusterrole.yaml
+  - clusterrolebinding.yaml
+release:
+  namespace: robotlb-system
+tests:
+  - it: creates a ServiceAccount named after the release that mounts its token
+    asserts:
+      - template: serviceaccount.yaml
+        hasDocuments:
+          count: 1
+      - template: serviceaccount.yaml
+        isKind:
+          of: ServiceAccount
+      - template: serviceaccount.yaml
+        equal:
+          path: metadata.name
+          value: RELEASE-NAME-robotlb
+      - template: serviceaccount.yaml
+        equal:
+          path: metadata.namespace
+          value: robotlb-system
+      - template: serviceaccount.yaml
+        equal:
+          path: automountServiceAccountToken
+          value: true
+      - template: serviceaccount.yaml
+        notExists:
+          path: metadata.annotations
+
+  - it: creates no ServiceAccount when serviceAccount.create is false
+    set:
+      serviceAccount:
+        create: false
+    asserts:
+      - template: serviceaccount.yaml
+        hasDocuments:
+          count: 0
+
+  - it: names, annotates and stops the token mount of the ServiceAccount from serviceAccount
+    set:
+      serviceAccount:
+        name: lb-account
+        automount: false
+        annotations:
+          example.com/owner: network
+    asserts:
+      - template: serviceaccount.yaml
+        equal:
+          path: metadata.name
+          value: lb-account
+      - template: serviceaccount.yaml
+        equal:
+          path: automountServiceAccountToken
+          value: false
+      - template: serviceaccount.yaml
+        equal:
+          path: metadata.annotations
+          value:
+            example.com/owner: network
+
+  - it: grants exactly the default permissions cluster-wide
+    asserts:
+      - template: clusterrole.yaml
+        isKind:
+          of: ClusterRole
+      - template: clusterrole.yaml
+        equal:
+          path: metadata.name
+          value: RELEASE-NAME-robotlb-cr
+      - template: clusterrole.yaml
+        equal:
+          path: rules
+          value:
+            - apiGroups:
+                - ""
+              resources:
+                - services
+                - services/status
+              verbs:
+                - get
+                - list
+                - watch
+                - patch
+                - update
+            - apiGroups:
+                - ""
+              resources:
+                - nodes
+              verbs:
+                - get
+                - list
+                - watch
+            - apiGroups:
+                - discovery.k8s.io
+              resources:
+                - endpointslices
+              verbs:
+                - get
+                - list
+                - watch
+            - apiGroups:
+                - events.k8s.io
+              resources:
+                - events
+              verbs:
+                - create
+                - patch
+
+  - it: grants exactly serviceAccount.permissions cluster-wide
+    set:
+      serviceAccount:
+        permissions:
+          - apiGroups:
+              - ""
+            resources:
+              - services
+            verbs:
+              - get
+    asserts:
+      - template: clusterrole.yaml
+        equal:
+          path: rules
+          value:
+            - apiGroups:
+                - ""
+              resources:
+                - services
+              verbs:
+                - get
+
+  # The lease grant lives in a namespaced Role; it never widens to the
+  # whole cluster.
+  - it: keeps the lease grant out of the ClusterRole with leader election on
+    set:
+      leaderElection:
+        enabled: true
+    asserts:
+      - template: clusterrole.yaml
+        notContains:
+          path: rules
+          content:
+            resources:
+              - leases
+          any: true
+
+  - it: binds the ClusterRole to the controller's ServiceAccount
+    asserts:
+      - template: clusterrolebinding.yaml
+        isKind:
+          of: ClusterRoleBinding
+      - template: clusterrolebinding.yaml
+        equal:
+          path: metadata.name
+          value: RELEASE-NAME-robotlb-crb
+      - template: clusterrolebinding.yaml
+        equal:
+          path: roleRef
+          value:
+            apiGroup: rbac.authorization.k8s.io
+            kind: ClusterRole
+            name: RELEASE-NAME-robotlb-cr
+      - template: clusterrolebinding.yaml
+        equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: RELEASE-NAME-robotlb
+              namespace: robotlb-system
+
+  - it: binds the ClusterRole to serviceAccount.name when it creates no ServiceAccount
+    set:
+      serviceAccount:
+        create: false
+        name: existing-account
+    asserts:
+      - template: clusterrolebinding.yaml
+        equal:
+          path: subjects[0].name
+          value: existing-account
+
+  - it: names the ClusterRole and its binding after fullnameOverride
+    set:
+      fullnameOverride: lb-controller
+    asserts:
+      - template: clusterrole.yaml
+        equal:
+          path: metadata.name
+          value: lb-controller-cr
+      - template: clusterrolebinding.yaml
+        equal:
+          path: metadata.name
+          value: lb-controller-crb
+      - template: clusterrolebinding.yaml
+        equal:
+          path: roleRef.name
+          value: lb-controller-cr

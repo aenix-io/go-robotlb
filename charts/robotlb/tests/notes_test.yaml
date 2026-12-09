@@ -1,0 +1,35 @@
+suite: install notes
+templates:
+  - NOTES.txt
+tests:
+  - it: tells how to supply the token when no Secret is listed
+    asserts:
+      - matchRegexRaw:
+          pattern: "existingSecrets"
+      - matchRegexRaw:
+          pattern: "ROBOTLB_HCLOUD_TOKEN"
+
+  - it: tells how to supply the token when envs is null
+    set:
+      envs: null
+    asserts:
+      - matchRegexRaw:
+          pattern: "existingSecrets"
+
+  - it: says nothing about the token when a Secret is listed
+    set:
+      existingSecrets:
+        - hcloud-token
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "ROBOTLB_HCLOUD_TOKEN"
+
+  - it: warns that a token in envs is stored in plain text
+    set:
+      envs:
+        ROBOTLB_HCLOUD_TOKEN: plain-text-token
+    asserts:
+      - matchRegexRaw:
+          pattern: "plain text"
+      - notMatchRegexRaw:
+          pattern: "plain-text-token"

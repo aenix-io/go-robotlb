@@ -1,0 +1,303 @@
+suite: deployment
+templates:
+  - deployment.yaml
+tests:
+  - it: renders one Deployment named after the release that runs the robotlb binary
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Deployment
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-robotlb
+      - equal:
+          path: spec.replicas
+          value: 1
+      - lengthEqual:
+          path: spec.template.spec.containers
+          count: 1
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value:
+            - /usr/local/bin/robotlb
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: RELEASE-NAME-robotlb
+
+  - it: selects its pods by the name and instance labels
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: robotlb
+            app.kubernetes.io/instance: RELEASE-NAME
+      - isSubset:
+          path: spec.template.metadata.labels
+          content:
+            app.kubernetes.io/name: robotlb
+            app.kubernetes.io/instance: RELEASE-NAME
+
+  - it: runs the image of the chart's appVersion by default
+    chart:
+      appVersion: 1.2.3
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/aenix-io/robotlb:1.2.3
+      - equal:
+          path: spec.template.spec.containers[0].imagePullPolicy
+          value: IfNotPresent
+
+  - it: runs image.repository at image.tag with image.pullPolicy
+    set:
+      image:
+        repository: registry.example.com/robotlb
+        tag: v9.9.9
+        pullPolicy: Always
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example.com/robotlb:v9.9.9
+      - equal:
+          path: spec.template.spec.containers[0].imagePullPolicy
+          value: Always
+
+  - it: pulls with no image pull secret by default
+    asserts:
+      - notExists:
+          path: spec.template.spec.imagePullSecrets
+
+  - it: pulls with the secrets in imagePullSecrets
+    set:
+      imagePullSecrets:
+        - name: registry-credentials
+    asserts:
+      - equal:
+          path: spec.template.spec.imagePullSecrets
+          value:
+            - name: registry-credentials
+
+  - it: names its objects after nameOverride
+    set:
+      nameOverride: balancer
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-balancer
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/name"]
+          value: balancer
+
+  - it: names its objects after fullnameOverride
+    set:
+      fullnameOverride: lb-controller
+    asserts:
+      - equal:
+          path: metadata.name
+          value: lb-controller
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: lb-controller
+
+  - it: does not repeat the chart name when the release name contains it
+    release:
+      name: robotlb
+    asserts:
+      - equal:
+          path: metadata.name
+          value: robotlb
+
+  # envs is the plain container environment; ROBOTLB_LOG_LEVEL is its one
+  # default.
+  - it: sets the log level to INFO by default
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_LOG_LEVEL
+            value: INFO
+
+  - it: renders every envs entry as a plain environment variable
+    set:
+      envs:
+        ROBOTLB_LOG_LEVEL: DEBUG
+        ROBOTLB_DEFAULT_LB_LOCATION: fsn1
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_LOG_LEVEL
+            value: DEBUG
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_DEFAULT_LB_LOCATION
+            value: fsn1
+
+  # values.yaml numbers arrive as float64, which Go formats as 3.1536e+07
+  # past six digits; the controller accepts only decimal integers.
+  - it: renders an unquoted integer from a values file in decimal
+    values:
+      - values/unquoted-numbers.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_RESYNC_INTERVAL
+            value: "31536000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_DEFAULT_LB_RETRIES
+            value: "3"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_IPV6_INGRESS
+            value: "true"
+
+  # A values file may leave a variable empty with "NAME:", which YAML
+  # reads as null.
+  - it: renders an envs entry without a value as an empty variable
+    values:
+      - values/null-env.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_DEFAULT_NETWORK
+            value: ""
+
+  # Helm deletes a null key that has a default instead of passing null on.
+  - it: drops the log level when it is written without a value
+    values:
+      - values/null-log-level.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_LOG_LEVEL
+          any: true
+
+  - it: drops the default log level when envs is null
+    set:
+      envs: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_LOG_LEVEL
+          any: true
+
+  - it: reads environment from no Secret by default
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].envFrom
+
+  - it: reads the environment of every Secret in existingSecrets
+    set:
+      existingSecrets:
+        - hcloud-token
+        - robotlb-extra
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].envFrom
+          value:
+            - secretRef:
+                name: hcloud-token
+            - secretRef:
+                name: robotlb-extra
+
+  - it: never puts the Hetzner token in the plain environment
+    set:
+      existingSecrets:
+        - hcloud-token
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_HCLOUD_TOKEN
+          any: true
+
+  - it: runs under the ServiceAccount in serviceAccount.name
+    set:
+      serviceAccount:
+        name: existing-account
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: existing-account
+
+  - it: runs under the namespace's default ServiceAccount when it creates none and names none
+    set:
+      serviceAccount:
+        create: false
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: default
+
+  - it: annotates and labels its pods with podAnnotations and podLabels
+    set:
+      podAnnotations:
+        example.com/scrape: "true"
+      podLabels:
+        team: network
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations
+          value:
+            example.com/scrape: "true"
+      - isSubset:
+          path: spec.template.metadata.labels
+          content:
+            team: network
+            app.kubernetes.io/name: robotlb
+
+  - it: puts no annotation on its pods by default
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: schedules with nodeSelector, tolerations and affinity
+    set:
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/arch
+                    operator: In
+                    values:
+                      - arm64
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector
+          value:
+            node-role.kubernetes.io/control-plane: ""
+      - equal:
+          path: spec.template.spec.tolerations
+          value:
+            - key: node-role.kubernetes.io/control-plane
+              operator: Exists
+              effect: NoSchedule
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].values
+          value:
+            - arm64
+
+  - it: sets no scheduling constraint by default
+    asserts:
+      - notExists:
+          path: spec.template.spec.nodeSelector
+      - notExists:
+          path: spec.template.spec.tolerations
+      - notExists:
+          path: spec.template.spec.affinity

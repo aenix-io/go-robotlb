@@ -1,0 +1,86 @@
+# robotlb
+
+Hetzner Cloud Load Balancers for LoadBalancer Services on bare-metal Hetzner nodes
+
+**Homepage:** <https://github.com/aenix-io/go-robotlb>
+
+The chart runs the go-robotlb controller as a Deployment with its own ServiceAccount, a ClusterRole `<fullname>-cr` and a ClusterRoleBinding `<fullname>-crb`. It reads the values keys of robotlb's chart, so a values file written for that chart keeps working. Keys the chart does not know are rejected.
+
+## Installing
+
+The controller reads the Hetzner Cloud API token from `ROBOTLB_HCLOUD_TOKEN`. Keep it in a Secret and list the Secret in `existingSecrets`; every key of a listed Secret becomes an environment variable of the controller. A variable set in `envs` or by the chart wins over a Secret key of the same name, since Kubernetes puts `env` above `envFrom`. The chart never creates a Secret.
+
+```bash
+kubectl create namespace robotlb-system
+kubectl create secret generic hcloud-token --namespace robotlb-system \
+  --from-literal=ROBOTLB_HCLOUD_TOKEN=<token>
+helm install robotlb ./charts/robotlb --namespace robotlb-system \
+  --set 'existingSecrets[0]=hcloud-token'
+```
+
+With `serviceAccount.create` false the chart still renders the ClusterRole and its binding, for the ServiceAccount named in `serviceAccount.name`, or the namespace's `default` ServiceAccount when the name is empty.
+
+The image tag defaults to the chart's `appVersion`. In a checkout `version` and `appVersion` are the placeholder `0.0.0`, set at release, so set `image.repository` and `image.tag` to an image that exists.
+
+## Controller settings
+
+Every controller flag has an environment variable: `--default-lb-type` is `ROBOTLB_DEFAULT_LB_TYPE`, and `robotlb --help` lists the flags. Set them in `envs`:
+
+```yaml
+envs:
+  ROBOTLB_LOG_LEVEL: "INFO"
+  ROBOTLB_DEFAULT_LB_LOCATION: "fsn1"
+  ROBOTLB_RESYNC_INTERVAL: 600
+```
+
+Integers may be left unquoted; the chart writes them out in decimal. Quote other values: YAML reads a bare `on`, `off`, `yes` or `no` as a boolean, so `ROBOTLB_LOG_LEVEL: off` would arrive as `false`. A variable written without a value, `NAME:`, is set to an empty string. `ROBOTLB_LOG_LEVEL` is the exception, because it has a default in this chart: Helm drops a null key that has a default, and the controller falls back to its own default. Four variables belong to the chart and are refused in `envs`: `ROBOTLB_METRICS_BIND_ADDRESS` comes from `metrics.port`, `ROBOTLB_HEALTH_PROBE_BIND_ADDRESS` from `probes.port`, and `ROBOTLB_LEADER_ELECT` and `ROBOTLB_LEADER_ELECTION_NAMESPACE` from `leaderElection.enabled`. Each port also sets the container port of the same name, which the probes and the metrics Service use.
+
+## Replicas and leader election
+
+With `leaderElection.enabled` false, the default, the chart refuses `replicas` above 1 and replaces the pod with the `Recreate` strategy, so two controllers never act on the same balancers.
+
+With `leaderElection.enabled` true, the controller holds a lease in the release namespace before it reconciles. The chart grants the lease verbs, and the event verbs leader election uses, through a Role and RoleBinding in that namespace, whatever `serviceAccount.permissions` holds. It rolls the pods with `RollingUpdate` and accepts any number of replicas.
+
+A release installed with Helm 4 is upgraded with server-side apply, which keeps the rolling update values the API server filled in. If its Deployment used `RollingUpdate` without its own `maxSurge` and `maxUnavailable`, for example in a release of another chart, the first upgrade to this chart with leader election off fails with `spec.strategy.rollingUpdate: Forbidden`. Run that upgrade with `--server-side=false`; Helm applies later upgrades of the release the same way.
+
+## Metrics
+
+The controller serves Prometheus metrics at `/metrics` on `metrics.port`. `metrics.service.enabled` puts a ClusterIP Service in front of it, and `metrics.serviceMonitor.enabled` adds a Prometheus Operator ServiceMonitor for that Service, so the ServiceMonitor needs the Service. Without these values the chart renders neither.
+
+## Security defaults
+
+The pod runs as user 65534 with `runAsNonRoot` and the `RuntimeDefault` seccomp profile; the container has a read-only root filesystem, no privilege escalation and no capabilities. A key set in `podSecurityContext` or `securityContext` replaces that default, and a key set to `null` removes it. The container requests 10m CPU and 32Mi memory and has no limits. `resources` merges with this default the same way, so a memory limit below 32Mi needs a lower request too.
+
+## Values
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| affinity | object | `{}` | Affinity |
+| envs | object | `{"ROBOTLB_LOG_LEVEL":"INFO"}` | Controller settings as `ROBOTLB_*` environment variables, `NAME: value`. The Hetzner token belongs in a Secret listed in `existingSecrets`. The listen address and leader election variables come from `metrics.port`, `probes.port` and `leaderElection.enabled`, and are refused here. |
+| existingSecrets | list | `[]` | Secrets in the release namespace whose keys become environment variables of the controller; one of them holds `ROBOTLB_HCLOUD_TOKEN` |
+| fullnameOverride | string | `""` | Replaces the whole object name prefix |
+| image.pullPolicy | string | `"IfNotPresent"` | Image pull policy |
+| image.repository | string | `"ghcr.io/aenix-io/robotlb"` | Controller image repository |
+| image.tag | string | `""` | Image tag; empty runs the chart's appVersion |
+| imagePullSecrets | list | `[]` | Secrets for pulling the image, as `- name: <secret>` entries |
+| leaderElection.enabled | bool | `false` | Run the controller with a leader lease in the release namespace (sets `ROBOTLB_LEADER_ELECT` and `ROBOTLB_LEADER_ELECTION_NAMESPACE`, grants the lease through a namespaced Role, rolls pods instead of recreating them) |
+| metrics.port | int | `8080` | Port of the metrics endpoint; sets `ROBOTLB_METRICS_BIND_ADDRESS` and the `metrics` container port |
+| metrics.service.enabled | bool | `false` | Expose the metrics port through a ClusterIP Service |
+| metrics.serviceMonitor.enabled | bool | `false` | Create a Prometheus Operator ServiceMonitor for the metrics Service; needs `metrics.service.enabled` |
+| metrics.serviceMonitor.interval | string | `""` | Scrape interval, such as `30s`; empty is the Prometheus default |
+| metrics.serviceMonitor.labels | object | `{}` | Labels added to the ServiceMonitor, for a Prometheus that selects monitors by label |
+| nameOverride | string | `""` | Replaces the chart name in object names |
+| nodeSelector | object | `{}` | Node selector |
+| podAnnotations | object | `{}` | Pod annotations |
+| podLabels | object | `{}` | Pod labels |
+| podSecurityContext | object | `{"runAsNonRoot":true,"runAsUser":65534,"seccompProfile":{"type":"RuntimeDefault"}}` | Pod security context; set a key to null to drop a default |
+| probes.port | int | `8081` | Port of `/healthz` and `/readyz`; sets `ROBOTLB_HEALTH_PROBE_BIND_ADDRESS` and the `probes` container port |
+| replicas | int | `1` | Controller pods; more than one needs `leaderElection.enabled` |
+| resources | object | `{"requests":{"cpu":"10m","memory":"32Mi"}}` | Container resources |
+| securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"readOnlyRootFilesystem":true}` | Container security context; set a key to null to drop a default |
+| serviceAccount.annotations | object | `{}` | ServiceAccount annotations |
+| serviceAccount.automount | bool | `true` | Mount the ServiceAccount's API token; the controller needs it to reach the API server |
+| serviceAccount.create | bool | `true` | Create the ServiceAccount |
+| serviceAccount.name | string | `""` | ServiceAccount name; empty is the release fullname, or `default` when `create` is false |
+| serviceAccount.permissions | list | Services and their status, Nodes, EndpointSlices, Events | RBAC rules of the controller's ClusterRole, rendered as given. The leader lease is granted separately. |
+| tolerations | list | `[]` | Tolerations |

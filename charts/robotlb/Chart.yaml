@@ -1,0 +1,27 @@
+annotations:
+  artifacthub.io/category: networking
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/links: |
+    - name: Chart Source
+      url: https://github.com/aenix-io/go-robotlb/tree/main/charts/robotlb
+apiVersion: v2
+name: robotlb
+description: Hetzner Cloud Load Balancers for LoadBalancer Services on bare-metal Hetzner nodes
+type: application
+# version and appVersion are stamped at release.
+version: 0.0.0
+appVersion: "0.0.0"
+icon: https://avatars.githubusercontent.com/u/150755121
+home: https://github.com/aenix-io/go-robotlb
+keywords:
+  - hetzner
+  - load-balancer
+  - bare-metal
+  - kubernetes
+  - controller
+maintainers:
+  - name: lexfrei
+    email: f@lex.la
+    url: https://github.com/lexfrei
+sources:
+  - https://github.com/aenix-io/go-robotlb
