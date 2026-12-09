@@ -3,6 +3,7 @@ package hetzner
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/cockroachdb/errors"
@@ -129,16 +130,62 @@ type Balancers interface {
 	MaxTargets(ctx context.Context, lbType string) (int, error)
 }
 
+// Clock is the time source of a Client: the rate limit gate reads Now, and
+// the retries of temporary errors wait with Sleep.
+type Clock interface {
+	Now() time.Time
+	Sleep(ctx context.Context, d time.Duration) error
+}
+
+// Option configures a Client.
+type Option func(*options)
+
+type options struct {
+	endpoint    string
+	version     string
+	clock       Clock
+	logger      *slog.Logger
+	pollBackoff hcloud.BackoffFunc
+}
+
+// WithEndpoint sends the requests to endpoint instead of the Hetzner Cloud
+// API.
+func WithEndpoint(endpoint string) Option {
+	return func(o *options) { o.endpoint = endpoint }
+}
+
+// WithVersion reports version in the User-Agent of every request.
+func WithVersion(version string) Option {
+	return func(o *options) { o.version = version }
+}
+
+// WithClock replaces the wall clock.
+func WithClock(clock Clock) Option {
+	return func(o *options) { o.clock = clock }
+}
+
+// WithLogger logs to logger instead of slog.Default().
+func WithLogger(logger *slog.Logger) Option {
+	return func(o *options) { o.logger = logger }
+}
+
 // Client implements Balancers with hcloud-go.
 type Client struct {
-	hcloud *hcloud.Client
+	options options
 }
 
 var _ Balancers = (*Client)(nil)
 
-// New returns a Client that calls Hetzner Cloud through client.
-func New(client *hcloud.Client) *Client {
-	return &Client{hcloud: client}
+// New returns a Client that calls Hetzner Cloud with token.
+//
+//nolint:revive // the stub keeps the parameter name its implementation uses
+func New(token string, opts ...Option) *Client {
+	client := &Client{}
+	for _, opt := range opts {
+		opt(&client.options)
+	}
+
+	return client
 }
 
 // Reconcile is a stub.

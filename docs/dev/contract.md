@@ -59,33 +59,33 @@ A release never gets stuck: it completes when the annotations do not parse, when
 
 Status: pending (phase 3)
 
-Tests: none
+Tests: `TestReleaseDeletesEveryBalancerLabelledWithTheServiceUID`, `TestReleaseWithoutABalancerSucceeds`, `TestReleaseStillDeletesTheOtherBalancersWhenOneCannotBeDeleted`
 
 ## O. Balancer ownership and names
 
 ### M-O1
 
-The balancer of a service is found by the `robotlb/service-uid` label and created with it. Without the `robotlb/balancer` annotation its name is `<service>.<namespace>`, prefixed with `<cluster>.` when a cluster name is set; a name longer than 128 characters is cut and ends in `-` and the 16 hex digits of the FNV-1a 64 hash of the whole name (vectors `""`, `"a"`, `"foobar"`).
+The balancer of a service is found by the `robotlb/service-uid` label and created with it. Without the `robotlb/balancer` annotation its name is `<service>.<namespace>`, prefixed with `<cluster>.` when a cluster name is set; a name longer than 128 characters is cut and ends in `-` and the 16 hex digits of the FNV-1a 64 hash of the whole name (vectors `""`, `"a"`, `"foobar"`). The `robotlb/balancer` name is used as is. The legacy name is the bare service name, without the cluster name; a service with the `robotlb/balancer` annotation has none. Several balancers carrying the label are an error and none of them is changed. When a later step fails, the reconcile still returns the balancer it found.
 
 Status: pending (phase 2a)
 
-Tests: none
+Tests: `TestDefaultNameIsServiceDotNamespaceAndTheLegacyNameIsTheService`, `TestDefaultNameStartsWithTheClusterNameWhenOneIsSet`, `TestExplicitNameIsUsedAsIsWithoutClusterNameOrLegacyName`, `TestDefaultNameOfExactly128CharactersIsKept`, `TestDefaultNameLongerThan128CharactersEndsInTheHashOfTheWholeName`, `TestDefaultNamesThatShareTheFirst111CharactersStayDistinct`, `TestHashIsFNV1a64InSixteenLowercaseHexDigits`, `TestServiceWithoutABalancerGetsOneCreatedWithItsNameLabelTypeLocationAndAlgorithm`, `TestBalancerLabelledWithTheServiceUIDIsUsedWhateverItsName`, `TestSeveralBalancersLabelledWithTheServiceUIDAreAnErrorAndGetNoChange`, `TestResultCarriesTheBalancerIDNameAndAddresses`
 
 ### M-O2
 
-An unlabelled balancer under the legacy name or the default name is adopted when all its targets are IPs and at least one of them is a node of the service. Adoption keeps its name and its other labels.
+An unlabelled balancer under the legacy name or the default name is adopted when all its targets are IPs and at least one of them is a node of the service. Adoption keeps its name and its other labels. The legacy name is tried before the default name.
 
 Status: pending (phase 2a)
 
-Tests: none
+Tests: `TestUnlabelledBalancerUnderTheNameIsAdoptedKeepingItsNameAndLabels`, `TestUnlabelledBalancerUnderTheLegacyNameIsAdoptedKeepingItsName`, `TestLegacyNameIsTriedBeforeTheName`
 
 ### N-O1
 
-A balancer without this service's UID label is never deleted or changed; the lookup for a release never goes by name.
+A balancer without this service's UID label is never deleted or changed, except that adoption (M-O2) adds the label to it; the lookup for a release never goes by name.
 
 Status: pending (phase 2a)
 
-Tests: none
+Tests: `TestReleaseNeverLooksUpOrDeletesABalancerByName`, `TestReleaseDeletesEveryBalancerLabelledWithTheServiceUID`, `TestBalancerUnderTheNameLabelledForAnotherServiceIsForeignAndNamesItsOwner`, `TestBalancerUnderTheLegacyNameLabelledForAnotherServiceIsSkipped`, `TestBalancerWithServerOrLabelSelectorTargetsIsNotAdopted`, `TestBalancerWhoseTargetsAreNotNodesOfTheServiceIsNotAdopted`, `TestUnlabelledBalancerIsNotAdoptedOrSkippedWhileTheServiceHasNoNodes`, `TestUnrecognisedBalancerUnderTheLegacyNameIsSkipped`, `TestTwoBalancersUnderTheNameAreAnErrorAndGetNoChange`, `TestEmptyNameNeverAdoptsTheBalancersAnEmptyNameFilterLists`, `TestLegacyNameIsTriedBeforeTheName`
 
 ### N-O2
 
@@ -93,7 +93,7 @@ A balancer labelled with another UID is never taken, even when its name matches;
 
 Status: pending (phase 2a, phase 3 for the event)
 
-Tests: none
+Tests: `TestBalancerUnderTheNameLabelledForAnotherServiceIsForeignAndNamesItsOwner`, `TestBalancerUnderTheLegacyNameLabelledForAnotherServiceIsSkipped`, `TestTwoServicesNeverShareABalancer`
 
 ### N-O3
 
@@ -101,15 +101,15 @@ A balancer is not adopted when it has server or label_selector targets, when its
 
 Status: pending (phase 2a)
 
-Tests: none
+Tests: `TestBalancerWithServerOrLabelSelectorTargetsIsNotAdopted`, `TestBalancerWhoseTargetsAreNotNodesOfTheServiceIsNotAdopted`, `TestUnlabelledBalancerIsNotAdoptedOrSkippedWhileTheServiceHasNoNodes`, `TestUnrecognisedBalancerUnderTheLegacyNameIsSkipped`
 
 ### N-O4
 
-Once created, a balancer is never renamed and never changes location, even when the annotations change.
+Once created, a balancer is never renamed, never changes location and never has its public interface turned on or off, even when the annotations change.
 
 Status: pending (phase 2a)
 
-Tests: none
+Tests: `TestExistingBalancerIsNeverRenamedMovedOrGivenAPublicInterface`, `TestBalancerLabelledWithTheServiceUIDIsUsedWhateverItsName`, `TestUnlabelledBalancerUnderTheNameIsAdoptedKeepingItsNameAndLabels`, `TestUnlabelledBalancerUnderTheLegacyNameIsAdoptedKeepingItsName`
 
 ### N-O5
 
@@ -117,7 +117,7 @@ Two services never share one balancer.
 
 Status: pending (phase 2a)
 
-Tests: none
+Tests: `TestTwoServicesNeverShareABalancer`, `TestBalancerUnderTheNameLabelledForAnotherServiceIsForeignAndNamesItsOwner`
 
 ## C. Targets
 
@@ -143,7 +143,15 @@ Targets are sorted as strings, deduplicated, and cut to the limit of the balance
 
 Status: pending (phase 2b, phase 2a for the limit)
 
-Tests: none
+Tests: `TestTargetsAreSortedDeduplicatedAndCutToTheLimitOfTheWantedType`, `TestMaxTargetsReturnsTheTargetLimitOfTheBalancerType`, `TestMaxTargetsOfAnUnknownTypeIsAnErrorNamingIt`
+
+### M-C4
+
+The IP targets of a balancer become the planned ones: the others are removed and the missing ones added, and `target_already_defined` counts as added. A target Hetzner rejects for good is logged and skipped while the rest are still added, and the reconcile reports targets as missing; when none of a non-empty plan is present, the reconcile fails. Any other error on a target, the rate limit included, ends the reconcile.
+
+Status: pending (phase 2a)
+
+Tests: `TestIPTargetsNotPlannedAreRemovedAndMissingOnesAdded`, `TestTargetAlreadyDefinedCountsAsPresent`, `TestTargetRejectedWithAPermanentErrorIsLoggedAndSkipped`, `TestReconcileFailsWhenNoPlannedTargetIsPresent`, `TestEmptyTargetSetRemovesEveryIPTargetAndSucceeds`, `TestA429OnATargetEndsTheReconcileWithThePauseInsteadOfSkippingIt`, `TestTemporaryErrorOnATargetEndsTheReconcileAfterTheRetriesInsteadOfSkippingIt`
 
 ### N-C1
 
@@ -167,7 +175,7 @@ Server and label_selector targets of a balancer are never removed.
 
 Status: pending (phase 2a)
 
-Tests: none
+Tests: `TestServerAndLabelSelectorTargetsAreNeverRemoved`
 
 ### N-C4
 
@@ -183,25 +191,25 @@ Past the limit, the set of targets is the same from one reconcile to the next, a
 
 Status: pending (phase 2b)
 
-Tests: none
+Tests: `TestTargetsPastTheLimitStayTheSameFromOneReconcileToTheNext`, `TestTargetsAreSortedDeduplicatedAndCutToTheLimitOfTheWantedType`
 
 ## L. Balancer settings
 
 ### M-L1
 
-Each TCP port becomes a balancer service forwarding to its nodePort. The health check follows the external traffic policy and the flags: `Local` checks the `healthCheckNodePort` over HTTP at `/healthz`, or the nodePort over TCP with `local-health-check=nodeport`; `Cluster` checks the nodePort over TCP, or port 10256 over HTTP at `/healthz` with `cluster-healthz`. PROXY protocol follows the annotation and the default. With PROXY protocol the status `ipMode` is `Proxy`, and the `robotlb/ip-mode` annotation overrides it.
+Each TCP port becomes a balancer service forwarding to its nodePort. The health check follows the external traffic policy and the flags: `Local` checks the `healthCheckNodePort` over HTTP at `/healthz`, or the nodePort over TCP with `local-health-check=nodeport`; `Cluster` checks the nodePort over TCP, or port 10256 over HTTP at `/healthz` with `cluster-healthz`. PROXY protocol follows the annotation and the default. With PROXY protocol the status `ipMode` is `Proxy`, and the `robotlb/ip-mode` annotation overrides it. Two services on one listen port are rejected before any request.
 
 Status: pending (phase 3)
 
-Tests: none
+Tests: `TestMissingServicesAreAddedWithTheirHealthChecks`, `TestServiceOnAWantedPortThatDiffersIsUpdatedNeverDeletedOrAddedAgain`, `TestTwoServicesOnOneListenPortAreAnErrorBeforeAnyRequest`
 
 ### M-L2
 
-Changes of algorithm and type are applied; the balancer is attached to or detached from a network according to `robotlb/lb-network` and `robotlb/lb-private-ip`; `robotlb/lb-network: ""` turns the default network off for the service.
+Changes of algorithm and type are applied; the balancer is attached to or detached from a network according to `robotlb/lb-network` and `robotlb/lb-private-ip`; `robotlb/lb-network: ""` turns the default network off for the service. Algorithm, type, network, services and targets converge in that order. A network that does not exist or whose name several networks share is an error, and so is a private IP that does not parse; a private IP without a network is ignored.
 
 Status: pending (phase 2a)
 
-Tests: none
+Tests: `TestAlgorithmAndTypeChangesAreApplied`, `TestBalancerIsAttachedToTheWantedNetworkWithTheRequestedIP`, `TestBalancerIsAttachedWithAnAddressHetznerPicksWhenNoIPIsRequested`, `TestBalancerIsDetachedFromEveryNetworkThatIsNotWanted`, `TestBalancerAttachedWithAnotherIPIsAttachedAgainOnceTheDetachFinished`, `TestNetworkThatIsMissingOrAmbiguousIsAnErrorNamingIt`, `TestPrivateIPWithoutANetworkIsIgnored`, `TestSettingsConvergeInTheOrderAlgorithmTypeNetworkServicesTargets`
 
 ### N-L1
 
@@ -217,7 +225,7 @@ A balancer service on a port that is still wanted is never deleted, and no servi
 
 Status: pending (phase 2a)
 
-Tests: none
+Tests: `TestServiceOnAWantedPortThatDiffersIsUpdatedNeverDeletedOrAddedAgain`, `TestServicesOnUnwantedPortsAreDeleted`
 
 ### N-L3
 
@@ -225,7 +233,7 @@ A wanted network attached with a matching IP is never detached.
 
 Status: pending (phase 2a)
 
-Tests: none
+Tests: `TestWantedNetworkAttachedWithTheRequestedIPIsNeverDetached`, `TestBalancerIsDetachedFromEveryNetworkThatIsNotWanted`
 
 ### N-L4
 
@@ -233,7 +241,7 @@ A balancer that already matches gets no mutating call.
 
 Status: pending (phase 2a)
 
-Tests: none
+Tests: `TestBalancerThatAlreadyMatchesGetsNoMutatingCall`, `TestBalancerLabelledWithTheServiceUIDIsUsedWhateverItsName`, `TestWantedNetworkAttachedWithTheRequestedIPIsNeverDetached`, `TestPrivateIPWithoutANetworkIsIgnored`, `TestTargetsPastTheLimitStayTheSameFromOneReconcileToTheNext`
 
 ### N-L5
 
@@ -247,11 +255,11 @@ Tests: none
 
 ### M-H1
 
-Within the resync interval, a reconcile whose fingerprint is unchanged makes no request; after a failed reconcile or once the resync interval has passed, the memo does not skip. `locked`, `conflict`, `robot_unavailable` and 5xx answers are retried at most twice, after 1s and 2s. A 429 closes the gate, the pause follows the rate limit headers, and services are spread over it.
+Within the resync interval, a reconcile whose fingerprint is unchanged makes no request; after a failed reconcile or once the resync interval has passed, the memo does not skip. `locked`, `conflict`, `robot_unavailable` and 5xx answers are retried at most twice, after 1s and 2s. A 429 closes the gate, the pause follows the rate limit headers, and services are spread over it. The pause waits for 60 requests of the hourly budget, between 10 seconds and 16 minutes; without usable headers it starts at a minute and doubles per consecutive closure up to 16 minutes.
 
 Status: pending (phase 2a, phase 2b for the memo)
 
-Tests: none
+Tests: `TestTemporaryErrorsAreRetriedTwiceAfterOneAndTwoSeconds`, `TestTemporaryErrorIsGivenUpAfterTwoRetries`, `TestCreateLabelUpdateAndDeleteAreRetriedOnTemporaryErrors`, `TestA429AbortsTheReconcileAtOnceWithThePauseOfTheRateLimit`, `TestGateClosesOnA429AndFailsLaterRequestsWithoutSendingThem`, `TestGateOpensAgainOnceThePauseHasPassed`, `TestPauseWaitsForSixtyRequestsOfTheHourlyBudget`, `TestPauseStaysBetweenTenSecondsAndSixteenMinutes`, `TestPauseWithoutUsableHeadersStartsAtAMinuteAndDoublesPerClosureUpToSixteenMinutes`, `TestFallbackPauseStartsShortAgainAfterAQuietPeriodAsLongAsTheLastPause`, `TestFallbackPauseKeepsDoublingWithinAQuietPeriodShorterThanTheLastPause`, `TestA429ThatArrivesWhileTheGateIsClosedDoesNotLengthenThePause`, `TestSpreadAddsADeterministicDelayBelowAQuarterOfTheWait`, `TestServerErrorsWithoutAJSONBodyAreRetriedToo`
 
 ### N-H1
 
@@ -259,7 +267,7 @@ While the gate is closed no request reaches Hetzner, hcloud-go's own retries inc
 
 Status: pending (phase 2a)
 
-Tests: none
+Tests: `TestHCloudRetriesSendNothingWhileTheGateIsClosed`, `TestGateClosesOnA429AndFailsLaterRequestsWithoutSendingThem`, `TestNoRequestReachesHetznerWhileTheRateLimitPauseLasts`
 
 ### N-H2
 
@@ -267,7 +275,7 @@ Permanent 4xx answers (`invalid_input`, `protected`, 404) are not retried within
 
 Status: pending (phase 2a)
 
-Tests: none
+Tests: `TestPermanentErrorsAreNotRetried`, `TestClientErrorsWithoutAJSONBodyAreNotRetried`
 
 ### N-H3
 
@@ -275,7 +283,7 @@ The pause is not the time until `RateLimit-Reset`.
 
 Status: pending (phase 2a)
 
-Tests: none
+Tests: `TestPauseIsNotTheTimeUntilRateLimitReset`
 
 ### N-H4
 
@@ -291,7 +299,7 @@ The Hetzner token never appears in logs, events or error texts.
 
 Status: pending (phase 2a and phase 3: Hetzner errors, events and reconcile logs)
 
-Tests: `TestHCloudTokenIsNotInConfigurationErrors`, `TestHCloudTokenIsNotInFormattedOrLoggedConfiguration`, `TestStartupLogNamesTheVersionAndHidesTheHCloudToken`
+Tests: `TestHCloudTokenIsNotInConfigurationErrors`, `TestHCloudTokenIsNotInFormattedOrLoggedConfiguration`, `TestStartupLogNamesTheVersionAndHidesTheHCloudToken`, `TestHetznerTokenIsNeverInErrorsOrLogs`
 
 ### N-H6
 

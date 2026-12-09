@@ -5,40 +5,11 @@ import (
 	"time"
 
 	"github.com/cockroachdb/errors"
-	"github.com/hetznercloud/hcloud-go/v2/hcloud"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/aenix-io/go-robotlb/internal/hetzner"
 )
-
-// The stub tests below pin the stubs until the Hetzner layer lands; the
-// pull request that implements a method replaces its stub test with tests
-// of the behaviour the test name states.
-
-func TestReconcileFindsAdoptsOrCreatesTheBalancerAndConvergesIt_NotImplemented(t *testing.T) {
-	t.Parallel()
-
-	_, err := hetzner.New(hcloud.NewClient()).Reconcile(t.Context(), &hetzner.Spec{ServiceUID: "uid-1"})
-
-	assert.True(t, errors.Is(err, hetzner.ErrNotImplemented), "%v", err)
-}
-
-func TestReleaseDeletesEveryBalancerLabelledWithTheServiceUID_NotImplemented(t *testing.T) {
-	t.Parallel()
-
-	err := hetzner.New(hcloud.NewClient()).Release(t.Context(), "uid-1")
-
-	assert.True(t, errors.Is(err, hetzner.ErrNotImplemented), "%v", err)
-}
-
-func TestMaxTargetsReturnsTheTargetLimitOfTheBalancerType_NotImplemented(t *testing.T) {
-	t.Parallel()
-
-	_, err := hetzner.New(hcloud.NewClient()).MaxTargets(t.Context(), "lb11")
-
-	assert.True(t, errors.Is(err, hetzner.ErrNotImplemented), "%v", err)
-}
 
 func TestParseAlgorithmAcceptsRoundRobinAndLeastConnections(t *testing.T) {
 	t.Parallel()
