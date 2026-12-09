@@ -145,6 +145,34 @@ tests:
       - failedTemplate:
           errorPattern: enabled
 
+  - it: rejects an unknown key under metrics.serviceMonitor
+    set:
+      metrics:
+        serviceMonitor:
+          scrapeInterval: 30s
+    asserts:
+      - failedTemplate:
+          errorPattern: scrapeInterval
+
+  - it: rejects a metrics.serviceMonitor.interval that is not a duration
+    set:
+      metrics:
+        serviceMonitor:
+          interval: 30 seconds
+    asserts:
+      - failedTemplate:
+          errorPattern: interval
+
+  - it: rejects metrics.serviceMonitor.labels as a list
+    set:
+      metrics:
+        serviceMonitor:
+          labels:
+            - release
+    asserts:
+      - failedTemplate:
+          errorPattern: labels
+
   - it: rejects a permission without verbs
     set:
       serviceAccount:

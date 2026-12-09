@@ -36,6 +36,19 @@ tests:
             app.kubernetes.io/name: robotlb
             app.kubernetes.io/instance: RELEASE-NAME
 
+  - it: labels the metrics Service as the metrics component
+    set:
+      metrics:
+        service:
+          enabled: true
+    asserts:
+      - isSubset:
+          path: metadata.labels
+          content:
+            app.kubernetes.io/name: robotlb
+            app.kubernetes.io/instance: RELEASE-NAME
+            app.kubernetes.io/component: metrics
+
   - it: keeps the metrics Service name a DNS label for a 63-character fullname
     set:
       fullnameOverride: a-very-long-release-name-that-fills-the-whole-dns-label-limit-x

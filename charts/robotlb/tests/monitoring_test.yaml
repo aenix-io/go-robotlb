@@ -1,0 +1,11 @@
+suite: no monitoring object by default
+templates:
+  - "*.yaml"
+tests:
+  # A cluster without the Prometheus Operator has no such kind, and an
+  # object of it would fail the whole install.
+  - it: renders nothing from monitoring.coreos.com by default
+    asserts:
+      - not: true
+        isAPIVersion:
+          of: monitoring.coreos.com/v1

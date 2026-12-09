@@ -1,0 +1,104 @@
+suite: service monitor
+templates:
+  - servicemonitor.yaml
+release:
+  namespace: robotlb-system
+tests:
+  - it: refuses a ServiceMonitor without the metrics Service
+    set:
+      metrics:
+        serviceMonitor:
+          enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "metrics\\.serviceMonitor\\.enabled.*metrics\\.service\\.enabled"
+
+  - it: scrapes the metrics Service with metrics.serviceMonitor.enabled
+    set:
+      metrics:
+        service:
+          enabled: true
+        serviceMonitor:
+          enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: ServiceMonitor
+      - isAPIVersion:
+          of: monitoring.coreos.com/v1
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-robotlb
+      - equal:
+          path: metadata.namespace
+          value: robotlb-system
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: robotlb
+            app.kubernetes.io/instance: RELEASE-NAME
+            app.kubernetes.io/component: metrics
+      - equal:
+          path: spec.endpoints
+          value:
+            - port: metrics
+              path: /metrics
+
+  - it: scrapes at metrics.serviceMonitor.interval
+    set:
+      metrics:
+        service:
+          enabled: true
+        serviceMonitor:
+          enabled: true
+          interval: 30s
+    asserts:
+      - equal:
+          path: spec.endpoints[0].interval
+          value: 30s
+
+  # The CRD types the interval as a string, and an unquoted 0 would reach
+  # it as a number.
+  - it: writes metrics.serviceMonitor.interval as a string
+    set:
+      metrics:
+        service:
+          enabled: true
+        serviceMonitor:
+          enabled: true
+          interval: "0"
+    asserts:
+      - equal:
+          path: spec.endpoints[0].interval
+          value: "0"
+
+  - it: keeps a release namespace of digits a string
+    release:
+      namespace: "2024"
+    set:
+      metrics:
+        service:
+          enabled: true
+        serviceMonitor:
+          enabled: true
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: "2024"
+
+  - it: adds metrics.serviceMonitor.labels to its own labels
+    set:
+      metrics:
+        service:
+          enabled: true
+        serviceMonitor:
+          enabled: true
+          labels:
+            release: kube-prometheus-stack
+    asserts:
+      - isSubset:
+          path: metadata.labels
+          content:
+            release: kube-prometheus-stack
+            app.kubernetes.io/name: robotlb
