@@ -1,0 +1,495 @@
+// Package fakehcloud is an in-memory Hetzner Cloud API: the load balancer,
+// load balancer type, network and action endpoints, served by an
+// http.Handler for the real hcloud-go client. It keeps a journal of every
+// request, can be seeded with existing resources, and answers scripted
+// faults.
+package fakehcloud
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"maps"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hetznercloud/hcloud-go/v2/hcloud/schema"
+)
+
+// Request is one request the fake received.
+type Request struct {
+	Method    string
+	Path      string
+	Query     url.Values
+	Body      string
+	UserAgent string
+}
+
+// Mutating reports whether the request asks for a change.
+func (r Request) Mutating() bool {
+	return r.Method != http.MethodGet
+}
+
+// Fault answers matching requests with an error instead of handling them.
+type Fault struct {
+	// Match selects the requests the fault answers; nil matches every one.
+	Match func(Request) bool
+	// Times is how many matching requests the fault answers; 0 is all.
+	Times  int
+	Status int
+	Code   string
+	Header http.Header
+	// Body, when set, is sent as text/html instead of the API's JSON error,
+	// as a proxy in front of the API would answer.
+	Body string
+}
+
+// Call matches requests with method whose path ends in pathSuffix.
+func Call(method, pathSuffix string) func(Request) bool {
+	return func(r Request) bool {
+		return r.Method == method && strings.HasSuffix(r.Path, pathSuffix)
+	}
+}
+
+const (
+	defaultType      = "lb11"
+	defaultLocation  = "hel1"
+	roundRobin       = "round_robin"
+	leastConnections = "least_connections"
+	targetIP         = "ip"
+	statusSuccess    = "success"
+	codeJSONError    = "json_error"
+	defaultPerPage   = 25
+	// createdUnix is when every seeded and created resource was created.
+	createdUnix = 1767225600
+)
+
+type action struct {
+	schema.Action
+
+	pollsLeft int
+}
+
+// Server is the fake API. The zero value is not usable; call New.
+type Server struct {
+	mu          sync.Mutex
+	mux         *http.ServeMux
+	nextID      int64
+	balancers   map[int64]*schema.LoadBalancer
+	types       []schema.LoadBalancerType
+	networks    []schema.Network
+	actions     map[int64]*action
+	actionPolls int
+	journal     []Request
+	faults      []*Fault
+}
+
+// New returns a fake with the lb11, lb21 and lb31 balancer types, their
+// real target limits, and nothing else.
+func New() *Server {
+	server := &Server{
+		mux:       http.NewServeMux(),
+		balancers: map[int64]*schema.LoadBalancer{},
+		actions:   map[int64]*action{},
+	}
+
+	for _, lbType := range []struct {
+		name       string
+		maxTargets int
+	}{{defaultType, 25}, {"lb21", 75}, {"lb31", 150}} {
+		server.AddType(lbType.name, lbType.maxTargets)
+	}
+
+	server.mux.HandleFunc("GET /load_balancers", server.listBalancers)
+	server.mux.HandleFunc("GET /load_balancers/{id}", server.getBalancer)
+	server.mux.HandleFunc("POST /load_balancers", server.createBalancer)
+	server.mux.HandleFunc("PUT /load_balancers/{id}", server.updateBalancer)
+	server.mux.HandleFunc("DELETE /load_balancers/{id}", server.deleteBalancer)
+	server.mux.HandleFunc("POST /load_balancers/{id}/actions/{command}", server.balancerAction)
+	server.mux.HandleFunc("GET /load_balancer_types", server.listTypes)
+	server.mux.HandleFunc("GET /networks", server.listNetworks)
+	server.mux.HandleFunc("GET /actions", server.listActions)
+
+	return server
+}
+
+// ServeHTTP records the request, answers it with the first matching fault,
+// or else handles it.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, codeJSONError, err.Error())
+
+		return
+	}
+
+	request := Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Body: string(body), UserAgent: r.UserAgent()}
+
+	s.mu.Lock()
+	s.journal = append(s.journal, request)
+	fault := s.takeFault(request)
+	s.mu.Unlock()
+
+	if fault != nil {
+		maps.Copy(w.Header(), fault.Header)
+
+		if fault.Body != "" {
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(fault.Status)
+			_, _ = io.WriteString(w, fault.Body)
+
+			return
+		}
+
+		writeError(w, fault.Status, fault.Code, "scripted fault")
+
+		return
+	}
+
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	s.mux.ServeHTTP(w, r)
+}
+
+// Fail adds a fault; faults are tried in the order they were added.
+func (s *Server) Fail(fault Fault) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.faults = append(s.faults, &fault)
+}
+
+// KeepActionsRunning makes every action created from now on report running
+// for the given number of GET /actions polls before it succeeds; 0 makes
+// actions succeed at once.
+func (s *Server) KeepActionsRunning(polls int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.actionPolls = polls
+}
+
+// Journal returns every request received so far, in order.
+func (s *Server) Journal() []Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return slices.Clone(s.journal)
+}
+
+// Mutations returns the requests of the journal that ask for a change.
+func (s *Server) Mutations() []Request {
+	return slices.DeleteFunc(s.Journal(), func(r Request) bool { return !r.Mutating() })
+}
+
+// ResetJournal forgets every request received so far.
+func (s *Server) ResetJournal() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.journal = nil
+}
+
+// AddType adds a balancer type.
+func (s *Server) AddType(name string, maxTargets int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.types = append(s.types, schema.LoadBalancerType{ID: s.newID(), Name: name, MaxTargets: maxTargets})
+}
+
+// AddNetwork adds a private network and returns its ID. Names need not be
+// unique, so a test can seed an ambiguous one.
+func (s *Server) AddNetwork(name string) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	id := s.newID()
+	s.networks = append(s.networks, schema.Network{ID: id, Name: name, IPRange: "10.0.0.0/16", Created: createdAt()})
+
+	return id
+}
+
+// AddBalancer seeds a copy of seed as is, without the API's checks, so a
+// test can set up states the API would refuse to create, such as two
+// balancers of one name. Zero fields get defaults: an ID, type lb11,
+// location hel1, round_robin, and a public interface with addresses. It
+// returns the ID.
+func (s *Server) AddBalancer(seed *schema.LoadBalancer) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	balancer := clone(seed)
+	if balancer.ID == 0 {
+		balancer.ID = s.newID()
+	}
+
+	if balancer.LoadBalancerType.Name == "" {
+		balancer.LoadBalancerType.Name = defaultType
+	}
+
+	if lbType, ok := s.typeByName(balancer.LoadBalancerType.Name); ok {
+		balancer.LoadBalancerType = lbType
+	}
+
+	if balancer.Location.Name == "" {
+		balancer.Location.Name = defaultLocation
+	}
+
+	if balancer.Algorithm.Type == "" {
+		balancer.Algorithm.Type = roundRobin
+	}
+
+	if balancer.PublicNet.IPv4.IP == "" {
+		balancer.PublicNet = publicNet(balancer.ID)
+	}
+
+	if balancer.Labels == nil {
+		balancer.Labels = map[string]string{}
+	}
+
+	if balancer.Created.IsZero() {
+		balancer.Created = createdAt()
+	}
+
+	s.balancers[balancer.ID] = &balancer
+
+	return balancer.ID
+}
+
+// Balancer returns a copy of the balancer with id.
+func (s *Server) Balancer(id int64) (schema.LoadBalancer, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	balancer, ok := s.balancers[id]
+	if !ok {
+		return schema.LoadBalancer{}, false
+	}
+
+	return clone(balancer), true
+}
+
+// Balancers returns copies of every balancer, ordered by ID.
+func (s *Server) Balancers() []schema.LoadBalancer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.sortedBalancers()
+}
+
+// caller holds mu.
+func (s *Server) takeFault(request Request) *Fault {
+	for i, fault := range s.faults {
+		if fault.Match != nil && !fault.Match(request) {
+			continue
+		}
+
+		if fault.Times > 0 {
+			fault.Times--
+			if fault.Times == 0 {
+				s.faults = slices.Delete(s.faults, i, i+1)
+			}
+		}
+
+		return fault
+	}
+
+	return nil
+}
+
+// caller holds mu.
+func (s *Server) sortedBalancers() []schema.LoadBalancer {
+	all := make([]schema.LoadBalancer, 0, len(s.balancers))
+	for _, balancer := range s.balancers {
+		all = append(all, clone(balancer))
+	}
+
+	slices.SortFunc(all, func(a, b schema.LoadBalancer) int { return int(a.ID - b.ID) })
+
+	return all
+}
+
+// caller holds mu.
+func (s *Server) newID() int64 {
+	s.nextID++
+
+	return s.nextID
+}
+
+// caller holds mu.
+func (s *Server) typeByName(name string) (schema.LoadBalancerType, bool) {
+	i := slices.IndexFunc(s.types, func(t schema.LoadBalancerType) bool { return t.Name == name })
+	if i < 0 {
+		return schema.LoadBalancerType{}, false
+	}
+
+	return s.types[i], true
+}
+
+// caller holds mu.
+func (s *Server) newAction(command string, balancerID int64) schema.Action {
+	finished := createdAt()
+	act := &action{
+		ID:        s.newID(),
+		Command:   command,
+		Status:    statusSuccess,
+		Progress:  100,
+		Started:   createdAt(),
+		Finished:  &finished,
+		Resources: []schema.ActionResourceReference{{ID: balancerID, Type: "load_balancer"}},
+		pollsLeft: s.actionPolls,
+	}
+
+	if act.pollsLeft > 0 {
+		act.Status = "running"
+		act.Progress = 0
+		act.Finished = nil
+	}
+
+	s.actions[act.ID] = act
+
+	return act.Action
+}
+
+func (s *Server) listActions(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	found := []schema.Action{}
+
+	for _, raw := range r.URL.Query()["id"] {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			continue
+		}
+
+		act, ok := s.actions[id]
+		if !ok {
+			continue
+		}
+
+		if act.pollsLeft > 0 {
+			act.pollsLeft--
+			if act.pollsLeft == 0 {
+				finished := createdAt()
+				act.Status = statusSuccess
+				act.Progress = 100
+				act.Finished = &finished
+			}
+		}
+
+		found = append(found, act.Action)
+	}
+
+	writePage(w, r, "actions", found)
+}
+
+func (s *Server) listTypes(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	name := r.URL.Query().Get("name")
+	found := slices.DeleteFunc(slices.Clone(s.types), func(t schema.LoadBalancerType) bool {
+		return name != "" && t.Name != name
+	})
+
+	writePage(w, r, "load_balancer_types", found)
+}
+
+func (s *Server) listNetworks(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	name := r.URL.Query().Get("name")
+	found := slices.DeleteFunc(slices.Clone(s.networks), func(n schema.Network) bool {
+		return name != "" && n.Name != name
+	})
+
+	writePage(w, r, "networks", found)
+}
+
+// IPTarget returns an IP target as the API reports one.
+func IPTarget(ip string) schema.LoadBalancerTarget {
+	return schema.LoadBalancerTarget{Type: targetIP, IP: &schema.LoadBalancerTargetIP{IP: ip}}
+}
+
+// ServerTarget returns a server target as the API reports one.
+func ServerTarget(id int64) schema.LoadBalancerTarget {
+	return schema.LoadBalancerTarget{Type: "server", Server: &schema.LoadBalancerTargetServer{ID: id}}
+}
+
+// LabelSelectorTarget returns a label selector target as the API reports
+// one.
+func LabelSelectorTarget(selector string) schema.LoadBalancerTarget {
+	return schema.LoadBalancerTarget{
+		Type:          "label_selector",
+		LabelSelector: &schema.LoadBalancerTargetLabelSelector{Selector: selector},
+	}
+}
+
+func createdAt() time.Time {
+	return time.Unix(createdUnix, 0).UTC()
+}
+
+// writePage answers a list request with the page the query asks for and
+// the API's pagination meta.
+func writePage[T any](w http.ResponseWriter, r *http.Request, key string, items []T) {
+	page, err := strconv.Atoi(r.URL.Query().Get("page"))
+	if err != nil || page < 1 {
+		page = 1
+	}
+
+	perPage, err := strconv.Atoi(r.URL.Query().Get("per_page"))
+	if err != nil || perPage < 1 {
+		perPage = defaultPerPage
+	}
+
+	lastPage := max(1, (len(items)+perPage-1)/perPage)
+	start := min(len(items), (page-1)*perPage)
+	end := min(len(items), start+perPage)
+
+	pagination := schema.MetaPagination{Page: page, PerPage: perPage, LastPage: lastPage, TotalEntries: len(items)}
+	if page > 1 {
+		pagination.PreviousPage = page - 1
+	}
+
+	if page < lastPage {
+		pagination.NextPage = page + 1
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		key:    items[start:end],
+		"meta": schema.Meta{Pagination: &pagination},
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, schema.ErrorResponse{Error: schema.Error{Code: code, Message: message}})
+}
+
+func clone(balancer *schema.LoadBalancer) schema.LoadBalancer {
+	data, err := json.Marshal(balancer)
+	if err != nil {
+		panic(err)
+	}
+
+	var out schema.LoadBalancer
+
+	err = json.Unmarshal(data, &out)
+	if err != nil {
+		panic(err)
+	}
+
+	return out
+}

@@ -61,6 +61,7 @@ make container
 | `internal/controller` | controller-runtime manager and the Service reconciler |
 | `internal/hetzner` | the `Balancers` interface the reconciler drives Hetzner Cloud through |
 | `internal/targets` | which nodes and addresses a balancer targets |
+| `test/fakehcloud` | in-memory Hetzner Cloud API for tests: a request journal, seeding, scripted faults, and a manual clock |
 
 ### Configuration
 
