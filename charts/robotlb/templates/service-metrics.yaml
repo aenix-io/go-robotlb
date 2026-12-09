@@ -6,6 +6,7 @@ metadata:
   namespace: {{ .Release.Namespace | quote }}
   labels:
     {{- include "robotlb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: metrics
 spec:
   type: ClusterIP
   ports:

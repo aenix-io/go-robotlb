@@ -43,6 +43,10 @@ With `leaderElection.enabled` true, the controller holds a lease in the release 
 
 A release installed with Helm 4 is upgraded with server-side apply, which keeps the rolling update values the API server filled in. If its Deployment used `RollingUpdate` without its own `maxSurge` and `maxUnavailable`, for example in a release of another chart, the first upgrade to this chart with leader election off fails with `spec.strategy.rollingUpdate: Forbidden`. Run that upgrade with `--server-side=false`; Helm applies later upgrades of the release the same way.
 
+## Metrics
+
+The controller serves Prometheus metrics at `/metrics` on `metrics.port`. `metrics.service.enabled` puts a ClusterIP Service in front of it, and `metrics.serviceMonitor.enabled` adds a Prometheus Operator ServiceMonitor for that Service, so the ServiceMonitor needs the Service. Without these values the chart renders neither.
+
 ## Security defaults
 
 The pod runs as user 65534 with `runAsNonRoot` and the `RuntimeDefault` seccomp profile; the container has a read-only root filesystem, no privilege escalation and no capabilities. A key set in `podSecurityContext` or `securityContext` replaces that default, and a key set to `null` removes it. The container requests 10m CPU and 32Mi memory and has no limits. `resources` merges with this default the same way, so a memory limit below 32Mi needs a lower request too.
@@ -62,6 +66,9 @@ The pod runs as user 65534 with `runAsNonRoot` and the `RuntimeDefault` seccomp 
 | leaderElection.enabled | bool | `false` | Run the controller with a leader lease in the release namespace (sets `ROBOTLB_LEADER_ELECT` and `ROBOTLB_LEADER_ELECTION_NAMESPACE`, grants the lease through a namespaced Role, rolls pods instead of recreating them) |
 | metrics.port | int | `8080` | Port of the metrics endpoint; sets `ROBOTLB_METRICS_BIND_ADDRESS` and the `metrics` container port |
 | metrics.service.enabled | bool | `false` | Expose the metrics port through a ClusterIP Service |
+| metrics.serviceMonitor.enabled | bool | `false` | Create a Prometheus Operator ServiceMonitor for the metrics Service; needs `metrics.service.enabled` |
+| metrics.serviceMonitor.interval | string | `""` | Scrape interval, such as `30s`; empty is the Prometheus default |
+| metrics.serviceMonitor.labels | object | `{}` | Labels added to the ServiceMonitor, for a Prometheus that selects monitors by label |
 | nameOverride | string | `""` | Replaces the chart name in object names |
 | nodeSelector | object | `{}` | Node selector |
 | podAnnotations | object | `{}` | Pod annotations |

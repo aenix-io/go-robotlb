@@ -80,6 +80,13 @@ metrics:
   service:
     # -- Expose the metrics port through a ClusterIP Service
     enabled: false
+  serviceMonitor:
+    # -- Create a Prometheus Operator ServiceMonitor for the metrics Service; needs `metrics.service.enabled`
+    enabled: false
+    # -- Scrape interval, such as `30s`; empty is the Prometheus default
+    interval: ""
+    # -- Labels added to the ServiceMonitor, for a Prometheus that selects monitors by label
+    labels: {}
 
 probes:
   # -- Port of `/healthz` and `/readyz`; sets `ROBOTLB_HEALTH_PROBE_BIND_ADDRESS` and the `probes` container port

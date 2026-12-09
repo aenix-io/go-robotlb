@@ -164,6 +164,25 @@
               "description": "Expose the metrics port through a ClusterIP Service"
             }
           }
+        },
+        "serviceMonitor": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Create a Prometheus Operator ServiceMonitor for the metrics Service"
+            },
+            "interval": {
+              "type": "string",
+              "pattern": "^(0|(([0-9]+)y)?(([0-9]+)w)?(([0-9]+)d)?(([0-9]+)h)?(([0-9]+)m)?(([0-9]+)s)?(([0-9]+)ms)?)$",
+              "description": "Scrape interval; empty is the Prometheus default"
+            },
+            "labels": {
+              "$ref": "#/$defs/stringMap",
+              "description": "Labels added to the ServiceMonitor"
+            }
+          }
         }
       }
     },
