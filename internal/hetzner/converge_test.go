@@ -42,6 +42,56 @@ func TestAlgorithmAndTypeChangesAreApplied(t *testing.T) {
 	assert.Equal(t, "lb21", balancer.LoadBalancerType.Name)
 }
 
+// Hetzner refuses a type that holds fewer targets than the balancer has.
+func TestTypeDowngradeRemovesUnplannedIPTargetsFirstAndAddsMissingOnesAfter(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.AddType("lb-tiny", 3)
+	id := h.fake.AddBalancer(owned("uid-1", targetsOf("198.51.100.1", "198.51.100.2", "198.51.100.4", "198.51.100.5", "192.0.2.10")...))
+
+	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+		s.Type = "lb-tiny"
+		s.Targets = []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"}
+	}))
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"remove_target", "remove_target", "remove_target", "change_type", "add_target"}, commands(h.fake.Journal()))
+
+	balancer := h.balancer(t, id)
+	assert.Equal(t, "lb-tiny", balancer.LoadBalancerType.Name)
+	assert.Equal(t, []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"}, ipTargets(&balancer))
+	assert.False(t, result.TargetsMissing)
+}
+
+func TestTypeDowngradeBelowTheServerAndLabelSelectorTargetsFailsWithHetznersErrorAndKeepsThem(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.AddType("lb-tiny", 3)
+	kept := []schema.LoadBalancerTarget{
+		fakehcloud.ServerTarget(41),
+		fakehcloud.ServerTarget(42),
+		fakehcloud.ServerTarget(43),
+		fakehcloud.LabelSelectorTarget("role=edge"),
+	}
+	id := h.fake.AddBalancer(owned("uid-1", append(slices.Clone(kept), fakehcloud.IPTarget("192.0.2.10"))...))
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) { s.Type = "lb-tiny" }))
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid_load_balancer_type")
+
+	balancer := h.balancer(t, id)
+	assert.Equal(t, "lb11", balancer.LoadBalancerType.Name)
+	assert.Equal(t, kept, balancer.Targets)
+
+	for _, request := range h.fake.Mutations() {
+		assert.NotContains(t, request.Body, `"server"`)
+		assert.NotContains(t, request.Body, `"label_selector"`)
+	}
+}
+
 func TestBalancerIsAttachedToTheWantedNetworkWithTheRequestedIP(t *testing.T) {
 	t.Parallel()
 

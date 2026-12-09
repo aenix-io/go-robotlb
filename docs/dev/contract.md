@@ -175,7 +175,7 @@ Server and label_selector targets of a balancer are never removed.
 
 Status: pending (phase 2a)
 
-Tests: `TestServerAndLabelSelectorTargetsAreNeverRemoved`
+Tests: `TestServerAndLabelSelectorTargetsAreNeverRemoved`, `TestTypeDowngradeBelowTheServerAndLabelSelectorTargetsFailsWithHetznersErrorAndKeepsThem`
 
 ### N-C4
 
@@ -205,11 +205,11 @@ Tests: `TestMissingServicesAreAddedWithTheirHealthChecks`, `TestServiceOnAWanted
 
 ### M-L2
 
-Changes of algorithm and type are applied; the balancer is attached to or detached from a network according to `robotlb/lb-network` and `robotlb/lb-private-ip`; `robotlb/lb-network: ""` turns the default network off for the service. Algorithm, type, network, services and targets converge in that order. A network that does not exist or whose name several networks share is an error, and so is a private IP that does not parse; a private IP without a network is ignored.
+Changes of algorithm and type are applied; the balancer is attached to or detached from a network according to `robotlb/lb-network` and `robotlb/lb-private-ip`; `robotlb/lb-network: ""` turns the default network off for the service. Algorithm, type, network, services and targets converge in that order. A network that does not exist or whose name several networks share is an error, and so is a private IP that does not parse; a private IP without a network is ignored. Before a type that holds fewer targets than the balancer has, the IP targets that are not planned are removed.
 
 Status: pending (phase 2a)
 
-Tests: `TestAlgorithmAndTypeChangesAreApplied`, `TestBalancerIsAttachedToTheWantedNetworkWithTheRequestedIP`, `TestBalancerIsAttachedWithAnAddressHetznerPicksWhenNoIPIsRequested`, `TestBalancerIsDetachedFromEveryNetworkThatIsNotWanted`, `TestBalancerAttachedWithAnotherIPIsAttachedAgainOnceTheDetachFinished`, `TestNetworkThatIsMissingOrAmbiguousIsAnErrorNamingIt`, `TestPrivateIPWithoutANetworkIsIgnored`, `TestSettingsConvergeInTheOrderAlgorithmTypeNetworkServicesTargets`
+Tests: `TestAlgorithmAndTypeChangesAreApplied`, `TestBalancerIsAttachedToTheWantedNetworkWithTheRequestedIP`, `TestBalancerIsAttachedWithAnAddressHetznerPicksWhenNoIPIsRequested`, `TestBalancerIsDetachedFromEveryNetworkThatIsNotWanted`, `TestBalancerAttachedWithAnotherIPIsAttachedAgainOnceTheDetachFinished`, `TestNetworkThatIsMissingOrAmbiguousIsAnErrorNamingIt`, `TestPrivateIPWithoutANetworkIsIgnored`, `TestSettingsConvergeInTheOrderAlgorithmTypeNetworkServicesTargets`, `TestTypeDowngradeRemovesUnplannedIPTargetsFirstAndAddsMissingOnesAfter`
 
 ### N-L1
 
