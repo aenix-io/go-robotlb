@@ -63,6 +63,7 @@ make container
 | `internal/naming` | default and legacy names of balancers |
 | `internal/ratelimit` | the gate that holds every Hetzner request back after a 429 |
 | `internal/targets` | which nodes and addresses a balancer targets |
+| `internal/annotations` | the `robotlb/*` annotations and ports of a Service, read over the configured defaults into balancer settings |
 | `test/fakehcloud` | in-memory Hetzner Cloud API for tests: a request journal, seeding, scripted faults, and a manual clock |
 
 ### Configuration
