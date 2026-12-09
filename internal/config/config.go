@@ -79,6 +79,7 @@ type Config struct {
 	HandleUnclassed         bool
 	LeaderElect             bool
 	LeaderElectionNamespace string
+	LeaderElectionID        string
 	MetricsBindAddress      string
 	HealthProbeBindAddress  string
 	ClusterHealthz          bool

@@ -86,6 +86,7 @@ func defaults() config.Config {
 		LBClass:                   "robotlb.aenix.io/hetzner",
 		HandleUnclassed:           true,
 		LeaderElect:               false,
+		LeaderElectionID:          "robotlb-leader",
 		MetricsBindAddress:        ":8080",
 		HealthProbeBindAddress:    ":8081",
 		ClusterHealthz:            false,
@@ -153,6 +154,7 @@ func TestNewSettingsFollowTheEnvironmentVariableNaming(t *testing.T) {
 		"ROBOTLB_HANDLE_UNCLASSED":          "false",
 		"ROBOTLB_LEADER_ELECT":              "true",
 		"ROBOTLB_LEADER_ELECTION_NAMESPACE": "robotlb",
+		"ROBOTLB_LEADER_ELECTION_ID":        "robotlb-west.example.com",
 		"ROBOTLB_METRICS_BIND_ADDRESS":      "0",
 		"ROBOTLB_HEALTH_PROBE_BIND_ADDRESS": ":9090",
 		"ROBOTLB_CLUSTER_HEALTHZ":           "true",
@@ -171,6 +173,7 @@ func TestNewSettingsFollowTheEnvironmentVariableNaming(t *testing.T) {
 	want.HandleUnclassed = false
 	want.LeaderElect = true
 	want.LeaderElectionNamespace = "robotlb"
+	want.LeaderElectionID = "robotlb-west.example.com"
 	want.MetricsBindAddress = "0"
 	want.HealthProbeBindAddress = ":9090"
 	want.ClusterHealthz = true
@@ -484,6 +487,14 @@ func TestBindAddressesAcceptHostAndPortOrZero(t *testing.T) {
 		assertAccepts(t, "metrics-bind-address", value, value, func(cfg *config.Config) any { return cfg.MetricsBindAddress })
 		assertAccepts(t, "health-probe-bind-address", value, value, func(cfg *config.Config) any { return cfg.HealthProbeBindAddress })
 	}
+}
+
+// The lease is an object name in the namespace.
+func TestLeaderElectionIDThatIsNotADNSSubdomainIsRejected(t *testing.T) {
+	t.Parallel()
+
+	assertRejectsFlagValues(t, "leader-election-id", "ROBOTLB_LEADER_ELECTION_ID",
+		"", "Robotlb", "robotlb_leader", "-robotlb", "robotlb.", strings.Repeat("l", 254))
 }
 
 func TestLeaderElectionNamespaceThatIsNotADNSLabelIsRejected(t *testing.T) {
