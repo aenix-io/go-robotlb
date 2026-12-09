@@ -37,17 +37,24 @@ Run `make help` to see all available targets.
 
 ## Local CI Checks
 
-Before pushing, run the checks for the files you changed. Each command runs exactly the check on its row.
+Before pushing, run the checks for the files you changed. Each command, or the workflow step it names, runs exactly the check on its row.
 
 | Changed files | Check | Command |
 | --- | --- | --- |
 | `*.go` | unit tests with the race detector, the contract check and golangci-lint | `make ci-go` |
+| `*.go`, `go.mod`, `go.sum` | `go.mod` and `go.sum` are tidy | `go mod tidy -diff` |
+| `docs/dev/contract.md` | the contract check | `make check-contract` |
 | `internal/controller/**` | every test, the envtest suites included, against a control plane `setup-envtest` downloads | `make test-envtest` |
 | `hack/*.sh` | the `*_test.sh` next to each script | `make test-scripts` |
 | `hack/*.sh` | shellcheck | `shellcheck hack/*.sh` |
 | `.github/workflows/**` | actionlint | `actionlint` |
+| `.github/workflows/**` | every job that runs steps carries `timeout-minutes` | the "Every workflow job carries a timeout" step of `.github/workflows/pr.yaml` |
 | `.github/scripts/**` | the PR labeller tests | `node --test .github/scripts/pr-labels.test.js` |
 | `**/*.md` | markdownlint | `make lint-md` |
+| `Containerfile`, `.containerignore`, `go.mod`, `go.sum` | the image builds for the local architecture; CI builds amd64 and arm64 | `make container` |
+| `renovate.json` | the Renovate config validator in strict mode | the "Run renovate-config-validator" step of `.github/workflows/renovate-config.yaml` |
+| `.github/labels.yml` | description length, colour format, and names and aliases used once | the "Validate labels.yml" step of `.github/workflows/labels.yaml` |
+| any file | Trivy finds no CRITICAL or HIGH secret and no fixed CRITICAL or HIGH vulnerability | the "Run Trivy vulnerability scanner (filesystem)" step of `.github/workflows/pr.yaml` |
 
 ## The Contract
 

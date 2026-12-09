@@ -221,6 +221,7 @@ func TestEmptyEnvironmentVariablesKeepTheDefaults(t *testing.T) {
 	for _, name := range []string{
 		"ROBOTLB_CLUSTER_NAME", "ROBOTLB_DEFAULT_NETWORK", "ROBOTLB_DEFAULT_LB_LOCATION",
 		"ROBOTLB_DEFAULT_LB_RETRIES", "ROBOTLB_IPV6_INGRESS", "ROBOTLB_LOG_LEVEL",
+		"ROBOTLB_METRICS_BIND_ADDRESS", "ROBOTLB_HEALTH_PROBE_BIND_ADDRESS", "ROBOTLB_LEADER_ELECTION_NAMESPACE",
 	} {
 		t.Setenv(name, "")
 	}
@@ -429,6 +430,76 @@ func TestLBClassThatIsNotAQualifiedNameIsRejected(t *testing.T) {
 
 	assertRejectsFlagValues(t, "lb-class", "ROBOTLB_LB_CLASS",
 		"", "a/b/c", "-robotlb", "robot lb", "robotlb.aenix.io/", "Example.com/hetzner")
+}
+
+func TestMetricsBindAddressThatIsNotHostAndPortIsRejected(t *testing.T) {
+	t.Parallel()
+
+	assertRejectsFlagValues(t, "metrics-bind-address", "ROBOTLB_METRICS_BIND_ADDRESS",
+		"nonsense", "8080", "127.0.0.1", "[::1]", "")
+}
+
+func TestMetricsBindAddressWithAPortOutside0To65535IsRejected(t *testing.T) {
+	t.Parallel()
+
+	assertRejectsFlagValues(t, "metrics-bind-address", "ROBOTLB_METRICS_BIND_ADDRESS",
+		":65536", ":-1", ":http", ":8080x")
+}
+
+func TestHealthProbeBindAddressThatIsNotHostAndPortIsRejected(t *testing.T) {
+	t.Parallel()
+
+	assertRejectsFlagValues(t, "health-probe-bind-address", "ROBOTLB_HEALTH_PROBE_BIND_ADDRESS",
+		"nonsense", "8081", "127.0.0.1", "[::1]", "")
+}
+
+func TestHealthProbeBindAddressWithAPortOutside0To65535IsRejected(t *testing.T) {
+	t.Parallel()
+
+	assertRejectsFlagValues(t, "health-probe-bind-address", "ROBOTLB_HEALTH_PROBE_BIND_ADDRESS",
+		":65536", ":-1", ":http", ":8081x")
+}
+
+func TestMetricsBindAddressWithAHostThatIsNotAnIPAddressOrLocalhostIsRejected(t *testing.T) {
+	t.Parallel()
+
+	assertRejectsFlagValues(t, "metrics-bind-address", "ROBOTLB_METRICS_BIND_ADDRESS",
+		"node.example.com:8080", "Localhost:8080", "localhost.:8080", "10.0.0.256:8080", "[::1%]:8080", "bad host:8080")
+}
+
+func TestHealthProbeBindAddressWithAHostThatIsNotAnIPAddressOrLocalhostIsRejected(t *testing.T) {
+	t.Parallel()
+
+	assertRejectsFlagValues(t, "health-probe-bind-address", "ROBOTLB_HEALTH_PROBE_BIND_ADDRESS",
+		"node.example.com:8081", "Localhost:8081", "localhost.:8081", "10.0.0.256:8081", "[::1%]:8081", "bad host:8081")
+}
+
+// 0 turns the metrics server or the probes off.
+func TestBindAddressesAcceptHostAndPortOrZero(t *testing.T) {
+	t.Parallel()
+
+	for _, value := range []string{
+		"0", ":0", ":8080", "127.0.0.1:9090", "[::1]:8081", "[fe80::1%eth0]:8081", "localhost:65535",
+	} {
+		assertAccepts(t, "metrics-bind-address", value, value, func(cfg *config.Config) any { return cfg.MetricsBindAddress })
+		assertAccepts(t, "health-probe-bind-address", value, value, func(cfg *config.Config) any { return cfg.HealthProbeBindAddress })
+	}
+}
+
+func TestLeaderElectionNamespaceThatIsNotADNSLabelIsRejected(t *testing.T) {
+	t.Parallel()
+
+	assertRejectsFlagValues(t, "leader-election-namespace", "ROBOTLB_LEADER_ELECTION_NAMESPACE",
+		"Bad_NS", "kube.system", "-robotlb", "robotlb-", strings.Repeat("n", 64))
+}
+
+// An empty namespace is the controller's own.
+func TestLeaderElectionNamespaceIsEmptyOrADNSLabel(t *testing.T) {
+	t.Parallel()
+
+	for _, value := range []string{"", "robotlb", "kube-system", strings.Repeat("n", 63)} {
+		assertAccepts(t, "leader-election-namespace", value, value, func(cfg *config.Config) any { return cfg.LeaderElectionNamespace })
+	}
 }
 
 func TestUnknownLogLevelIsRejected(t *testing.T) {
