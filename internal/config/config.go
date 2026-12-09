@@ -108,6 +108,7 @@ const (
 	keyHandleUnclassed         = "handle-unclassed"
 	keyLeaderElect             = "leader-elect"
 	keyLeaderElectionNamespace = "leader-election-namespace"
+	keyLeaderElectionID        = "leader-election-id"
 	keyMetricsBindAddress      = "metrics-bind-address"
 	keyHealthProbeBindAddress  = "health-probe-bind-address"
 	keyClusterHealthz          = "cluster-healthz"
@@ -145,6 +146,7 @@ func Bind(flags *pflag.FlagSet) (*viper.Viper, error) {
 	flags.Bool(keyHandleUnclassed, true, "serve LoadBalancer services without a class")
 	flags.Bool(keyLeaderElect, false, "reconcile only while holding the leader lease")
 	flags.String(keyLeaderElectionNamespace, "", "namespace of the leader lease; empty is the controller's own")
+	flags.String(keyLeaderElectionID, "robotlb-leader", "name of the leader lease, a DNS-1123 subdomain")
 	flags.String(keyMetricsBindAddress, ":8080", "address of the metrics endpoint; 0 disables it")
 	flags.String(keyHealthProbeBindAddress, ":8081", "address of the health and readiness probes; 0 disables them")
 	flags.Bool(keyClusterHealthz, false, "check targets of externalTrafficPolicy Cluster services over HTTP at :10256/healthz")
@@ -191,6 +193,7 @@ func Load(settings *viper.Viper) (*Config, error) {
 		HandleUnclassed:           r.boolean(keyHandleUnclassed),
 		LeaderElect:               r.boolean(keyLeaderElect),
 		LeaderElectionNamespace:   r.namespace(keyLeaderElectionNamespace),
+		LeaderElectionID:          r.objectName(keyLeaderElectionID),
 		MetricsBindAddress:        r.bindAddress(keyMetricsBindAddress),
 		HealthProbeBindAddress:    r.bindAddress(keyHealthProbeBindAddress),
 		ClusterHealthz:            r.boolean(keyClusterHealthz),
@@ -339,6 +342,17 @@ func listenHost(host string) bool {
 	_, err := netip.ParseAddr(host)
 
 	return err == nil
+}
+
+func (r *reader) objectName(key string) string {
+	name := r.settings.GetString(key)
+
+	problems := validation.IsDNS1123Subdomain(name)
+	if len(problems) > 0 {
+		r.reject(key, errors.Newf("%q is not an object name: %s", name, strings.Join(problems, "; ")))
+	}
+
+	return name
 }
 
 // An empty namespace is the controller's own.
