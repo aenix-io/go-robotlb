@@ -1,0 +1,30 @@
+# Version control
+.git
+.gitignore
+.gitattributes
+.github
+
+# Documentation
+docs/
+*.md
+
+# Development
+tmp/
+bin/
+.env
+*.secret
+*.key
+*.pem
+.golangci.yaml
+renovate.json
+.markdownlint-cli2.yaml
+hack/
+
+# Tests
+*_test.go
+coverage.out
+
+# IDE
+.idea/
+.vscode/
+*.swp

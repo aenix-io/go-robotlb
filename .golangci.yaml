@@ -1,0 +1,170 @@
+version: "2"
+
+linters:
+  default: all
+  disable:
+    # Requiring every struct field is wrong for this codebase either way:
+    # k8s API types (ObjectMeta, DeploymentSpec, ...) are built sparse by
+    # design. exhaustruct_v5 is the v2.13 successor enabled via default: all.
+    - exhaustruct
+    - exhaustruct_v5
+    - gochecknoinits
+    - wsl
+    - lll
+    - errchkjson
+    - ireturn
+    - gocheckcompilerdirectives
+    # Deprecated since v2.12; gomodguard_v2 (enabled via default: all)
+    # replaces it. Keeping both active only produces a warning per run.
+    - gomodguard
+  settings:
+    depguard:
+      rules:
+        errors:
+          deny:
+            - pkg: "errors$"
+              desc: use github.com/cockroachdb/errors, which keeps stack traces and marks
+            - pkg: "github.com/pkg/errors"
+              desc: use github.com/cockroachdb/errors, which keeps stack traces and marks
+    dupl:
+      threshold: 100
+    goconst:
+      min-len: 2
+      min-occurrences: 2
+      ignore-tests: true
+    gocritic:
+      disabled-checks:
+        - dupImport
+        - unnamedResult
+      enabled-tags:
+        - diagnostic
+        - experimental
+        - opinionated
+        - performance
+        - style
+    funlen:
+      lines: 60
+      statements: 60
+    gocyclo:
+      min-complexity: 15
+    cyclop:
+      max-complexity: 15
+    mnd:
+      ignored-numbers:
+        - "10"
+        - "100"
+        - "1000"
+        - "2"
+        - "60"
+        - "60.0"
+        - "64"
+        - "500"
+    gomoddirectives:
+      replace-allow-list: []
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+      allow-unused: false
+    varnamelen:
+      max-distance: 5
+      min-name-length: 3
+      check-receiver: false
+      check-return: false
+      ignore-type-assert-ok: false
+      ignore-map-index-ok: false
+      ignore-chan-recv-ok: false
+      ignore-decls:
+        - wg sync.WaitGroup
+        - wg *sync.WaitGroup
+        - mu sync.Mutex
+        - ok bool
+      ignore-names:
+        - i
+        - w
+        - r
+        - b
+        - c
+        - m
+        - n
+        - tt
+        - rw
+    wrapcheck:
+      # These constructors originate an API-server error rather than pass
+      # one through; fakes must return it unwrapped to simulate the server.
+      extra-ignore-sigs:
+        - k8s.io/apimachinery/pkg/api/errors.New
+        # Mark returns its argument tagged with an error class; there is no
+        # context for a wrap to add.
+        - github.com/cockroachdb/errors.Mark(
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    paths:
+      - third_party$
+      - builtin$
+      - examples/
+      - generated\.go$
+    rules:
+      - linters:
+          - funlen
+          - dupl
+          - gocognit
+          - gocyclo
+          - cyclop
+          - errcheck
+          - testableexamples
+          - testpackage
+          - forcetypeassert
+          - gocritic
+          - nlreturn
+          - wsl_v5
+          - varnamelen
+          - unparam
+          - modernize
+          - gosec
+          - testifylint
+          - perfsprint
+          - paralleltest
+          - maintidx
+          # Test binaries legitimately use package globals: envtest suites
+          # share TestMain-initialized state (test environment, client,
+          # scheme) per the idiomatic controller-runtime pattern, and
+          # table-driven guards keep package-level data tables. Threading
+          # either through every helper buys no isolation in a test binary.
+          - gochecknoglobals
+        path: _test\.go
+      - linters:
+          - forbidigo
+          - gocyclo
+          - cyclop
+          - goconst
+          - funlen
+          - gocognit
+          - nestif
+          - gocritic
+          - maintidx
+        path: examples/
+      # Controller patterns - helper methods near reconcile logic
+      - linters:
+          - funcorder
+        path: internal/controller/
+      # Controller patterns - inline error handling in reconcile
+      - linters:
+          - noinlineerr
+        path: internal/controller/
+formatters:
+  enable:
+    - gofmt
+    - gofumpt
+    - goimports
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples/
+      - generated\.go$
