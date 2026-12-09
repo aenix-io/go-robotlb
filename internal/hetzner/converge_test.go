@@ -442,10 +442,73 @@ func TestTargetsAreSortedDeduplicatedAndCutToTheLimitOfTheWantedType(t *testing.
 	balancer := h.balancer(t, id)
 	assert.Equal(t, []string{"198.51.100.1", "198.51.100.10", "198.51.100.2"}, ipTargets(&balancer))
 	assert.False(t, result.TargetsMissing)
+	assert.Equal(t, 1, result.TargetsDropped, "four distinct addresses for three places")
 
 	for _, request := range h.fake.Mutations() {
 		assert.NotContains(t, request.Body, "198.51.100.9", "a target past the limit is never sent")
 	}
+}
+
+// A balancer type's limit holds every target, the ones this controller
+// does not manage included.
+func TestServerAndLabelSelectorTargetsCountAgainstTheLimit(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.AddType("lb-tiny", 3)
+	seed := owned("uid-1", fakehcloud.ServerTarget(42))
+	seed.LoadBalancerType = schema.LoadBalancerType{Name: "lb-tiny"}
+	id := h.fake.AddBalancer(seed)
+
+	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+		s.Type = "lb-tiny"
+		s.Targets = []string{"198.51.100.1", "198.51.100.2", "198.51.100.3", "198.51.100.4"}
+	}))
+	require.NoError(t, err)
+
+	balancer := h.balancer(t, id)
+	assert.Equal(t, []string{"198.51.100.1", "198.51.100.2"}, ipTargets(&balancer))
+	assert.Contains(t, balancer.Targets, fakehcloud.ServerTarget(42))
+	assert.Equal(t, 2, result.TargetsDropped)
+	assert.False(t, result.TargetsMissing)
+	assert.Equal(t, 2, countCalls(h, http.MethodPost, "/actions/add_target"), "a target past the limit is never sent")
+}
+
+func TestServerAndLabelSelectorTargetsFillingTheLimitLeaveNoRoomForIPTargets(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.AddType("lb-tiny", 3)
+	seed := owned("uid-1", fakehcloud.ServerTarget(41), fakehcloud.ServerTarget(42), fakehcloud.LabelSelectorTarget("role=edge"))
+	seed.LoadBalancerType = schema.LoadBalancerType{Name: "lb-tiny"}
+	h.fake.AddBalancer(seed)
+
+	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) { s.Type = "lb-tiny" }))
+	require.NoError(t, err)
+
+	assert.Equal(t, len(nodes), result.TargetsDropped)
+	assert.False(t, result.TargetsMissing)
+	assert.Empty(t, h.fake.Mutations())
+}
+
+func TestTypeDowngradeLeavesRoomForServerAndLabelSelectorTargets(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.AddType("lb-tiny", 3)
+	servers := []schema.LoadBalancerTarget{fakehcloud.ServerTarget(42), fakehcloud.ServerTarget(43)}
+	id := h.fake.AddBalancer(owned("uid-1", append(slices.Clone(servers), targetsOf(nodes...)...)...))
+
+	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) { s.Type = "lb-tiny" }))
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"remove_target", "change_type"}, commands(h.fake.Journal()))
+
+	balancer := h.balancer(t, id)
+	assert.Equal(t, "lb-tiny", balancer.LoadBalancerType.Name)
+	assert.Equal(t, []string{"198.51.100.1"}, ipTargets(&balancer))
+	assert.Subset(t, balancer.Targets, servers)
+	assert.Equal(t, 1, result.TargetsDropped)
 }
 
 func TestTargetsPastTheLimitStayTheSameFromOneReconcileToTheNext(t *testing.T) {

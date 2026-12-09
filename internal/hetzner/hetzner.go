@@ -88,6 +88,9 @@ type Spec struct {
 	Location  string
 	Type      string
 	Algorithm Algorithm
+	// PublicInterface is whether the balancer has a public interface;
+	// without one it needs Network.
+	PublicInterface bool
 	// Network is the private network the balancer is attached to; empty
 	// means none.
 	Network string
@@ -107,6 +110,9 @@ type Balancer struct {
 	Name string
 	IPv4 string
 	IPv6 string
+	// PrivateIP is the balancer's address in the wanted network; empty when
+	// it is not attached to it.
+	PrivateIP string
 }
 
 // Result is the outcome of a Reconcile. When converging the balancer
@@ -117,6 +123,9 @@ type Result struct {
 	// with an API error that is neither temporary nor the rate limit; the
 	// rest of the balancer converged.
 	TargetsMissing bool
+	// TargetsDropped is how many of the wanted IP targets the limit of the
+	// balancer type left out.
+	TargetsDropped int
 }
 
 // Balancers is the Hetzner Cloud side of the controller. Its calls wait

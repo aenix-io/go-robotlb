@@ -105,11 +105,11 @@ Tests: `TestBalancerWithServerOrLabelSelectorTargetsIsNotAdopted`, `TestBalancer
 
 ### N-O4
 
-Once created, a balancer is never renamed, never changes location and never has its public interface turned on or off, even when the annotations change.
+Once created, a balancer is never renamed and never changes location, even when the annotations change.
 
 Status: covered
 
-Tests: `TestExistingBalancerIsNeverRenamedMovedOrGivenAPublicInterface`, `TestBalancerLabelledWithTheServiceUIDIsUsedWhateverItsName`, `TestUnlabelledBalancerUnderTheNameIsAdoptedKeepingItsNameAndLabels`, `TestUnlabelledBalancerUnderTheLegacyNameIsAdoptedKeepingItsName`
+Tests: `TestExistingBalancerIsNeverRenamedOrMoved`, `TestBalancerLabelledWithTheServiceUIDIsUsedWhateverItsName`, `TestUnlabelledBalancerUnderTheNameIsAdoptedKeepingItsNameAndLabels`, `TestUnlabelledBalancerUnderTheLegacyNameIsAdoptedKeepingItsName`
 
 ### N-O5
 
@@ -139,11 +139,11 @@ Tests: `TestPrivateAddressesAreTheIPv4InternalIPsOnly`, `TestPublicAddressesAreT
 
 ### M-C3
 
-Targets are sorted as strings, deduplicated, and cut to the limit of the balancer type the service asks for.
+Targets are sorted as strings, deduplicated, and cut to the limit of the balancer type the service asks for, less the server and label selector targets the balancer has; the reconcile reports how many it left out.
 
 Status: pending (phase 3: the controller plans the targets with the limit of the wanted type)
 
-Tests: `TestTargetsAreSortedDeduplicatedAndCutToTheLimitOfTheWantedType`, `TestMaxTargetsReturnsTheTargetLimitOfTheBalancerType`, `TestMaxTargetsOfAnUnknownTypeIsAnErrorNamingIt`, `TestMaxTargetsAsksHetznerOncePerType`, `TestPlanSortsAddressesAsStrings`, `TestPlanDropsDuplicates`, `TestPlanCutsToTheLimitAndCountsTheUniqueAddressesItDropped`, `TestPlanAtTheLimitDropsNothing`, `TestPlanOfNoAddressesIsEmpty`, `TestAddressesAreInCanonicalFormSoThatPlanDeduplicatesThem`
+Tests: `TestTargetsAreSortedDeduplicatedAndCutToTheLimitOfTheWantedType`, `TestMaxTargetsReturnsTheTargetLimitOfTheBalancerType`, `TestMaxTargetsOfAnUnknownTypeIsAnErrorNamingIt`, `TestMaxTargetsAsksHetznerOncePerType`, `TestPlanSortsAddressesAsStrings`, `TestPlanDropsDuplicates`, `TestPlanCutsToTheLimitAndCountsTheUniqueAddressesItDropped`, `TestPlanAtTheLimitDropsNothing`, `TestPlanOfNoAddressesIsEmpty`, `TestAddressesAreInCanonicalFormSoThatPlanDeduplicatesThem`, `TestServerAndLabelSelectorTargetsCountAgainstTheLimit`, `TestServerAndLabelSelectorTargetsFillingTheLimitLeaveNoRoomForIPTargets`
 
 ### M-C4
 
@@ -187,11 +187,11 @@ Tests: `TestSliceNodesTakesEndpointsThatAreReadyOrServingAndTerminating`, `TestL
 
 ### N-C5
 
-Past the limit, the set of targets is the same from one reconcile to the next, and the limit of the type is never exceeded.
+Past the limit, the set of targets is the same from one reconcile to the next, and the limit of the type is never exceeded, server and label selector targets included.
 
 Status: pending (phase 3: the controller plans the targets with the limit of the wanted type)
 
-Tests: `TestTargetsPastTheLimitStayTheSameFromOneReconcileToTheNext`, `TestTargetsAreSortedDeduplicatedAndCutToTheLimitOfTheWantedType`, `TestPlanPastTheLimitKeepsTheSameTargetsFromOneCallToTheNext`, `TestPlanNeverExceedsTheLimit`, `TestPlanLeavesItsInputAsItIs`
+Tests: `TestTargetsPastTheLimitStayTheSameFromOneReconcileToTheNext`, `TestTargetsAreSortedDeduplicatedAndCutToTheLimitOfTheWantedType`, `TestPlanPastTheLimitKeepsTheSameTargetsFromOneCallToTheNext`, `TestPlanNeverExceedsTheLimit`, `TestPlanLeavesItsInputAsItIs`, `TestServerAndLabelSelectorTargetsCountAgainstTheLimit`, `TestTypeDowngradeLeavesRoomForServerAndLabelSelectorTargets`
 
 ## L. Balancer settings
 
@@ -205,11 +205,11 @@ Tests: `TestMissingServicesAreAddedWithTheirHealthChecks`, `TestServiceOnAWanted
 
 ### M-L2
 
-Changes of algorithm and type are applied; the balancer is attached to or detached from a network according to `robotlb/lb-network` and `robotlb/lb-private-ip`; `robotlb/lb-network: ""` turns the default network off for the service. Algorithm, type, network, services and targets converge in that order. A network that does not exist or whose name several networks share is an error, and so is a private IP that does not parse; a private IP without a network is ignored. Before a type that holds fewer targets than the balancer has, the IP targets that are not planned are removed.
+Changes of algorithm and type are applied; the balancer is attached to or detached from a network according to `robotlb/lb-network` and `robotlb/lb-private-ip`; `robotlb/lb-network: ""` turns the default network off for the service. Algorithm, type, the network with the public interface, services and targets converge in that order. A network that does not exist or whose name several networks share is an error, and so is a private IP that does not parse or lies outside the network; a private IP without a network is ignored. Before a type that holds fewer targets than the balancer has, the IP targets that are not planned are removed.
 
 Status: pending (phase 3: the controller passes the parsed algorithm, type, network and private IP to the balancer)
 
-Tests: `TestAlgorithmAndTypeChangesAreApplied`, `TestBalancerIsAttachedToTheWantedNetworkWithTheRequestedIP`, `TestBalancerIsAttachedWithAnAddressHetznerPicksWhenNoIPIsRequested`, `TestBalancerIsDetachedFromEveryNetworkThatIsNotWanted`, `TestBalancerAttachedWithAnotherIPIsAttachedAgainOnceTheDetachFinished`, `TestNetworkThatIsMissingOrAmbiguousIsAnErrorNamingIt`, `TestPrivateIPWithoutANetworkIsIgnored`, `TestSettingsConvergeInTheOrderAlgorithmTypeNetworkServicesTargets`, `TestTypeDowngradeRemovesUnplannedIPTargetsFirstAndAddsMissingOnesAfter`, `TestPrivateIPThatIsNotAnAddressIsAnErrorBeforeAnyChange`, `TestAlgorithmAnnotationIsRoundRobinOrLeastConnections`, `TestLocationTypeAndBalancerNameAnnotationsAreTakenVerbatim`, `TestEmptyLocationTypeOrBalancerNameAnnotationIsRejected`, `TestNetworkAnnotationNamesThePrivateNetwork`, `TestConfiguredNetworkAppliesWithoutNetworkAnnotation`, `TestEmptyNetworkAnnotationTurnsTheConfiguredNetworkOff`, `TestPrivateIPAnnotationIsAnIPv4AddressInTheNetwork`, `TestPrivateIPAnnotationIsIgnoredWithoutANetwork`
+Tests: `TestAlgorithmAndTypeChangesAreApplied`, `TestBalancerIsAttachedToTheWantedNetworkWithTheRequestedIP`, `TestBalancerIsAttachedWithAnAddressHetznerPicksWhenNoIPIsRequested`, `TestBalancerIsDetachedFromEveryNetworkThatIsNotWanted`, `TestBalancerAttachedWithAnotherIPIsAttachedAgainOnceTheDetachFinished`, `TestNetworkThatIsMissingOrAmbiguousIsAnErrorNamingIt`, `TestPrivateIPWithoutANetworkIsIgnored`, `TestSettingsConvergeInTheOrderAlgorithmTypeNetworkServicesTargets`, `TestTypeDowngradeRemovesUnplannedIPTargetsFirstAndAddsMissingOnesAfter`, `TestPrivateIPThatIsNotAnAddressIsAnErrorBeforeAnyChange`, `TestAlgorithmAnnotationIsRoundRobinOrLeastConnections`, `TestLocationTypeAndBalancerNameAnnotationsAreTakenVerbatim`, `TestEmptyLocationTypeOrBalancerNameAnnotationIsRejected`, `TestNetworkAnnotationNamesThePrivateNetwork`, `TestConfiguredNetworkAppliesWithoutNetworkAnnotation`, `TestEmptyNetworkAnnotationTurnsTheConfiguredNetworkOff`, `TestPrivateIPAnnotationIsAnIPv4AddressInTheNetwork`, `TestPrivateIPAnnotationIsIgnoredWithoutANetwork`, `TestTypeDowngradeLeavesRoomForServerAndLabelSelectorTargets`, `TestPrivateIPOutsideTheNetworkIsAnErrorBeforeAnyChange`
 
 ### M-L3
 
@@ -217,7 +217,7 @@ A Service annotated `robotlb/lb-public-interface: "false"` gets a balancer witho
 
 Status: pending (the Hetzner layer cannot yet create a balancer without a public interface or return its private IP; phase 3: the controller passes the setting, writes the private IP to the status and raises the event)
 
-Tests: `TestPublicInterfaceIsOnByDefault`, `TestPublicInterfaceCanBeTurnedOffInANetwork`, `TestTurningThePublicInterfaceOffWithoutANetworkIsRejected`, `TestPublicInterfaceAnnotationIsExactlyTrueOrFalse`, `TestFingerprintChangesWithTheRobotlbAnnotationsThatAffectAnExistingBalancer`
+Tests: `TestPublicInterfaceIsOnByDefault`, `TestPublicInterfaceCanBeTurnedOffInANetwork`, `TestTurningThePublicInterfaceOffWithoutANetworkIsRejected`, `TestPublicInterfaceAnnotationIsExactlyTrueOrFalse`, `TestFingerprintChangesWithTheRobotlbAnnotationsThatAffectAnExistingBalancer`, `TestPrivateBalancerIsCreatedInItsNetworkWithoutAPublicInterface`, `TestPrivateBalancerWithoutANetworkIsAnErrorBeforeAnyRequest`, `TestPublicInterfaceIsDisabledOnlyOnceTheNetworkIsAttached`, `TestPublicInterfaceIsEnabledBeforeTheLastNetworkIsDetached`, `TestPublicInterfaceComesBackWhenWantedWhileTheNetworkStays`, `TestPrivateBalancerMovingToAnotherAddressKeepsAnInterfaceThroughout`, `TestDetachingAnExtraNetworkLeavesAPrivateBalancerPrivate`, `TestPrivateBalancerThatAlreadyMatchesGetsNoMutatingCall`, `TestResultCarriesThePrivateIPHetznerPickedInTheWantedNetwork`, `TestFailedReconcileStillReportsThePrivateAddress`, `TestPrivateBalancerMovingToAnotherNetworkStaysPrivate`, `TestPrivateBalancerMovingToAnotherNetworkDetachesFirstWhenOnlyOneIsAllowed`, `TestFailedMoveLeavesThePrivateBalancerPrivateWhereItWas`, `TestTemporaryErrorOnTheNewNetworkStopsTheMoveBeforeTheOldNetworkGoes`
 
 ### N-L1
 
@@ -249,7 +249,7 @@ A balancer that already matches gets no mutating call.
 
 Status: covered
 
-Tests: `TestBalancerThatAlreadyMatchesGetsNoMutatingCall`, `TestBalancerLabelledWithTheServiceUIDIsUsedWhateverItsName`, `TestWantedNetworkAttachedWithTheRequestedIPIsNeverDetached`, `TestPrivateIPWithoutANetworkIsIgnored`, `TestTargetsPastTheLimitStayTheSameFromOneReconcileToTheNext`
+Tests: `TestBalancerThatAlreadyMatchesGetsNoMutatingCall`, `TestBalancerLabelledWithTheServiceUIDIsUsedWhateverItsName`, `TestWantedNetworkAttachedWithTheRequestedIPIsNeverDetached`, `TestPrivateIPWithoutANetworkIsIgnored`, `TestTargetsPastTheLimitStayTheSameFromOneReconcileToTheNext`, `TestPrivateBalancerThatAlreadyMatchesGetsNoMutatingCall`
 
 ### N-L5
 
@@ -258,6 +258,14 @@ A service without a port that can be exposed does not get a new balancer, and an
 Status: pending (phase 3)
 
 Tests: none
+
+### N-L6
+
+A balancer is never left without any interface: its public interface goes off only while it is attached to a network and comes on before its last network is detached, and a private balancer that keeps a network never has its public interface turned on.
+
+Status: pending (the Hetzner layer does not switch the public interface yet)
+
+Tests: `TestPublicInterfaceStaysOnWhileTheWantedNetworkCannotBeAttached`, `TestPublicInterfaceIsDisabledOnlyOnceTheNetworkIsAttached`, `TestPublicInterfaceIsEnabledBeforeTheLastNetworkIsDetached`, `TestPrivateBalancerMovingToAnotherAddressKeepsAnInterfaceThroughout`, `TestDetachingAnExtraNetworkLeavesAPrivateBalancerPrivate`, `TestPrivateBalancerMovingToAnotherNetworkStaysPrivate`, `TestTemporaryErrorOnTheNewNetworkStopsTheMoveBeforeTheOldNetworkGoes`
 
 ## H. Hetzner API budget and errors
 
