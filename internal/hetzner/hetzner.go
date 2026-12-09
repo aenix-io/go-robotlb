@@ -3,19 +3,20 @@ package hetzner
 
 import (
 	"context"
+	"log/slog"
+	"net/http"
+	"sync"
 	"time"
 
 	"github.com/cockroachdb/errors"
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
+
+	"github.com/aenix-io/go-robotlb/internal/ratelimit"
 )
 
 // OwnerLabel is the Hetzner label every managed balancer carries: the UID of
 // the service it serves.
 const OwnerLabel = "robotlb/service-uid"
-
-// ErrNotImplemented is returned by the stub Client until the Hetzner layer
-// lands.
-var ErrNotImplemented = errors.New("not implemented")
 
 // ErrUnknownAlgorithm is returned by ParseAlgorithm for a value it does not
 // accept.
@@ -93,7 +94,8 @@ type Spec struct {
 	// PrivateIP is the balancer's address in Network; empty lets Hetzner
 	// pick one.
 	PrivateIP string
-	Services  []Service
+	// Services are the TCP listeners, one per ListenPort.
+	Services []Service
 	// Targets are the IP targets, already planned: sorted, deduplicated and
 	// cut to the limit of Type.
 	Targets []string
@@ -107,15 +109,18 @@ type Balancer struct {
 	IPv6 string
 }
 
-// Result is the outcome of a Reconcile that converged the balancer.
+// Result is the outcome of a Reconcile. When converging the balancer
+// fails, Balancer is still set.
 type Result struct {
 	Balancer Balancer
-	// TargetsMissing is set when Hetzner refused some targets for a reason
-	// other than the rate limit; the rest of the balancer converged.
+	// TargetsMissing is set when Hetzner rejected some targets for good,
+	// with an API error that is neither temporary nor the rate limit; the
+	// rest of the balancer converged.
 	TargetsMissing bool
 }
 
-// Balancers is the Hetzner Cloud side of the controller.
+// Balancers is the Hetzner Cloud side of the controller. Its calls wait
+// for every action they start; ctx bounds the wait.
 type Balancers interface {
 	// Reconcile finds the balancer labelled with spec.ServiceUID, or adopts
 	// an unlabelled one under spec.LegacyName or spec.Name, or creates one,
@@ -129,31 +134,184 @@ type Balancers interface {
 	MaxTargets(ctx context.Context, lbType string) (int, error)
 }
 
+// Clock is the time source of a Client: the rate limit gate reads Now, and
+// the retries of temporary errors wait with Sleep.
+type Clock interface {
+	Now() time.Time
+	Sleep(ctx context.Context, d time.Duration) error
+}
+
+// Option configures a Client.
+type Option func(*options)
+
+type options struct {
+	endpoint    string
+	version     string
+	clock       Clock
+	logger      *slog.Logger
+	pollBackoff hcloud.BackoffFunc
+}
+
+// WithEndpoint sends the requests to endpoint instead of the Hetzner Cloud
+// API.
+func WithEndpoint(endpoint string) Option {
+	return func(o *options) { o.endpoint = endpoint }
+}
+
+// WithVersion reports version in the User-Agent of every request.
+func WithVersion(version string) Option {
+	return func(o *options) { o.version = version }
+}
+
+// WithClock replaces the wall clock.
+func WithClock(clock Clock) Option {
+	return func(o *options) { o.clock = clock }
+}
+
+// WithLogger logs to logger instead of slog.Default().
+func WithLogger(logger *slog.Logger) Option {
+	return func(o *options) { o.logger = logger }
+}
+
 // Client implements Balancers with hcloud-go.
 type Client struct {
-	hcloud *hcloud.Client
+	api    *hcloud.Client
+	gate   *ratelimit.Gate
+	clock  Clock
+	logger *slog.Logger
+
+	mu         sync.Mutex
+	maxTargets map[string]int
 }
 
 var _ Balancers = (*Client)(nil)
 
-// New returns a Client that calls Hetzner Cloud through client.
-func New(client *hcloud.Client) *Client {
-	return &Client{hcloud: client}
+const (
+	application    = "go-robotlb"
+	requestTimeout = 30 * time.Second
+	firstPoll      = time.Second
+	longestPoll    = 10 * time.Second
+)
+
+// New returns a Client that calls Hetzner Cloud with token. Every request
+// goes through one rate limit gate; hcloud-go's own retries are off, the
+// Client retries temporary errors itself.
+func New(token string, opts ...Option) *Client {
+	settings := options{
+		clock:  wallClock{},
+		logger: slog.Default(),
+		pollBackoff: hcloud.ExponentialBackoffWithOpts(hcloud.ExponentialBackoffOpts{
+			Base:       firstPoll,
+			Multiplier: 2,
+			Cap:        longestPoll,
+		}),
+	}
+	for _, opt := range opts {
+		opt(&settings)
+	}
+
+	gate := ratelimit.New(http.DefaultTransport, settings.clock.Now)
+	clientOpts := []hcloud.ClientOption{
+		hcloud.WithToken(token),
+		hcloud.WithApplication(application, settings.version),
+		hcloud.WithHTTPClient(&http.Client{Transport: gate, Timeout: requestTimeout}),
+		hcloud.WithRetryOpts(hcloud.RetryOpts{MaxRetries: 0}),
+		hcloud.WithPollOpts(hcloud.PollOpts{BackoffFunc: settings.pollBackoff}),
+	}
+
+	if settings.endpoint != "" {
+		clientOpts = append(clientOpts, hcloud.WithEndpoint(settings.endpoint))
+	}
+
+	return &Client{
+		api:        hcloud.NewClient(clientOpts...),
+		gate:       gate,
+		clock:      settings.clock,
+		logger:     settings.logger,
+		maxTargets: map[string]int{},
+	}
 }
 
-// Reconcile is a stub.
-func (*Client) Reconcile(context.Context, *Spec) (Result, error) {
-	return Result{}, ErrNotImplemented
+// Reconcile finds, adopts or creates the balancer of spec.ServiceUID and
+// converges it on spec.
+func (c *Client) Reconcile(ctx context.Context, spec *Spec) (Result, error) {
+	err := uniquePorts(spec.Services)
+	if err != nil {
+		return Result{}, err
+	}
+
+	balancer, err := c.obtain(ctx, spec)
+	if err != nil {
+		return Result{}, err
+	}
+
+	result := Result{Balancer: summary(balancer)}
+
+	result.TargetsMissing, err = c.converge(ctx, balancer, spec)
+
+	return result, err
 }
 
-// Release is a stub.
-func (*Client) Release(context.Context, string) error {
-	return ErrNotImplemented
+// Release deletes every balancer labelled with serviceUID. It tries each
+// of them and returns the errors of those it could not delete, except that
+// the rate limit stops it at once.
+func (c *Client) Release(ctx context.Context, serviceUID string) error {
+	balancers, err := c.owned(ctx, serviceUID)
+	if err != nil {
+		return err
+	}
+
+	var failed []error
+
+	for _, balancer := range balancers {
+		what := "delete load balancer " + quote(balancer.Name)
+
+		result, err := fetch(ctx, c, what, func() (hcloud.LoadBalancerDeleteResult, *hcloud.Response, error) {
+			return c.api.LoadBalancer.DeleteWithResult(ctx, balancer)
+		})
+		if err == nil {
+			err = c.wait(ctx, what, result.Action)
+		}
+
+		if errors.Is(err, ErrRateLimited) {
+			return err
+		}
+
+		if err != nil {
+			failed = append(failed, err)
+		}
+	}
+
+	return errors.Join(failed...)
 }
 
-// MaxTargets is a stub.
-func (*Client) MaxTargets(context.Context, string) (int, error) {
-	return 0, ErrNotImplemented
+// MaxTargets returns how many targets a balancer of lbType holds. Types do
+// not change, so the answer is kept for the life of the Client.
+func (c *Client) MaxTargets(ctx context.Context, lbType string) (int, error) {
+	c.mu.Lock()
+	limit, known := c.maxTargets[lbType]
+	c.mu.Unlock()
+
+	if known {
+		return limit, nil
+	}
+
+	found, err := fetch(ctx, c, "look up load balancer type "+quote(lbType), func() (*hcloud.LoadBalancerType, *hcloud.Response, error) {
+		return c.api.LoadBalancerType.GetByName(ctx, lbType)
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	if found == nil {
+		return 0, errors.Errorf("load balancer type %q does not exist", lbType)
+	}
+
+	c.mu.Lock()
+	c.maxTargets[lbType] = found.MaxTargets
+	c.mu.Unlock()
+
+	return found.MaxTargets, nil
 }
 
 // ParseAlgorithm parses an algorithm setting or annotation: round-robin or

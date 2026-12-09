@@ -1,0 +1,223 @@
+package hetzner
+
+import (
+	"context"
+	"maps"
+	"net"
+	"slices"
+	"strings"
+
+	"github.com/cockroachdb/errors"
+	"github.com/hetznercloud/hcloud-go/v2/hcloud"
+)
+
+type verdict int
+
+const (
+	use verdict = iota
+	adopt
+	skip
+)
+
+// obtain returns the balancer labelled with the service UID, else adopts
+// an unlabelled one under the legacy name or the name, else creates one.
+func (c *Client) obtain(ctx context.Context, spec *Spec) (*hcloud.LoadBalancer, error) {
+	labelled, err := c.owned(ctx, spec.ServiceUID)
+	if err != nil {
+		return nil, err
+	}
+
+	switch len(labelled) {
+	case 0:
+	case 1:
+		return labelled[0], nil
+	default:
+		return nil, errors.Errorf("%d load balancers are labelled %s=%s", len(labelled), OwnerLabel, spec.ServiceUID)
+	}
+
+	names := []string{spec.Name}
+	if spec.LegacyName != "" {
+		names = []string{spec.LegacyName, spec.Name}
+	}
+
+	for i, name := range names {
+		balancer, verdict, err := c.recogniseNamed(ctx, name, spec, i < len(names)-1)
+		if err != nil {
+			return nil, err
+		}
+
+		switch verdict {
+		case use:
+			return balancer, nil
+		case adopt:
+			return c.adopt(ctx, balancer, spec.ServiceUID)
+		case skip:
+		}
+	}
+
+	return c.create(ctx, spec)
+}
+
+func (c *Client) owned(ctx context.Context, serviceUID string) ([]*hcloud.LoadBalancer, error) {
+	selector := OwnerLabel + "=" + serviceUID
+
+	return fetch(ctx, c, "list the load balancers labelled "+selector, func() ([]*hcloud.LoadBalancer, *hcloud.Response, error) {
+		balancers, err := c.api.LoadBalancer.AllWithOpts(ctx, hcloud.LoadBalancerListOpts{LabelSelector: selector})
+
+		return balancers, nil, errors.WithStack(err)
+	})
+}
+
+// recogniseNamed looks the balancer called name up and decides what to do
+// with it; skip when there is none.
+func (c *Client) recogniseNamed(ctx context.Context, name string, spec *Spec, legacy bool) (*hcloud.LoadBalancer, verdict, error) {
+	balancers, err := fetch(ctx, c, "look up load balancer "+quote(name), func() ([]*hcloud.LoadBalancer, *hcloud.Response, error) {
+		return c.api.LoadBalancer.List(ctx, hcloud.LoadBalancerListOpts{Name: name, PerPage: perPage})
+	})
+	if err != nil {
+		return nil, skip, err
+	}
+
+	// The API lists every balancer for an empty name filter.
+	balancers = slices.DeleteFunc(balancers, func(b *hcloud.LoadBalancer) bool { return b.Name != name })
+
+	switch len(balancers) {
+	case 0:
+		return nil, skip, nil
+	case 1:
+		verdict, err := recognise(balancers[0], spec, legacy)
+
+		return balancers[0], verdict, err
+	default:
+		return nil, skip, errors.Errorf("%d load balancers are named %q", len(balancers), name)
+	}
+}
+
+// recognise decides whether a balancer found by name is the service's.
+// Under the legacy name a balancer that is not is skipped; under the name
+// it is an error, since creating one would fail on the taken name.
+func recognise(balancer *hcloud.LoadBalancer, spec *Spec, legacy bool) (verdict, error) {
+	owner, labelled := balancer.Labels[OwnerLabel]
+
+	switch {
+	case labelled && owner == spec.ServiceUID:
+		return use, nil
+	case labelled && legacy:
+		return skip, nil
+	case labelled:
+		return skip, NewForeignBalancerError(balancer.Name, owner)
+	}
+
+	if onlyIPTargets(balancer) {
+		// Never skipped: that would create a second balancer with a new
+		// address while the service only waits for its nodes.
+		if len(spec.Targets) == 0 {
+			return skip, errors.Wrapf(ErrBalancerUnrecognisableWithoutNodes, "load balancer %q", balancer.Name)
+		}
+
+		if targetsAnyOf(balancer, spec.Targets) {
+			return adopt, nil
+		}
+	}
+
+	if legacy {
+		return skip, nil
+	}
+
+	return skip, errors.Wrapf(ErrUnrecognisedBalancer, "load balancer %q", balancer.Name)
+}
+
+func onlyIPTargets(balancer *hcloud.LoadBalancer) bool {
+	for _, target := range balancer.Targets {
+		if target.Type != hcloud.LoadBalancerTargetTypeIP {
+			return false
+		}
+	}
+
+	return true
+}
+
+func targetsAnyOf(balancer *hcloud.LoadBalancer, ips []string) bool {
+	nodes := map[string]bool{}
+	for _, ip := range ips {
+		nodes[canonical(ip)] = true
+	}
+
+	for _, target := range balancer.Targets {
+		if target.IP != nil && nodes[canonical(target.IP.IP)] {
+			return true
+		}
+	}
+
+	return false
+}
+
+// canonical returns ip in the form Hetzner reports it, or as is when it
+// does not parse.
+func canonical(ip string) string {
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return ip
+	}
+
+	return parsed.String()
+}
+
+func (c *Client) adopt(ctx context.Context, balancer *hcloud.LoadBalancer, serviceUID string) (*hcloud.LoadBalancer, error) {
+	labels := maps.Clone(balancer.Labels)
+	if labels == nil {
+		labels = map[string]string{}
+	}
+
+	labels[OwnerLabel] = serviceUID
+
+	return fetch(ctx, c, "label load balancer "+quote(balancer.Name), func() (*hcloud.LoadBalancer, *hcloud.Response, error) {
+		return c.api.LoadBalancer.Update(ctx, balancer, hcloud.LoadBalancerUpdateOpts{Labels: labels})
+	})
+}
+
+func (c *Client) create(ctx context.Context, spec *Spec) (*hcloud.LoadBalancer, error) {
+	what := "create load balancer " + quote(spec.Name)
+
+	created, err := fetch(ctx, c, what, func() (hcloud.LoadBalancerCreateResult, *hcloud.Response, error) {
+		return c.api.LoadBalancer.Create(ctx, hcloud.LoadBalancerCreateOpts{
+			Name:             spec.Name,
+			LoadBalancerType: &hcloud.LoadBalancerType{Name: spec.Type},
+			Algorithm:        &hcloud.LoadBalancerAlgorithm{Type: algorithmType(spec.Algorithm)},
+			Location:         &hcloud.Location{Name: spec.Location},
+			Labels:           map[string]string{OwnerLabel: spec.ServiceUID},
+			PublicInterface:  new(true),
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	err = c.wait(ctx, what, created.Action)
+	if err != nil {
+		return nil, err
+	}
+
+	return created.LoadBalancer, nil
+}
+
+func algorithmType(algorithm Algorithm) hcloud.LoadBalancerAlgorithmType {
+	return hcloud.LoadBalancerAlgorithmType(strings.ReplaceAll(string(algorithm), "-", "_"))
+}
+
+func summary(balancer *hcloud.LoadBalancer) Balancer {
+	return Balancer{
+		ID:   balancer.ID,
+		Name: balancer.Name,
+		IPv4: ipString(balancer.PublicNet.IPv4.IP),
+		IPv6: ipString(balancer.PublicNet.IPv6.IP),
+	}
+}
+
+func ipString(ip net.IP) string {
+	if ip == nil {
+		return ""
+	}
+
+	return ip.String()
+}
