@@ -27,7 +27,7 @@ func ManagerOptions(cfg *config.Config) ctrl.Options {
 		Metrics:                 server.Options{BindAddress: cfg.MetricsBindAddress},
 		HealthProbeBindAddress:  cfg.HealthProbeBindAddress,
 		LeaderElection:          cfg.LeaderElect,
-		LeaderElectionID:        "robotlb-leader",
+		LeaderElectionID:        cfg.LeaderElectionID,
 		LeaderElectionNamespace: cfg.LeaderElectionNamespace,
 		// The process exits right after the manager stops, so handing the
 		// lease over at once is safe and spares the next leader the wait.
