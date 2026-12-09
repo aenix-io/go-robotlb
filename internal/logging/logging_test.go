@@ -32,8 +32,8 @@ func TestParseLevelAcceptsLevelNamesInAnyCaseAndTheirNumbers(t *testing.T) {
 		{"warn", slog.LevelWarn},
 		{"DEBUG", slog.LevelDebug},
 		{"debug", slog.LevelDebug},
-		{"TRACE", slog.LevelDebug - 4},
-		{"trace", slog.LevelDebug - 4},
+		{"TRACE", logging.LevelTrace},
+		{"trace", logging.LevelTrace},
 		{"OFF", logging.LevelOff},
 		{"off", logging.LevelOff},
 		{"0", logging.LevelOff},
@@ -41,7 +41,7 @@ func TestParseLevelAcceptsLevelNamesInAnyCaseAndTheirNumbers(t *testing.T) {
 		{"2", slog.LevelWarn},
 		{"3", slog.LevelInfo},
 		{"4", slog.LevelDebug},
-		{"5", slog.LevelDebug - 4},
+		{"5", logging.LevelTrace},
 	}
 
 	for _, tt := range tests {
@@ -133,7 +133,7 @@ func TestNewRendersEveryLevelBelowInfoAsDebug(t *testing.T) {
 
 	var out bytes.Buffer
 
-	logger := logging.New(&out, slog.LevelDebug-4, logging.FormatText)
+	logger := logging.New(&out, logging.LevelTrace, logging.FormatText)
 	logr.FromSlogHandler(logger.Handler()).V(1).Info("just below info")
 	logger.Log(t.Context(), slog.LevelDebug-3, "below debug")
 
