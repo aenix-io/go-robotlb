@@ -52,11 +52,17 @@ func (c *Client) convergeServices(ctx context.Context, balancer *hcloud.LoadBala
 	return nil
 }
 
-// uniquePorts rejects two services on one listen port: the second would
-// fail to be added on every reconcile.
-func uniquePorts(services []Service) error {
-	seen := make(map[int]bool, len(services))
-	for _, svc := range services {
+// check rejects a spec that could never converge: a balancer without a
+// public interface and without a network would have no interface at all,
+// and of two services on one listen port the second would fail to be
+// added on every reconcile.
+func check(spec *Spec) error {
+	if !spec.PublicInterface && spec.Network == "" {
+		return errors.Errorf("load balancer %q has no public interface, so it needs a network", spec.Name)
+	}
+
+	seen := make(map[int]bool, len(spec.Services))
+	for _, svc := range spec.Services {
 		if seen[svc.ListenPort] {
 			return errors.Errorf("two services listen on port %d", svc.ListenPort)
 		}

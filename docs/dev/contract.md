@@ -215,7 +215,7 @@ Tests: `TestAlgorithmAndTypeChangesAreApplied`, `TestBalancerIsAttachedToTheWant
 
 A Service annotated `robotlb/lb-public-interface: "false"` gets a balancer without a public interface, reachable only through its private network; its status carries the balancer's private IP; without a network the Service is rejected with an event.
 
-Status: pending (the Hetzner layer cannot yet create a balancer without a public interface or return its private IP; phase 3: the controller passes the setting, writes the private IP to the status and raises the event)
+Status: pending (phase 3: the controller passes the setting, writes the private IP to the status and raises the event)
 
 Tests: `TestPublicInterfaceIsOnByDefault`, `TestPublicInterfaceCanBeTurnedOffInANetwork`, `TestTurningThePublicInterfaceOffWithoutANetworkIsRejected`, `TestPublicInterfaceAnnotationIsExactlyTrueOrFalse`, `TestFingerprintChangesWithTheRobotlbAnnotationsThatAffectAnExistingBalancer`, `TestPrivateBalancerIsCreatedInItsNetworkWithoutAPublicInterface`, `TestPrivateBalancerWithoutANetworkIsAnErrorBeforeAnyRequest`, `TestPublicInterfaceIsDisabledOnlyOnceTheNetworkIsAttached`, `TestPublicInterfaceIsEnabledBeforeTheLastNetworkIsDetached`, `TestPublicInterfaceComesBackWhenWantedWhileTheNetworkStays`, `TestPrivateBalancerMovingToAnotherAddressKeepsAnInterfaceThroughout`, `TestDetachingAnExtraNetworkLeavesAPrivateBalancerPrivate`, `TestPrivateBalancerThatAlreadyMatchesGetsNoMutatingCall`, `TestResultCarriesThePrivateIPHetznerPickedInTheWantedNetwork`, `TestFailedReconcileStillReportsThePrivateAddress`, `TestPrivateBalancerMovingToAnotherNetworkStaysPrivate`, `TestPrivateBalancerMovingToAnotherNetworkDetachesFirstWhenOnlyOneIsAllowed`, `TestFailedMoveLeavesThePrivateBalancerPrivateWhereItWas`, `TestTemporaryErrorOnTheNewNetworkStopsTheMoveBeforeTheOldNetworkGoes`
 
@@ -263,7 +263,7 @@ Tests: none
 
 A balancer is never left without any interface: its public interface goes off only while it is attached to a network and comes on before its last network is detached, and a private balancer that keeps a network never has its public interface turned on.
 
-Status: pending (the Hetzner layer does not switch the public interface yet)
+Status: covered
 
 Tests: `TestPublicInterfaceStaysOnWhileTheWantedNetworkCannotBeAttached`, `TestPublicInterfaceIsDisabledOnlyOnceTheNetworkIsAttached`, `TestPublicInterfaceIsEnabledBeforeTheLastNetworkIsDetached`, `TestPrivateBalancerMovingToAnotherAddressKeepsAnInterfaceThroughout`, `TestDetachingAnExtraNetworkLeavesAPrivateBalancerPrivate`, `TestPrivateBalancerMovingToAnotherNetworkStaysPrivate`, `TestTemporaryErrorOnTheNewNetworkStopsTheMoveBeforeTheOldNetworkGoes`
 

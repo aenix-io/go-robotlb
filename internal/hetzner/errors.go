@@ -9,8 +9,9 @@ import (
 
 // Error classes the controller tells apart with errors.Is.
 var (
-	// ErrRateLimited marks a call that did not reach Hetzner because the
-	// project's request budget is spent; RetryAfter tells how long to wait.
+	// ErrRateLimited marks a call Hetzner answered 429, or one the rate
+	// limit gate kept back while the project's request budget refills;
+	// RetryAfter tells how long to wait.
 	ErrRateLimited = errors.New("hetzner cloud rate limit reached")
 	// ErrForeignBalancer marks a balancer under the wanted name that is
 	// labelled for another service; ForeignOwner tells which.

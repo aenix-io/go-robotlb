@@ -100,7 +100,8 @@ type Spec struct {
 	// Services are the TCP listeners, one per ListenPort.
 	Services []Service
 	// Targets are the IP targets, already planned: sorted, deduplicated and
-	// cut to the limit of Type.
+	// cut to the limit of Type. Reconcile cuts them again to the places the
+	// balancer's server and label selector targets leave.
 	Targets []string
 }
 
@@ -108,10 +109,12 @@ type Spec struct {
 type Balancer struct {
 	ID   int64
 	Name string
+	// IPv4 and IPv6 are the public addresses; empty while the public
+	// interface is off.
 	IPv4 string
 	IPv6 string
 	// PrivateIP is the balancer's address in the wanted network; empty when
-	// it is not attached to it.
+	// it is not attached to it, or when the network could not be looked up.
 	PrivateIP string
 }
 
@@ -133,8 +136,8 @@ type Result struct {
 type Balancers interface {
 	// Reconcile finds the balancer labelled with spec.ServiceUID, or adopts
 	// an unlabelled one under spec.LegacyName or spec.Name, or creates one,
-	// and converges its algorithm, type, network, services and targets on
-	// spec, in that order.
+	// and converges its algorithm, type, network with its public interface,
+	// services and targets on spec, in that order.
 	Reconcile(ctx context.Context, spec *Spec) (Result, error)
 	// Release deletes every balancer labelled with serviceUID. It never
 	// looks a balancer up by name.
@@ -244,7 +247,7 @@ func New(token string, opts ...Option) *Client {
 // Reconcile finds, adopts or creates the balancer of spec.ServiceUID and
 // converges it on spec.
 func (c *Client) Reconcile(ctx context.Context, spec *Spec) (Result, error) {
-	err := uniquePorts(spec.Services)
+	err := check(spec)
 	if err != nil {
 		return Result{}, err
 	}
@@ -254,9 +257,10 @@ func (c *Client) Reconcile(ctx context.Context, spec *Spec) (Result, error) {
 		return Result{}, err
 	}
 
-	result := Result{Balancer: summary(balancer)}
+	var result Result
 
-	result.TargetsMissing, err = c.converge(ctx, balancer, spec)
+	network, err := c.converge(ctx, balancer, spec, &result)
+	result.Balancer = summary(balancer, network)
 
 	return result, err
 }
