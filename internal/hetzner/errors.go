@@ -1,6 +1,7 @@
 package hetzner
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/cockroachdb/errors"
@@ -23,26 +24,52 @@ var (
 	ErrBalancerUnrecognisableWithoutNodes = errors.New("unlabelled load balancer cannot be recognised before the service has nodes")
 )
 
+type rateLimitedError struct {
+	pause time.Duration
+}
+
+func (e *rateLimitedError) Error() string {
+	return fmt.Sprintf("hetzner cloud rate limit reached, next call in %s", e.pause)
+}
+
+type foreignBalancerError struct {
+	name, owner string
+}
+
+func (e *foreignBalancerError) Error() string {
+	return fmt.Sprintf("load balancer %q is labelled for the service with UID %s", e.name, e.owner)
+}
+
 // NewRateLimitedError returns an error marked ErrRateLimited that carries
 // the pause before the next call may go out.
 func NewRateLimitedError(pause time.Duration) error {
-	return ErrNotImplemented
+	return errors.Mark(&rateLimitedError{pause: pause}, ErrRateLimited)
 }
 
 // RetryAfter returns the pause a rate limited error carries, through any
 // wrapping.
 func RetryAfter(err error) (time.Duration, bool) {
-	return 0, false
+	var limited *rateLimitedError
+	if !errors.As(err, &limited) {
+		return 0, false
+	}
+
+	return limited.pause, true
 }
 
 // NewForeignBalancerError returns an error marked ErrForeignBalancer for the
 // balancer name that is labelled for the service with UID owner.
 func NewForeignBalancerError(name, owner string) error {
-	return ErrNotImplemented
+	return errors.Mark(&foreignBalancerError{name: name, owner: owner}, ErrForeignBalancer)
 }
 
 // ForeignOwner returns the owner UID a foreign balancer error carries,
 // through any wrapping.
 func ForeignOwner(err error) (string, bool) {
-	return "", false
+	var foreign *foreignBalancerError
+	if !errors.As(err, &foreign) {
+		return "", false
+	}
+
+	return foreign.owner, true
 }

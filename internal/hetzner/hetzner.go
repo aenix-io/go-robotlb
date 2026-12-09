@@ -159,5 +159,10 @@ func (*Client) MaxTargets(context.Context, string) (int, error) {
 // ParseAlgorithm parses an algorithm setting or annotation: round-robin or
 // least-connections.
 func ParseAlgorithm(value string) (Algorithm, error) {
-	return "", nil
+	switch algorithm := Algorithm(value); algorithm {
+	case AlgorithmRoundRobin, AlgorithmLeastConnections:
+		return algorithm, nil
+	}
+
+	return "", errors.Wrapf(ErrUnknownAlgorithm, "%q, want %s or %s", value, AlgorithmRoundRobin, AlgorithmLeastConnections)
 }
