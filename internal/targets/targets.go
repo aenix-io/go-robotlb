@@ -2,16 +2,11 @@
 package targets
 
 import (
-	"github.com/cockroachdb/errors"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/sets"
 )
-
-// ErrNotImplemented is what the stubs panic with until the targets logic
-// lands; none of them has an error to return it through.
-var ErrNotImplemented = errors.New("not implemented")
 
 // Mode is where the nodes of a service come from.
 type Mode int
@@ -35,7 +30,7 @@ const (
 //
 //nolint:revive // the stub keeps the parameter names its implementation documents and uses
 func Admitted(node *corev1.Node) bool {
-	panic(ErrNotImplemented)
+	return false
 }
 
 // NodeChanged reports whether an update of a node can change what any
@@ -45,16 +40,24 @@ func Admitted(node *corev1.Node) bool {
 //
 //nolint:revive // the stub keeps the parameter names its implementation documents and uses
 func NodeChanged(previous, current *corev1.Node) bool {
-	panic(ErrNotImplemented)
+	return false
 }
 
 // SliceNodes returns the names of the nodes that host endpoints of slice
-// that are ready, or serving and terminating; an unset condition counts as
-// true.
+// that are ready, or serving and terminating; an unset ready or serving
+// condition counts as true, an unset terminating one as false.
 //
 //nolint:revive // the stub keeps the parameter names its implementation documents and uses
 func SliceNodes(slice *discoveryv1.EndpointSlice) sets.Set[string] {
-	panic(ErrNotImplemented)
+	return nil
+}
+
+// SliceChanged reports whether an update of an EndpointSlice changes the
+// nodes SliceNodes returns for it.
+//
+//nolint:revive // the stub keeps the parameter names its implementation documents and uses
+func SliceChanged(previous, current *discoveryv1.EndpointSlice) bool {
+	return false
 }
 
 // Select returns the admitted nodes mode takes that selector matches; under
@@ -63,7 +66,7 @@ func SliceNodes(slice *discoveryv1.EndpointSlice) sets.Set[string] {
 //
 //nolint:revive // the stub keeps the parameter names its implementation documents and uses
 func Select(nodes []corev1.Node, mode Mode, endpointNodes sets.Set[string], selector labels.Selector) []corev1.Node {
-	panic(ErrNotImplemented)
+	return nil
 }
 
 // Addresses returns the target IPs of nodes: only their IPv4 InternalIP
@@ -72,7 +75,7 @@ func Select(nodes []corev1.Node, mode Mode, endpointNodes sets.Set[string], sele
 //
 //nolint:revive // the stub keeps the parameter names its implementation documents and uses
 func Addresses(nodes []corev1.Node, private bool) []string {
-	panic(ErrNotImplemented)
+	return nil
 }
 
 // Plan returns ips sorted as strings, without duplicates, and at most limit
@@ -81,5 +84,5 @@ func Addresses(nodes []corev1.Node, private bool) []string {
 //
 //nolint:revive // the stub keeps the parameter names its implementation documents and uses
 func Plan(ips []string, limit int) ([]string, int) {
-	panic(ErrNotImplemented)
+	return nil, 0
 }
