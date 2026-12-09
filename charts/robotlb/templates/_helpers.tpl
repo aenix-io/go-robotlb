@@ -69,10 +69,11 @@ A value left empty in a values file arrives as nil.
   "ROBOTLB_HEALTH_PROBE_BIND_ADDRESS" "probes.port"
   "ROBOTLB_LEADER_ELECT" "leaderElection.enabled"
   "ROBOTLB_LEADER_ELECTION_NAMESPACE" "leaderElection.enabled"
+  "ROBOTLB_LEADER_ELECTION_ID" "the release fullname"
 }}
 {{- range $name, $value := $owned }}
 {{- if hasKey ($.Values.envs | default dict) $name }}
-{{- fail (printf "envs.%s is set by the chart; use %s instead" $name $value) }}
+{{- fail (printf "envs.%s is set by the chart from %s" $name $value) }}
 {{- end }}
 {{- end }}
 {{- if and (gt (int .Values.replicas) 1) (not .Values.leaderElection.enabled) }}

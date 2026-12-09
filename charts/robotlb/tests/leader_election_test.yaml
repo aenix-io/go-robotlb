@@ -233,8 +233,8 @@ tests:
         hasDocuments:
           count: 1
 
-  # The chart sets both variables from leaderElection.enabled and grants the
-  # lease only then; a copy in envs would elect without the grant.
+  # The chart owns these variables and renders them after envs, so a copy
+  # in envs would lose to the chart's entry or have no effect.
   - it: refuses ROBOTLB_LEADER_ELECT in envs
     set:
       envs:
