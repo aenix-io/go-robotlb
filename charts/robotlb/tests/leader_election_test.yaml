@@ -1,0 +1,198 @@
+suite: leader election
+templates:
+  - deployment.yaml
+  - role.yaml
+  - rolebinding.yaml
+release:
+  namespace: robotlb-system
+tests:
+  - it: renders no lease Role or RoleBinding with leader election off
+    asserts:
+      - template: role.yaml
+        hasDocuments:
+          count: 0
+      - template: rolebinding.yaml
+        hasDocuments:
+          count: 0
+
+  - it: sets no leader election variable with leader election off
+    asserts:
+      - template: deployment.yaml
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_LEADER_ELECT
+          any: true
+      - template: deployment.yaml
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_LEADER_ELECTION_NAMESPACE
+          any: true
+
+  # Without a lease two controllers would act on the same balancers, so the
+  # old pod is gone before the new one starts.
+  - it: replaces its pod with Recreate with leader election off
+    asserts:
+      - template: deployment.yaml
+        equal:
+          path: spec.strategy
+          value:
+            type: Recreate
+
+  - it: refuses more than one replica with leader election off
+    set:
+      replicas: 2
+    asserts:
+      - template: deployment.yaml
+        failedTemplate:
+          errorPattern: "replicas.*leaderElection\\.enabled"
+
+  - it: elects a leader through a lease in the release namespace with leader election on
+    set:
+      leaderElection:
+        enabled: true
+    asserts:
+      - template: deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_LEADER_ELECT
+            value: "true"
+      - template: deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_LEADER_ELECTION_NAMESPACE
+            value: robotlb-system
+
+  # Server-side apply removes only fields its manager set. With the rolling
+  # update parameters left to the API server's defaults, turning leader
+  # election off again would keep them next to Recreate and be rejected.
+  - it: rolls its pods with explicit rolling update parameters with leader election on
+    set:
+      leaderElection:
+        enabled: true
+    asserts:
+      - template: deployment.yaml
+        equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 25%
+              maxUnavailable: 25%
+
+  - it: runs several replicas with leader election on
+    set:
+      replicas: 3
+      leaderElection:
+        enabled: true
+    asserts:
+      - template: deployment.yaml
+        equal:
+          path: spec.replicas
+          value: 3
+
+  # Leader election records its events through the core API in the lease
+  # namespace.
+  - it: grants the lease and event verbs in the release namespace with leader election on
+    set:
+      leaderElection:
+        enabled: true
+    asserts:
+      - template: role.yaml
+        hasDocuments:
+          count: 1
+      - template: role.yaml
+        isKind:
+          of: Role
+      - template: role.yaml
+        equal:
+          path: metadata.name
+          value: RELEASE-NAME-robotlb-leader-election
+      - template: role.yaml
+        equal:
+          path: metadata.namespace
+          value: robotlb-system
+      - template: role.yaml
+        equal:
+          path: rules
+          value:
+            - apiGroups:
+                - coordination.k8s.io
+              resources:
+                - leases
+              verbs:
+                - get
+                - list
+                - watch
+                - create
+                - update
+                - patch
+                - delete
+            - apiGroups:
+                - ""
+              resources:
+                - events
+              verbs:
+                - create
+                - patch
+
+  - it: binds the lease Role to the controller's ServiceAccount with leader election on
+    set:
+      leaderElection:
+        enabled: true
+    asserts:
+      - template: rolebinding.yaml
+        isKind:
+          of: RoleBinding
+      - template: rolebinding.yaml
+        equal:
+          path: metadata.namespace
+          value: robotlb-system
+      - template: rolebinding.yaml
+        equal:
+          path: roleRef
+          value:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Role
+            name: RELEASE-NAME-robotlb-leader-election
+      - template: rolebinding.yaml
+        equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: RELEASE-NAME-robotlb
+              namespace: robotlb-system
+
+  - it: grants the lease verbs whatever serviceAccount.permissions holds
+    set:
+      leaderElection:
+        enabled: true
+      serviceAccount:
+        permissions: []
+    asserts:
+      - template: role.yaml
+        hasDocuments:
+          count: 1
+
+  # The chart sets both variables from leaderElection.enabled and grants the
+  # lease only then; a copy in envs would elect without the grant.
+  - it: refuses ROBOTLB_LEADER_ELECT in envs
+    set:
+      envs:
+        ROBOTLB_LEADER_ELECT: "true"
+    asserts:
+      - template: deployment.yaml
+        failedTemplate:
+          errorPattern: "ROBOTLB_LEADER_ELECT.*leaderElection\\.enabled"
+
+  - it: refuses ROBOTLB_LEADER_ELECTION_NAMESPACE in envs
+    set:
+      envs:
+        ROBOTLB_LEADER_ELECTION_NAMESPACE: kube-system
+    asserts:
+      - template: deployment.yaml
+        failedTemplate:
+          errorPattern: "ROBOTLB_LEADER_ELECTION_NAMESPACE.*leaderElection\\.enabled"

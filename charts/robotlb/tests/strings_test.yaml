@@ -1,0 +1,131 @@
+suite: string values stay strings
+templates:
+  - deployment.yaml
+  - serviceaccount.yaml
+  - clusterrolebinding.yaml
+  - role.yaml
+  - rolebinding.yaml
+  - service-metrics.yaml
+# Names made of digits are valid, and YAML reads an unquoted one as a
+# number that a string field of the API rejects.
+tests:
+  - it: keeps a Secret name of digits a string
+    set:
+      existingSecrets:
+        - "1234"
+    asserts:
+      - template: deployment.yaml
+        equal:
+          path: spec.template.spec.containers[0].envFrom[0].secretRef.name
+          value: "1234"
+
+  - it: keeps a release namespace of digits a string
+    release:
+      namespace: "2024"
+    set:
+      leaderElection:
+        enabled: true
+      metrics:
+        service:
+          enabled: true
+    asserts:
+      - template: deployment.yaml
+        equal:
+          path: metadata.namespace
+          value: "2024"
+      - template: deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_LEADER_ELECTION_NAMESPACE
+            value: "2024"
+      - template: serviceaccount.yaml
+        equal:
+          path: metadata.namespace
+          value: "2024"
+      - template: clusterrolebinding.yaml
+        equal:
+          path: subjects[0].namespace
+          value: "2024"
+      - template: role.yaml
+        equal:
+          path: metadata.namespace
+          value: "2024"
+      - template: rolebinding.yaml
+        equal:
+          path: subjects[0].namespace
+          value: "2024"
+      - template: service-metrics.yaml
+        equal:
+          path: metadata.namespace
+          value: "2024"
+
+  - it: keeps a fullnameOverride of digits a string
+    set:
+      fullnameOverride: "1234"
+    asserts:
+      - template: deployment.yaml
+        equal:
+          path: metadata.name
+          value: "1234"
+      - template: deployment.yaml
+        equal:
+          path: spec.template.spec.serviceAccountName
+          value: "1234"
+      - template: serviceaccount.yaml
+        equal:
+          path: metadata.name
+          value: "1234"
+      - template: clusterrolebinding.yaml
+        equal:
+          path: subjects[0].name
+          value: "1234"
+
+  - it: keeps a serviceAccount.name of digits a string
+    set:
+      serviceAccount:
+        name: "1234"
+    asserts:
+      - template: deployment.yaml
+        equal:
+          path: spec.template.spec.serviceAccountName
+          value: "1234"
+      - template: serviceaccount.yaml
+        equal:
+          path: metadata.name
+          value: "1234"
+      - template: clusterrolebinding.yaml
+        equal:
+          path: subjects[0].name
+          value: "1234"
+
+  - it: keeps name and instance labels of digits strings
+    release:
+      name: "2024"
+    set:
+      nameOverride: "123"
+    asserts:
+      - template: deployment.yaml
+        equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: "123"
+            app.kubernetes.io/instance: "2024"
+      - template: deployment.yaml
+        isSubset:
+          path: metadata.labels
+          content:
+            app.kubernetes.io/name: "123"
+            app.kubernetes.io/instance: "2024"
+
+  - it: keeps an envs name of digits a string
+    set:
+      envs:
+        "123": "x"
+    asserts:
+      - template: deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: "123"
+            value: x
