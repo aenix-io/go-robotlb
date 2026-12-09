@@ -33,13 +33,15 @@ envs:
   ROBOTLB_RESYNC_INTERVAL: 600
 ```
 
-Integers may be left unquoted; the chart writes them out in decimal. Quote other values: YAML reads a bare `on`, `off`, `yes` or `no` as a boolean, so `ROBOTLB_LOG_LEVEL: off` would arrive as `false`. A variable written without a value, `NAME:`, is set to an empty string. `ROBOTLB_LOG_LEVEL` is the exception, because it has a default in this chart: Helm drops a null key that has a default, and the controller falls back to its own default. Four variables belong to the chart and are refused in `envs`: `ROBOTLB_METRICS_BIND_ADDRESS` comes from `metrics.port`, `ROBOTLB_HEALTH_PROBE_BIND_ADDRESS` from `probes.port`, and `ROBOTLB_LEADER_ELECT` and `ROBOTLB_LEADER_ELECTION_NAMESPACE` from `leaderElection.enabled`. Each port also sets the container port of the same name, which the probes and the metrics Service use.
+Integers may be left unquoted; the chart writes them out in decimal. Quote other values: YAML reads a bare `on`, `off`, `yes` or `no` as a boolean, so `ROBOTLB_LOG_LEVEL: off` would arrive as `false`. A variable written without a value, `NAME:`, is set to an empty string. `ROBOTLB_LOG_LEVEL` is the exception, because it has a default in this chart: Helm drops a null key that has a default, and the controller falls back to its own default. Some variables belong to the chart and are refused in `envs`: `ROBOTLB_METRICS_BIND_ADDRESS` comes from `metrics.port`, `ROBOTLB_HEALTH_PROBE_BIND_ADDRESS` from `probes.port`, `ROBOTLB_LEADER_ELECT` and `ROBOTLB_LEADER_ELECTION_NAMESPACE` from `leaderElection.enabled`, and `ROBOTLB_LEADER_ELECTION_ID` from the release's full name. Each port also sets the container port of the same name, which the probes and the metrics Service use.
 
 ## Replicas and leader election
 
-With `leaderElection.enabled` false, the default, the chart refuses `replicas` above 1 and replaces the pod with the `Recreate` strategy, so two controllers never act on the same balancers.
+With `leaderElection.enabled` false, the default, the chart refuses `replicas` above 1 and replaces the pod with the `Recreate` strategy, so two controllers never act on the same balancers. It still sets `ROBOTLB_LEADER_ELECT` to `false`, so a key of that name in a Secret from `existingSecrets` cannot turn leader election on without the Role below.
 
 With `leaderElection.enabled` true, the controller holds a lease in the release namespace before it reconciles. The chart grants the lease verbs, and the event verbs leader election uses, through a Role and RoleBinding in that namespace, whatever `serviceAccount.permissions` holds. It rolls the pods with `RollingUpdate` and accepts any number of replicas.
+
+Either way the chart sets `ROBOTLB_LEADER_ELECTION_ID` to the release's full name. The controller does not read this variable and uses one fixed lease name, so two releases with leader election need separate namespaces.
 
 A release installed with Helm 4 is upgraded with server-side apply, which keeps the rolling update values the API server filled in. If its Deployment used `RollingUpdate` without its own `maxSurge` and `maxUnavailable`, for example in a release of another chart, the first upgrade to this chart with leader election off fails with `spec.strategy.rollingUpdate: Forbidden`. Run that upgrade with `--server-side=false`; Helm applies later upgrades of the release the same way.
 

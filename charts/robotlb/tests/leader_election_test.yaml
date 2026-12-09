@@ -15,20 +15,75 @@ tests:
         hasDocuments:
           count: 0
 
-  - it: sets no leader election variable with leader election off
+  # Kubernetes puts env above envFrom, so the explicit false keeps a key of
+  # the same name in a Secret from existingSecrets from electing without
+  # the lease Role.
+  - it: sets ROBOTLB_LEADER_ELECT to false with leader election off
+    set:
+      existingSecrets:
+        - controller-settings
     asserts:
       - template: deployment.yaml
-        notContains:
+        contains:
           path: spec.template.spec.containers[0].env
           content:
             name: ROBOTLB_LEADER_ELECT
-          any: true
+            value: "false"
+          count: 1
       - template: deployment.yaml
         notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: ROBOTLB_LEADER_ELECTION_NAMESPACE
           any: true
+
+  # Helm drops a null key that has a default, so the value arrives as nil.
+  - it: sets ROBOTLB_LEADER_ELECT to false when leaderElection.enabled has no value
+    values:
+      - values/null-leader-election.yaml
+    asserts:
+      - template: deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_LEADER_ELECT
+            value: "false"
+          count: 1
+
+  - it: sets ROBOTLB_LEADER_ELECTION_ID to the release fullname with leader election off
+    asserts:
+      - template: deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_LEADER_ELECTION_ID
+            value: RELEASE-NAME-robotlb
+          count: 1
+
+  - it: sets ROBOTLB_LEADER_ELECTION_ID to the release fullname with leader election on
+    set:
+      leaderElection:
+        enabled: true
+    asserts:
+      - template: deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_LEADER_ELECTION_ID
+            value: RELEASE-NAME-robotlb
+          count: 1
+
+  - it: sets ROBOTLB_LEADER_ELECTION_ID to fullnameOverride cut to 63 characters
+    set:
+      fullnameOverride: a-very-long-release-name-that-is-longer-than-a-dns-label-allows-by-far
+    asserts:
+      - template: deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_LEADER_ELECTION_ID
+            value: a-very-long-release-name-that-is-longer-than-a-dns-label-allows
+          count: 1
 
   # Without a lease two controllers would act on the same balancers, so the
   # old pod is gone before the new one starts.
@@ -59,6 +114,7 @@ tests:
           content:
             name: ROBOTLB_LEADER_ELECT
             value: "true"
+          count: 1
       - template: deployment.yaml
         contains:
           path: spec.template.spec.containers[0].env
@@ -177,8 +233,8 @@ tests:
         hasDocuments:
           count: 1
 
-  # The chart sets both variables from leaderElection.enabled and grants the
-  # lease only then; a copy in envs would elect without the grant.
+  # The chart owns these variables and renders them after envs, so a copy
+  # in envs would lose to the chart's entry or have no effect.
   - it: refuses ROBOTLB_LEADER_ELECT in envs
     set:
       envs:
@@ -196,3 +252,12 @@ tests:
       - template: deployment.yaml
         failedTemplate:
           errorPattern: "ROBOTLB_LEADER_ELECTION_NAMESPACE.*leaderElection\\.enabled"
+
+  - it: refuses ROBOTLB_LEADER_ELECTION_ID in envs
+    set:
+      envs:
+        ROBOTLB_LEADER_ELECTION_ID: shared-lease
+    asserts:
+      - template: deployment.yaml
+        failedTemplate:
+          errorPattern: "ROBOTLB_LEADER_ELECTION_ID.*release fullname"

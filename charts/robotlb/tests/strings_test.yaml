@@ -80,6 +80,12 @@ tests:
         equal:
           path: subjects[0].name
           value: "1234"
+      - template: deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_LEADER_ELECTION_ID
+            value: "1234"
 
   - it: keeps a serviceAccount.name of digits a string
     set:
