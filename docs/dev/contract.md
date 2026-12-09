@@ -23,7 +23,7 @@ Tests: none
 
 ### M-S2
 
-A service the controller owns is released (its balancers deleted, `status.loadBalancer` cleared, the finalizer removed) when it is deleted, stops being a LoadBalancer, or changes class.
+A service the controller owns, one that carries the `robotlb/finalizer` finalizer, is released when it is deleted or stops being one the controller serves: its balancers are deleted, its memo record is dropped, and that finalizer alone is removed. `status.loadBalancer` is cleared only when the service is not being deleted and has no class, which is the case once `handle-unclassed` is turned off; a service that took another controller's class or stopped being a LoadBalancer keeps its status, which is no longer the controller's to write.
 
 Status: pending (phase 3)
 

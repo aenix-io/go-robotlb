@@ -1,0 +1,679 @@
+package controller_test
+
+import (
+	"bytes"
+	"encoding/json/v2"
+	"fmt"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/cockroachdb/errors"
+	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/aenix-io/go-robotlb/internal/annotations"
+	"github.com/aenix-io/go-robotlb/internal/controller"
+	"github.com/aenix-io/go-robotlb/internal/hetzner"
+	"github.com/aenix-io/go-robotlb/internal/ratelimit"
+)
+
+var balancer = hetzner.Balancer{ID: 7, Name: "web.shop", IPv4: "198.51.100.7", IPv6: "2001:db8::7"}
+
+func reconciledHarness(t *testing.T, objects []client.Object, opts ...harnessOption) *harness {
+	t.Helper()
+
+	h := newHarness(t, objects, opts...)
+	h.balancers.result = hetzner.Result{Balancer: balancer}
+
+	return h
+}
+
+func requireSpec(t *testing.T, h *harness, name string) hetzner.Spec {
+	t.Helper()
+
+	_, err := h.run(t, name)
+	require.NoError(t, err)
+
+	return h.balancers.LastSpec(t)
+}
+
+func TestClusterPolicyTargetsEveryAdmittedNode(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	assert.Equal(t, []string{"203.0.113.10", "203.0.113.11", "203.0.113.12"}, requireSpec(t, h, "web").Targets)
+}
+
+func TestCordonedAndNotReadyNodesStayTargets(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objs(
+		node("node-a", "203.0.113.10", "10.0.0.10"),
+		node("node-b", "203.0.113.11", "10.0.0.11", func(n *corev1.Node) { n.Spec.Unschedulable = true }),
+		node("node-c", "203.0.113.12", "10.0.0.12", func(n *corev1.Node) {
+			n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionFalse}}
+		}),
+		lbService("web"),
+	))
+	assert.Equal(t, []string{"203.0.113.10", "203.0.113.11", "203.0.113.12"}, requireSpec(t, h, "web").Targets)
+}
+
+func TestExcludedDeletingAndAutoscalerTaintedNodesAreNotTargets(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objs(
+		node("node-a", "203.0.113.10", "10.0.0.10"),
+		node("node-b", "203.0.113.11", "10.0.0.11", func(n *corev1.Node) {
+			n.Labels["node.kubernetes.io/exclude-from-external-load-balancers"] = ""
+		}),
+		node("node-c", "203.0.113.12", "10.0.0.12", func(n *corev1.Node) {
+			n.Spec.Taints = []corev1.Taint{{Key: "ToBeDeletedByClusterAutoscaler", Effect: corev1.TaintEffectNoSchedule}}
+		}),
+		node("node-d", "203.0.113.13", "10.0.0.13", func(n *corev1.Node) {
+			n.DeletionTimestamp = &metav1.Time{Time: time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)}
+			n.Finalizers = []string{otherFin}
+		}),
+		lbService("web"),
+	))
+	assert.Equal(t, []string{"203.0.113.10"}, requireSpec(t, h, "web").Targets)
+}
+
+func TestLocalPolicyTargetsOnlyTheNodesOfTheServicesReadyEndpoints(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(
+		lbService("web", local),
+		slice("web", "web-ready", true, "node-a"),
+		slice("web", "web-not-ready", false, "node-b"),
+		slice("api", "api-ready", true, "node-c"),
+	)))
+	assert.Equal(t, []string{"203.0.113.10"}, requireSpec(t, h, "web").Targets)
+}
+
+func TestNodeSelectorFiltersTargets(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objs(
+		node("node-a", "203.0.113.10", "10.0.0.10"),
+		node("node-b", "203.0.113.11", "10.0.0.11", func(n *corev1.Node) { n.Labels["role"] = "edge" }),
+		lbService("web", withAnnotations(annotations.NodeSelector, "role=edge")),
+	))
+	assert.Equal(t, []string{"203.0.113.11"}, requireSpec(t, h, "web").Targets)
+}
+
+func TestPrivateNetworkTargetsInternalIPv4AddressesOnly(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objs(
+		node("node-a", "203.0.113.10", "10.0.0.10", func(n *corev1.Node) {
+			n.Status.Addresses = append(n.Status.Addresses, corev1.NodeAddress{Type: corev1.NodeInternalIP, Address: "fd00::10"})
+		}),
+		lbService("web", withAnnotations(annotations.Network, "vswitch")),
+	))
+	spec := requireSpec(t, h, "web")
+	assert.Equal(t, "vswitch", spec.Network)
+	assert.Equal(t, []string{"10.0.0.10"}, spec.Targets)
+}
+
+func TestPublicBalancerTargetsExternalAddressesOfBothFamilies(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objs(
+		node("node-a", "203.0.113.10", "10.0.0.10", func(n *corev1.Node) {
+			n.Status.Addresses = append(n.Status.Addresses, corev1.NodeAddress{Type: corev1.NodeExternalIP, Address: "2001:db8::10"})
+		}),
+		lbService("web"),
+	))
+	assert.Equal(t, []string{"203.0.113.10", "2001:db8::10"}, requireSpec(t, h, "web").Targets)
+}
+
+// The Hetzner layer plans the targets: it knows the limit of the type and
+// the places the balancer's other targets take. Planning here as well would
+// cut the same list twice.
+func TestTargetsReachTheBalancerUnplannedPastTheLimitOfTheType(t *testing.T) {
+	t.Parallel()
+
+	nodes := make([]client.Object, 0, 31)
+	want := make([]string, 0, 31)
+
+	for i := range 30 {
+		ip := fmt.Sprintf("203.0.113.%d", 100-i)
+		nodes = append(nodes, node(fmt.Sprintf("node-%02d", i), ip, fmt.Sprintf("10.0.0.%d", i)))
+		want = append(want, ip)
+	}
+
+	nodes = append(nodes, node("node-30", "203.0.113.100", "10.0.0.30"))
+	want = append(want, "203.0.113.100")
+
+	h := reconciledHarness(t, append(nodes, lbService("web")))
+	assert.Equal(t, want, requireSpec(t, h, "web").Targets, "the controller cut, sorted or deduplicated the targets")
+}
+
+func TestBalancerIsNamedServiceDotNamespaceAfterTheClusterName(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withArgs("--cluster-name=prod"))
+	spec := requireSpec(t, h, "web")
+	assert.Equal(t, "uid-web", spec.ServiceUID)
+	assert.Equal(t, "prod.web.shop", spec.Name)
+	assert.Equal(t, "web", spec.LegacyName)
+}
+
+func TestBalancerNameFromTheAnnotationIsUsedAsIsWithoutALegacyName(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", withAnnotations(annotations.Balancer, "edge-lb")))),
+		withArgs("--cluster-name=prod"))
+	spec := requireSpec(t, h, "web")
+	assert.Equal(t, "edge-lb", spec.Name)
+	assert.Empty(t, spec.LegacyName)
+}
+
+func TestListenersReachTheBalancerAsParsed(t *testing.T) {
+	t.Parallel()
+
+	svc := lbService("web", func(svc *corev1.Service) {
+		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: "https", Port: 443, NodePort: 30443, Protocol: corev1.ProtocolTCP})
+	}, withAnnotations(annotations.ProxyMode, "true", annotations.Retries, "2"))
+	h := reconciledHarness(t, objects(threeNodes(), objs(svc)))
+
+	settings, err := annotations.Parse(svc, h.reconcile.Config)
+	require.NoError(t, err)
+	assert.Equal(t, settings.Listeners, requireSpec(t, h, "web").Services)
+}
+
+func TestAlgorithmTypeLocationNetworkAndPrivateIPReachTheBalancer(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", withAnnotations(
+		annotations.Algorithm, "round-robin",
+		annotations.BalancerType, "lb21",
+		annotations.Location, "fsn1",
+		annotations.Network, "vswitch",
+		annotations.PrivateIP, "10.0.0.200",
+	)))))
+	spec := requireSpec(t, h, "web")
+	assert.Equal(t, hetzner.AlgorithmRoundRobin, spec.Algorithm)
+	assert.Equal(t, "lb21", spec.Type)
+	assert.Equal(t, "fsn1", spec.Location)
+	assert.Equal(t, "vswitch", spec.Network)
+	assert.Equal(t, "10.0.0.200", spec.PrivateIP)
+}
+
+func TestEmptyNetworkAnnotationTurnsTheDefaultNetworkOff(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", withAnnotations(annotations.Network, "")))),
+		withArgs("--default-network=vswitch"))
+	spec := requireSpec(t, h, "web")
+	assert.Empty(t, spec.Network)
+	assert.Equal(t, []string{"203.0.113.10", "203.0.113.11", "203.0.113.12"}, spec.Targets)
+}
+
+// requireFailed asserts the reconcile failed and raised one
+// SyncLoadBalancerFailed event naming what.
+func requireFailed(t *testing.T, h *harness, name string, what ...string) recorded {
+	t.Helper()
+
+	_, err := h.run(t, name)
+	require.Error(t, err)
+
+	e := requireEvents(t, h, controller.ReasonSyncFailed, 1)[0]
+	assert.Equal(t, corev1.EventTypeWarning, e.Type)
+	assert.Equal(t, controller.ActionReconcile, e.Action)
+
+	for _, text := range what {
+		assert.Contains(t, e.Note, text)
+	}
+
+	return e
+}
+
+func TestInvalidAnnotationsRaiseAnEventNamingTheKeysAndCallNoHetzner(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web",
+		withAnnotations(annotations.Retries, "many", annotations.Algorithm, "random")))))
+	requireFailed(t, h, "web", annotations.Retries, annotations.Algorithm)
+	assert.Empty(t, h.balancers.Calls())
+}
+
+func TestPrivateOnlyBalancerWithoutANetworkIsRejectedWithAnEvent(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web",
+		withAnnotations(annotations.PublicInterface, "false")))))
+	requireFailed(t, h, "web", annotations.PublicInterface)
+	assert.Empty(t, h.balancers.Calls())
+}
+
+func TestPortsThatCannotBeExposedGetAnErrorInTheStatusAndOneEvent(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", func(svc *corev1.Service) {
+		svc.Spec.Ports = append(svc.Spec.Ports,
+			corev1.ServicePort{Name: "dns", Port: 53, NodePort: 30053, Protocol: corev1.ProtocolUDP},
+			corev1.ServicePort{Name: "admin", Port: 81, Protocol: corev1.ProtocolTCP},
+		)
+	}))))
+
+	spec := requireSpec(t, h, "web")
+	require.Len(t, spec.Services, 1)
+	assert.Equal(t, 80, spec.Services[0].ListenPort)
+
+	ingress := h.service(t, "web").Status.LoadBalancer.Ingress
+	require.Len(t, ingress, 1)
+	assert.Equal(t, []corev1.PortStatus{
+		{Port: 80, Protocol: corev1.ProtocolTCP},
+		{Port: 53, Protocol: corev1.ProtocolUDP, Error: new(annotations.PortErrorProtocolNotSupported)},
+		{Port: 81, Protocol: corev1.ProtocolTCP, Error: new(annotations.PortErrorNodePortNotAllocated)},
+	}, ingress[0].Ports)
+
+	e := requireEvents(t, h, controller.ReasonPortsNotExposed, 1)[0]
+	assert.Contains(t, e.Note, "53")
+	assert.Contains(t, e.Note, "81")
+
+	h.now = h.now.Add(300 * time.Second)
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	require.Equal(t, []string{"reconcile", "reconcile"}, h.balancers.Calls(), "the memo skipped the second reconcile")
+	requireEvents(t, h, controller.ReasonPortsNotExposed, 1)
+}
+
+func TestServiceWithoutExposablePortsGetsNoBalancerAndKeepsItsStatus(t *testing.T) {
+	t.Parallel()
+
+	svc := lbService("web", withIngress("198.51.100.7"), func(svc *corev1.Service) {
+		svc.Spec.Ports = []corev1.ServicePort{{Name: "dns", Port: 53, NodePort: 30053, Protocol: corev1.ProtocolUDP}}
+	})
+	h := reconciledHarness(t, objects(threeNodes(), objs(svc)))
+	requireFailed(t, h, "web", "53")
+	assert.Empty(t, h.balancers.Calls())
+	assert.Equal(t, svc.Status, h.service(t, "web").Status)
+	assert.NotContains(t, h.writes, "status")
+}
+
+func TestStatusCarriesTheBalancerIPv4WithItsIPModeAndPorts(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, []corev1.LoadBalancerIngress{{
+		IP: "198.51.100.7", IPMode: new(corev1.LoadBalancerIPModeVIP),
+		Ports: []corev1.PortStatus{{Port: 80, Protocol: corev1.ProtocolTCP}},
+	}}, h.service(t, "web").Status.LoadBalancer.Ingress)
+}
+
+func TestStatusCarriesTheIPv6AddressToo(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withArgs("--ipv6-ingress"))
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	ingress := h.service(t, "web").Status.LoadBalancer.Ingress
+	require.Len(t, ingress, 2)
+	assert.Equal(t, "198.51.100.7", ingress[0].IP)
+	assert.Equal(t, "2001:db8::7", ingress[1].IP)
+	assert.Equal(t, new(corev1.LoadBalancerIPModeVIP), ingress[1].IPMode)
+}
+
+func TestStatusIPModeIsProxyWithProxyProtocol(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", withAnnotations(annotations.ProxyMode, "true")))))
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	ingress := h.service(t, "web").Status.LoadBalancer.Ingress
+	require.NotEmpty(t, ingress)
+	assert.Equal(t, new(corev1.LoadBalancerIPModeProxy), ingress[0].IPMode)
+}
+
+func TestStatusIPModeAnnotationOverridesProxyProtocol(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web",
+		withAnnotations(annotations.ProxyMode, "true", annotations.IPMode, "VIP")))))
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	ingress := h.service(t, "web").Status.LoadBalancer.Ingress
+	require.NotEmpty(t, ingress)
+	assert.Equal(t, new(corev1.LoadBalancerIPModeVIP), ingress[0].IPMode)
+}
+
+func TestUnchangedStatusIsNotWrittenAgain(t *testing.T) {
+	t.Parallel()
+
+	svc := lbService("web", withFinalizers(controller.Finalizer), func(svc *corev1.Service) {
+		svc.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{
+			IP: "198.51.100.7", IPMode: new(corev1.LoadBalancerIPModeVIP),
+			Ports: []corev1.PortStatus{{Port: 80, Protocol: corev1.ProtocolTCP}},
+		}}
+	})
+	h := reconciledHarness(t, objects(threeNodes(), objs(svc)))
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"reconcile"}, h.balancers.Calls())
+	assert.Empty(t, h.writes)
+}
+
+func TestStatusHoldsNoUnknownFieldAndNoTargetOrPrivateAddress(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", withAnnotations(annotations.Network, "vswitch")))),
+		withArgs("--ipv6-ingress"))
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	encoded, err := json.Marshal(h.service(t, "web").Status)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"loadBalancer":{"ingress":[
+		{"ip":"198.51.100.7","ipMode":"VIP","ports":[{"port":80,"protocol":"TCP"}]},
+		{"ip":"2001:db8::7","ipMode":"VIP","ports":[{"port":80,"protocol":"TCP"}]}]}}`, string(encoded))
+}
+
+func TestUnchangedServiceWithinTheResyncMakesNoRequestAndNoWrite(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	h.writes = nil
+	h.now = h.now.Add(100 * time.Second)
+
+	result, err := h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"reconcile"}, h.balancers.Calls(), "the second reconcile called Hetzner")
+	assert.Empty(t, h.writes)
+	assert.Equal(t, ctrl.Result{RequeueAfter: 200 * time.Second}, result)
+}
+
+func TestServiceIsReconciledAgainOnceTheResyncPassed(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	h.now = h.now.Add(300 * time.Second)
+
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"reconcile", "reconcile"}, h.balancers.Calls())
+}
+
+func TestChangedServiceIsReconciledWithinTheResync(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	svc := h.service(t, "web")
+	svc.Annotations = map[string]string{annotations.Algorithm: "round-robin"}
+	require.NoError(t, h.client.Update(t.Context(), svc))
+
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"reconcile", "reconcile"}, h.balancers.Calls())
+}
+
+func TestFailedReconcileIsNotSkippedByTheMemo(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	h.now = h.now.Add(300 * time.Second)
+	h.balancers.err = errors.New("hetzner cloud is down")
+	_, err = h.run(t, "web")
+	require.Error(t, err)
+
+	h.balancers.err = nil
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"reconcile", "reconcile", "reconcile"}, h.balancers.Calls())
+}
+
+func TestSuccessRequeuesAfterTheResync(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	result, err := h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, ctrl.Result{RequeueAfter: 300 * time.Second}, result)
+}
+
+// requeues runs reconciles of web, each when the previous one asked for,
+// and returns the requeue each of them asked for.
+func requeues(t *testing.T, h *harness, count int) []time.Duration {
+	t.Helper()
+
+	got := make([]time.Duration, 0, count)
+
+	for range count {
+		result, err := h.run(t, "web")
+		require.NoError(t, err)
+		got = append(got, result.RequeueAfter)
+		h.now = h.now.Add(result.RequeueAfter)
+	}
+
+	return got
+}
+
+func TestMissingTargetsThatStayMissingBackOffToTheResync(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	h.balancers.result.TargetsMissing = true
+	assert.Equal(t, []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute},
+		requeues(t, h, 6))
+	require.Len(t, h.balancers.Calls(), 6, "a reconcile was skipped")
+
+	h.balancers.result.TargetsMissing = false
+	assert.Equal(t, []time.Duration{5 * time.Minute}, requeues(t, h, 1))
+
+	h.balancers.result.TargetsMissing = true
+	assert.Equal(t, []time.Duration{30 * time.Second, time.Minute}, requeues(t, h, 2), "a reconcile without missing targets did not start the backoff over")
+}
+
+func TestReleasedServiceStartsTheMissingTargetsBackOffOver(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	h.balancers.result.TargetsMissing = true
+	require.Equal(t, []time.Duration{30 * time.Second, time.Minute}, requeues(t, h, 2))
+
+	svc := h.service(t, "web")
+	svc.Spec.LoadBalancerClass = new("example.com/other")
+	require.NoError(t, h.client.Update(t.Context(), svc))
+
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	require.Contains(t, h.balancers.Calls(), "release")
+
+	svc = h.service(t, "web")
+	svc.Spec.LoadBalancerClass = new(ownClass)
+	require.NoError(t, h.client.Update(t.Context(), svc))
+	assert.Equal(t, []time.Duration{30 * time.Second}, requeues(t, h, 1), "the released service kept its backoff")
+}
+
+func TestMissingTargetsRaiseOneWarningPerReconcileThatMissedThem(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	h.balancers.result.TargetsMissing = true
+	requeues(t, h, 2)
+
+	for _, e := range requireEvents(t, h, controller.ReasonTargetsMissing, 2) {
+		assert.Equal(t, corev1.EventTypeWarning, e.Type)
+		assert.Equal(t, controller.ActionReconcile, e.Action)
+	}
+
+	h.balancers.result.TargetsMissing = false
+	requeues(t, h, 1)
+	requireEvents(t, h, controller.ReasonTargetsMissing, 2)
+}
+
+func TestMissingTargetsRequeueWithinThirtySeconds(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		args []string
+		want time.Duration
+	}{
+		{nil, 30 * time.Second},
+		{[]string{"--resync-interval=10"}, 10 * time.Second},
+	} {
+		h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withArgs(tt.args...))
+		h.balancers.result.TargetsMissing = true
+
+		result, err := h.run(t, "web")
+		require.NoError(t, err)
+		assert.Equal(t, ctrl.Result{RequeueAfter: tt.want}, result, tt.args)
+
+		h.now = h.now.Add(tt.want)
+		_, err = h.run(t, "web")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"reconcile", "reconcile"}, h.balancers.Calls(), "the memo outlived the requeue: %v", tt.args)
+	}
+}
+
+func TestRateLimitedReconcileRequeuesAfterTheSpreadPauseWithoutAnError(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	h.balancers.err = errors.Wrap(hetzner.NewRateLimitedError(time.Minute), "failed to list load balancers")
+
+	result, err := h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, ctrl.Result{RequeueAfter: ratelimit.Spread(time.Minute, "shop/web")}, result)
+}
+
+func TestRateLimitedReconcileDropsTheMemoSoThatARevertIsApplied(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	svc := h.service(t, "web")
+	svc.Annotations = map[string]string{annotations.Algorithm: "least-connections"}
+	require.NoError(t, h.client.Update(t.Context(), svc))
+
+	// The balancer may have taken part of the change before the 429.
+	h.balancers.err = hetzner.NewRateLimitedError(time.Minute)
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+
+	svc = h.service(t, "web")
+	svc.Annotations = nil
+	require.NoError(t, h.client.Update(t.Context(), svc))
+
+	h.balancers.err = nil
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"reconcile", "reconcile", "reconcile"}, h.balancers.Calls(), "the revert was skipped")
+}
+
+func TestPortsEventNoteIsCutToTheLimitOfTheEventsAPI(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", func(svc *corev1.Service) {
+		for i := range int32(30) {
+			svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{
+				Name: fmt.Sprintf("dns-%d", i), Port: 5300 + i, NodePort: 31000 + i, Protocol: corev1.ProtocolUDP,
+			})
+		}
+	}))))
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	e := requireEvents(t, h, controller.ReasonPortsNotExposed, 1)[0]
+	assert.LessOrEqual(t, len(e.Note), controller.MaxEventNote)
+	assert.True(t, utf8.ValidString(e.Note))
+}
+
+func TestFailureRaisesSyncLoadBalancerFailedWithANoteOfAtMost1024Bytes(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	h.balancers.err = errors.New("failed: " + strings.Repeat("ünïcödé ", 300))
+
+	e := requireFailed(t, h, "web", "failed: ünïcödé")
+	assert.LessOrEqual(t, len(e.Note), controller.MaxEventNote)
+	assert.Greater(t, len(e.Note), controller.MaxEventNote-4, "the note is cut at the limit, not before")
+	assert.True(t, utf8.ValidString(e.Note), "the note is cut inside a character")
+}
+
+func TestEveryFailedAttemptRaisesExactlyOneEvent(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	h.balancers.err = errors.New("hetzner cloud is down")
+
+	for range 3 {
+		_, err := h.run(t, "web")
+		require.Error(t, err)
+	}
+
+	requireEvents(t, h, controller.ReasonSyncFailed, 3)
+}
+
+func TestForeignBalancerEventNamesTheOwner(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	h.balancers.err = errors.Wrap(hetzner.NewForeignBalancerError("web.shop", "uid-other"), "failed to find the load balancer")
+	requireFailed(t, h, "web", "web.shop", "uid-other", annotations.Balancer)
+}
+
+func TestUnrecognisedBalancerEventSaysHowToHandItOver(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	h.balancers.err = errors.Mark(errors.New(`load balancer "web.shop" is not recognised`), hetzner.ErrUnrecognisedBalancer)
+	requireFailed(t, h, "web", hetzner.OwnerLabel+"=uid-web", annotations.Balancer)
+}
+
+func TestBalancerUnrecognisableWithoutNodesEventSaysToWaitForNodes(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	h.balancers.err = errors.Mark(errors.New(`load balancer "web.shop" has no label`), hetzner.ErrBalancerUnrecognisableWithoutNodes)
+	requireFailed(t, h, "web", "target node")
+}
+
+func TestTokenNeverAppearsInEventsLogsOrReturnedErrors(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	h.balancers.err = errors.Newf("request with token %s refused", token)
+
+	var logs bytes.Buffer
+
+	ctx := log.IntoContext(t.Context(), logr.FromSlogHandler(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug - 8})))
+	_, err := h.reconcile.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Namespace: namespace, Name: "web"}})
+	require.Error(t, err)
+
+	assert.NotContains(t, err.Error(), token)
+	assert.NotContains(t, logs.String(), token)
+
+	for _, e := range h.recorder.Events() {
+		assert.NotContains(t, e.Note, token)
+	}
+
+	assert.Contains(t, requireEvents(t, h, controller.ReasonSyncFailed, 1)[0].Note, "request with token")
+}

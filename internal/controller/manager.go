@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/cockroachdb/errors"
 	"k8s.io/client-go/rest"
@@ -13,33 +14,40 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/aenix-io/go-robotlb/internal/config"
+	"github.com/aenix-io/go-robotlb/internal/hetzner"
+	"github.com/aenix-io/go-robotlb/internal/memo"
 )
 
-// LeaderElectionID is the name of the Lease replicas compete for.
-const LeaderElectionID = "robotlb-leader"
+// RecorderName is the reporting controller of every event.
+const RecorderName = "robotlb"
 
-// Run starts the manager with the Service reconciler, its health and
-// readiness probes, and leader election when cfg asks for it, and blocks
-// until ctx is done.
-func Run(ctx context.Context, restConfig *rest.Config, cfg *config.Config) error {
-	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
+// ManagerOptions returns the manager options cfg asks for.
+func ManagerOptions(cfg *config.Config) ctrl.Options {
+	return ctrl.Options{
 		Metrics:                 server.Options{BindAddress: cfg.MetricsBindAddress},
 		HealthProbeBindAddress:  cfg.HealthProbeBindAddress,
 		LeaderElection:          cfg.LeaderElect,
-		LeaderElectionID:        LeaderElectionID,
+		LeaderElectionID:        "robotlb-leader",
 		LeaderElectionNamespace: cfg.LeaderElectionNamespace,
 		// The process exits right after the manager stops, so handing the
 		// lease over at once is safe and spares the next leader the wait.
 		LeaderElectionReleaseOnCancel: true,
 		Client:                        client.Options{FieldValidation: "Warn"},
-	})
-	if err != nil {
-		return errors.Wrap(err, "failed to create manager")
+	}
+}
+
+// Setup registers with mgr the Service reconciler, which drives balancers,
+// and the health and readiness checks.
+func Setup(mgr ctrl.Manager, cfg *config.Config, balancers hetzner.Balancers) error {
+	reconciler := &ServiceReconciler{
+		Client:    mgr.GetClient(),
+		Balancers: balancers,
+		Recorder:  mgr.GetEventRecorder(RecorderName),
+		Config:    cfg,
+		Memo:      &memo.Memo{},
 	}
 
-	reconciler := &ServiceReconciler{Client: mgr.GetClient()}
-
-	err = reconciler.SetupWithManager(mgr, cfg.MaxConcurrentReconciles)
+	err := reconciler.SetupWithManager(mgr)
 	if err != nil {
 		return err
 	}
@@ -52,6 +60,23 @@ func Run(ctx context.Context, restConfig *rest.Config, cfg *config.Config) error
 	err = mgr.AddReadyzCheck("readyz", healthz.Ping)
 	if err != nil {
 		return errors.Wrap(err, "failed to set up ready check")
+	}
+
+	return nil
+}
+
+// Run starts the manager with the Service reconciler, its health and
+// readiness probes, and leader election when cfg asks for it, and blocks
+// until ctx is done.
+func Run(ctx context.Context, restConfig *rest.Config, cfg *config.Config) error {
+	mgr, err := ctrl.NewManager(restConfig, ManagerOptions(cfg))
+	if err != nil {
+		return errors.Wrap(err, "failed to create manager")
+	}
+
+	err = Setup(mgr, cfg, hetzner.New(string(cfg.HCloudToken), hetzner.WithLogger(slog.Default())))
+	if err != nil {
+		return err
 	}
 
 	return errors.Wrap(mgr.Start(ctx), "failed to start manager")
