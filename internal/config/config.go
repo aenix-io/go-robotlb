@@ -4,12 +4,16 @@ package config
 
 import (
 	"log/slog"
+	"math"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cockroachdb/errors"
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/aenix-io/go-robotlb/internal/hetzner"
 	"github.com/aenix-io/go-robotlb/internal/logging"
@@ -17,6 +21,11 @@ import (
 
 // ErrInvalid marks every error Load returns for a setting it rejects.
 var ErrInvalid = errors.New("invalid configuration")
+
+// ErrUnknownIPMode is returned by ParseIPMode for a value it does not accept.
+var ErrUnknownIPMode = errors.New("unknown ipMode")
+
+var errUnknownLocalHealthCheck = errors.New("unknown local health check")
 
 // LocalHealthCheck is how a balancer checks the nodes of a service with
 // externalTrafficPolicy Local.
@@ -33,6 +42,17 @@ const (
 
 // Secret is a string that formats, marshals and logs as [redacted].
 type Secret string
+
+const redacted = "[redacted]"
+
+// String hides the secret from the %v, %s, %q and %x verbs.
+func (Secret) String() string { return redacted }
+
+// GoString hides the secret from the %#v verb.
+func (Secret) GoString() string { return redacted }
+
+// MarshalText hides the secret from encoding/json and slog's handlers.
+func (Secret) MarshalText() ([]byte, error) { return []byte(redacted), nil }
 
 // Config is the validated controller configuration.
 type Config struct {
@@ -64,21 +84,230 @@ type Config struct {
 	MaxConcurrentReconciles int
 }
 
-// Bind defines every setting as a flag on fs and returns a viper that reads
+const (
+	keyHCloudToken             = "hcloud-token"
+	keyClusterName             = "cluster-name"
+	keyDefaultNetwork          = "default-network"
+	keyDynamicNodeSelector     = "dynamic-node-selector"
+	keyDefaultLBRetries        = "default-lb-retries"
+	keyDefaultLBTimeout        = "default-lb-timeout"
+	keyDefaultLBInterval       = "default-lb-interval"
+	keyDefaultLBLocation       = "default-lb-location"
+	keyDefaultLBType           = "default-lb-type"
+	keyDefaultLBAlgorithm      = "default-lb-algorithm"
+	keyDefaultLBProxyMode      = "default-lb-proxy-mode-enabled"
+	keyDefaultIPMode           = "default-ip-mode"
+	keyIPv6Ingress             = "ipv6-ingress"
+	keyResyncInterval          = "resync-interval"
+	keyLogLevel                = "log-level"
+	keyLogFormat               = "log-format"
+	keyLBClass                 = "lb-class"
+	keyHandleUnclassed         = "handle-unclassed"
+	keyLeaderElect             = "leader-elect"
+	keyLeaderElectionNamespace = "leader-election-namespace"
+	keyMetricsBindAddress      = "metrics-bind-address"
+	keyHealthProbeBindAddress  = "health-probe-bind-address"
+	keyClusterHealthz          = "cluster-healthz"
+	keyLocalHealthCheck        = "local-health-check"
+	keyMaxConcurrentReconciles = "max-concurrent-reconciles"
+
+	envPrefix = "ROBOTLB"
+
+	maxResyncInterval = 365 * 24 * time.Hour
+)
+
+// Bind defines every setting as a flag on flags and returns a viper that reads
 // each one from its flag, else from ROBOTLB_ followed by the flag name in
 // upper case with "-" as "_", else from the flag default.
-func Bind(fs *pflag.FlagSet) (*viper.Viper, error) {
-	return viper.New(), nil
+func Bind(flags *pflag.FlagSet) (*viper.Viper, error) {
+	// Integers are string flags: pflag's own integer flags parse "010" as
+	// octal, and Load parses every setting the same way, flag or variable.
+	flags.String(keyHCloudToken, "", "Hetzner Cloud API token (required)")
+	flags.String(keyClusterName, "", "DNS label put in front of default balancer names, for clusters that share a Hetzner project")
+	flags.String(keyDefaultNetwork, "", "private network to attach balancers to when the service names none")
+	flags.Bool(keyDynamicNodeSelector, true, "pick target nodes by the service's external traffic policy; false picks them by the robotlb/node-selector annotation alone")
+	flags.String(keyDefaultLBRetries, "3", "health check retries, 1 to 5")
+	flags.String(keyDefaultLBTimeout, "10", "health check timeout in seconds, 1 to 60")
+	flags.String(keyDefaultLBInterval, "15", "health check interval in seconds, 3 to 60")
+	flags.String(keyDefaultLBLocation, "hel1", "Hetzner location of new balancers")
+	flags.String(keyDefaultLBType, "lb11", "Hetzner balancer type")
+	flags.String(keyDefaultLBAlgorithm, string(hetzner.AlgorithmLeastConnections), "balancer algorithm: round-robin or least-connections")
+	flags.Bool(keyDefaultLBProxyMode, false, "speak the PROXY protocol to targets")
+	flags.String(keyDefaultIPMode, string(corev1.LoadBalancerIPModeVIP), "ipMode in the service status: VIP or Proxy")
+	flags.Bool(keyIPv6Ingress, false, "put the balancer's IPv6 address in the service status too")
+	flags.String(keyResyncInterval, "300", "seconds between reconciles of a service nothing changed, 1 to 31536000")
+	flags.String(keyLogLevel, "INFO", "off, error, warn, info, debug or trace, or 0 to 5; empty is info")
+	flags.String(keyLogFormat, string(logging.FormatJSON), "json or text")
+	flags.String(keyLBClass, "robotlb.aenix.io/hetzner", "spec.loadBalancerClass served besides robotlb")
+	flags.Bool(keyHandleUnclassed, true, "serve LoadBalancer services without a class")
+	flags.Bool(keyLeaderElect, false, "reconcile only while holding the leader lease")
+	flags.String(keyLeaderElectionNamespace, "", "namespace of the leader lease; empty is the controller's own")
+	flags.String(keyMetricsBindAddress, ":8080", "address of the metrics endpoint; 0 disables it")
+	flags.String(keyHealthProbeBindAddress, ":8081", "address of the health and readiness probes")
+	flags.Bool(keyClusterHealthz, false, "check targets of externalTrafficPolicy Cluster services over HTTP at :10256/healthz")
+	flags.String(keyLocalHealthCheck, string(LocalHealthCheckHealthCheckNodePort), "check for externalTrafficPolicy Local services: healthcheck-nodeport or nodeport")
+	flags.String(keyMaxConcurrentReconciles, "4", "services reconciled at the same time")
+
+	settings := viper.New()
+	settings.SetEnvPrefix(envPrefix)
+	settings.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
+	settings.AutomaticEnv()
+
+	err := settings.BindPFlags(flags)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to bind flags")
+	}
+
+	return settings, nil
 }
 
 // Load reads and validates every setting. Each rejected setting is
 // reported, marked with ErrInvalid and named by its flag and environment
 // variable.
-func Load(v *viper.Viper) (*Config, error) {
-	return &Config{}, nil
+func Load(settings *viper.Viper) (*Config, error) {
+	r := &reader{settings: settings}
+
+	cfg := &Config{
+		HCloudToken:               Secret(r.required(keyHCloudToken)),
+		ClusterName:               r.clusterName(),
+		DefaultNetwork:            settings.GetString(keyDefaultNetwork),
+		DynamicNodeSelector:       r.boolean(keyDynamicNodeSelector),
+		DefaultLBRetries:          r.integer(keyDefaultLBRetries, hetzner.MinHealthCheckRetries, hetzner.MaxHealthCheckRetries),
+		DefaultLBTimeout:          r.seconds(keyDefaultLBTimeout, hetzner.MinHealthCheckTimeout, hetzner.MaxHealthCheckTimeout),
+		DefaultLBInterval:         r.seconds(keyDefaultLBInterval, hetzner.MinHealthCheckInterval, hetzner.MaxHealthCheckInterval),
+		DefaultLBLocation:         settings.GetString(keyDefaultLBLocation),
+		DefaultLBType:             settings.GetString(keyDefaultLBType),
+		DefaultLBAlgorithm:        parse(r, keyDefaultLBAlgorithm, hetzner.ParseAlgorithm),
+		DefaultLBProxyModeEnabled: r.boolean(keyDefaultLBProxyMode),
+		DefaultIPMode:             parse(r, keyDefaultIPMode, ParseIPMode),
+		IPv6Ingress:               r.boolean(keyIPv6Ingress),
+		ResyncInterval:            r.seconds(keyResyncInterval, time.Second, maxResyncInterval),
+		LogLevel:                  parse(r, keyLogLevel, logging.ParseLevel),
+		LogFormat:                 parse(r, keyLogFormat, logging.ParseFormat),
+		LBClass:                   r.lbClass(),
+		HandleUnclassed:           r.boolean(keyHandleUnclassed),
+		LeaderElect:               r.boolean(keyLeaderElect),
+		LeaderElectionNamespace:   settings.GetString(keyLeaderElectionNamespace),
+		MetricsBindAddress:        settings.GetString(keyMetricsBindAddress),
+		HealthProbeBindAddress:    settings.GetString(keyHealthProbeBindAddress),
+		ClusterHealthz:            r.boolean(keyClusterHealthz),
+		LocalHealthCheck:          parse(r, keyLocalHealthCheck, parseLocalHealthCheck),
+		MaxConcurrentReconciles:   r.integer(keyMaxConcurrentReconciles, 1, math.MaxInt32),
+	}
+
+	if len(r.errs) > 0 {
+		return nil, errors.Join(r.errs...)
+	}
+
+	return cfg, nil
 }
 
 // ParseIPMode parses an ipMode setting: VIP or Proxy, case-sensitive.
 func ParseIPMode(value string) (corev1.LoadBalancerIPMode, error) {
-	return "", nil
+	switch mode := corev1.LoadBalancerIPMode(value); mode {
+	case corev1.LoadBalancerIPModeVIP, corev1.LoadBalancerIPModeProxy:
+		return mode, nil
+	}
+
+	return "", errors.Wrapf(ErrUnknownIPMode, "%q, want %s or %s", value, corev1.LoadBalancerIPModeVIP, corev1.LoadBalancerIPModeProxy)
+}
+
+func parseLocalHealthCheck(value string) (LocalHealthCheck, error) {
+	switch check := LocalHealthCheck(value); check {
+	case LocalHealthCheckHealthCheckNodePort, LocalHealthCheckNodePort:
+		return check, nil
+	}
+
+	return "", errors.Wrapf(errUnknownLocalHealthCheck, "%q, want %s or %s", value, LocalHealthCheckHealthCheckNodePort, LocalHealthCheckNodePort)
+}
+
+// reader reads settings as strings, viper's typed getters being lenient in
+// ways the settings must not be, and collects every rejection.
+type reader struct {
+	settings *viper.Viper
+	errs     []error
+}
+
+func (r *reader) reject(key string, err error) {
+	r.errs = append(r.errs, errors.Mark(errors.Wrapf(err, "--%s (%s)", key, envName(key)), ErrInvalid))
+}
+
+func envName(key string) string {
+	return envPrefix + "_" + strings.ToUpper(strings.ReplaceAll(key, "-", "_"))
+}
+
+func parse[T any](r *reader, key string, parser func(string) (T, error)) T {
+	value, err := parser(r.settings.GetString(key))
+	if err != nil {
+		r.reject(key, err)
+	}
+
+	return value
+}
+
+func (r *reader) required(key string) string {
+	value := r.settings.GetString(key)
+	if value == "" {
+		r.reject(key, errors.New("must be set"))
+	}
+
+	return value
+}
+
+func (r *reader) boolean(key string) bool {
+	raw := r.settings.GetString(key)
+
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		r.reject(key, errors.Newf("%q is not a boolean, want true or false", raw))
+	}
+
+	return value
+}
+
+func (r *reader) integer(key string, low, high int) int {
+	raw := r.settings.GetString(key)
+
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		r.reject(key, errors.Newf("%q is not a decimal integer", raw))
+
+		return 0
+	}
+
+	if value < int64(low) || value > int64(high) {
+		r.reject(key, errors.Newf("%d is outside %d to %d", value, low, high))
+	}
+
+	return int(value)
+}
+
+func (r *reader) seconds(key string, low, high time.Duration) time.Duration {
+	return time.Duration(r.integer(key, int(low/time.Second), int(high/time.Second))) * time.Second
+}
+
+// An empty cluster name is none.
+func (r *reader) clusterName() string {
+	name := r.settings.GetString(keyClusterName)
+	if name == "" {
+		return ""
+	}
+
+	problems := validation.IsDNS1123Label(name)
+	if len(problems) > 0 {
+		r.reject(keyClusterName, errors.Newf("%q is not a DNS label: %s", name, strings.Join(problems, "; ")))
+	}
+
+	return name
+}
+
+func (r *reader) lbClass() string {
+	class := r.settings.GetString(keyLBClass)
+
+	problems := validation.IsQualifiedName(class)
+	if len(problems) > 0 {
+		r.reject(keyLBClass, errors.Newf("%q is not a qualified name: %s", class, strings.Join(problems, "; ")))
+	}
+
+	return class
 }
