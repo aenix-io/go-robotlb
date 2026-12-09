@@ -1,0 +1,362 @@
+# Contract
+
+What go-robotlb must do (`M-` items) and must never do (`N-` items). Tests are the specification: each item lists the Go tests that pin it, and a test name states the behaviour as a sentence.
+
+Each item has a status line and a tests line:
+
+- `Status: covered`: the listed tests pin the whole item.
+- `Status: pending (<what is missing>)`: some or all of the item has no test yet; the tests line lists what exists, or `none`.
+
+`hack/check-contract.sh` checks this file against the tests; its header lists every way the check fails. It prints the pending items, and with `CONTRACT_STRICT=1` fails on them: before a release every item is covered.
+
+Every `N-` item is also proven by mutation: the pull request that covers it shows that disabling the guard turns the listed test red.
+
+## S. Which services are served
+
+### M-S1
+
+Services of `type: LoadBalancer` are reconciled when their `spec.loadBalancerClass` is the configured class (`robotlb.aenix.io/hetzner` by default) or `robotlb`, and when they have no class while `handle-unclassed` is on.
+
+Status: pending (phase 3)
+
+Tests: none
+
+### M-S2
+
+A service the controller owns is released (its balancers deleted, `status.loadBalancer` cleared, the finalizer removed) when it is deleted, stops being a LoadBalancer, or changes class.
+
+Status: pending (phase 3)
+
+Tests: none
+
+### N-S1
+
+A service of another class gets no Hetzner request, no finalizer, no status write and no event.
+
+Status: pending (phase 3)
+
+Tests: none
+
+### N-S2
+
+With `handle-unclassed=false`, a service without a class is not touched.
+
+Status: pending (phase 3)
+
+Tests: none
+
+### N-S3
+
+The finalizer is never added to a service that is not reconciled.
+
+Status: pending (phase 3)
+
+Tests: none
+
+### N-S4
+
+A release never gets stuck: it completes when the annotations do not parse, when Hetzner has no balancer for the service, and when several balancers carry the service's UID label.
+
+Status: pending (phase 3)
+
+Tests: none
+
+## O. Balancer ownership and names
+
+### M-O1
+
+The balancer of a service is found by the `robotlb/service-uid` label and created with it. Without the `robotlb/balancer` annotation its name is `<service>.<namespace>`, prefixed with `<cluster>.` when a cluster name is set; a name longer than 128 characters is cut and ends in `-` and the 16 hex digits of the FNV-1a 64 hash of the whole name (vectors `""`, `"a"`, `"foobar"`).
+
+Status: pending (phase 2a)
+
+Tests: none
+
+### M-O2
+
+An unlabelled balancer under the legacy name or the default name is adopted when all its targets are IPs and at least one of them is a node of the service. Adoption keeps its name and its other labels.
+
+Status: pending (phase 2a)
+
+Tests: none
+
+### N-O1
+
+A balancer without this service's UID label is never deleted or changed; the lookup for a release never goes by name.
+
+Status: pending (phase 2a)
+
+Tests: none
+
+### N-O2
+
+A balancer labelled with another UID is never taken, even when its name matches; the event names its owner.
+
+Status: pending (phase 2a, phase 3 for the event)
+
+Tests: none
+
+### N-O3
+
+A balancer is not adopted when it has server or label_selector targets, when its targets are not nodes of the service, or while the service has no nodes.
+
+Status: pending (phase 2a)
+
+Tests: none
+
+### N-O4
+
+Once created, a balancer is never renamed and never changes location, even when the annotations change.
+
+Status: pending (phase 2a)
+
+Tests: none
+
+### N-O5
+
+Two services never share one balancer.
+
+Status: pending (phase 2a)
+
+Tests: none
+
+## C. Targets
+
+### M-C1
+
+Under `externalTrafficPolicy: Cluster` the targets are every admitted node. Under `Local` they are the nodes of the service's EndpointSlices whose endpoints are ready, or serving and terminating, an unset condition counting as true. `robotlb/node-selector` filters on top of either.
+
+Status: pending (phase 2b)
+
+Tests: none
+
+### M-C2
+
+Target addresses are `InternalIP` when the balancer is in a private network and `ExternalIP` otherwise; in a network only IPv4 addresses are targets.
+
+Status: pending (phase 2b)
+
+Tests: none
+
+### M-C3
+
+Targets are sorted as strings, deduplicated, and cut to the limit of the balancer type the service asks for.
+
+Status: pending (phase 2b, phase 2a for the limit)
+
+Tests: none
+
+### N-C1
+
+Cordoned and NotReady nodes are not excluded from the targets.
+
+Status: pending (phase 2b)
+
+Tests: none
+
+### N-C2
+
+A node with the `node.kubernetes.io/exclude-from-external-load-balancers` label, a deletion timestamp, or the `ToBeDeletedByClusterAutoscaler` taint is never a target.
+
+Status: pending (phase 2b)
+
+Tests: none
+
+### N-C3
+
+Server and label_selector targets of a balancer are never removed.
+
+Status: pending (phase 2a)
+
+Tests: none
+
+### N-C4
+
+Under `Local`, a node is not a target when none of its endpoints is ready, or serving and terminating.
+
+Status: pending (phase 2b)
+
+Tests: none
+
+### N-C5
+
+Past the limit, the set of targets is the same from one reconcile to the next, and the limit of the type is never exceeded.
+
+Status: pending (phase 2b)
+
+Tests: none
+
+## L. Balancer settings
+
+### M-L1
+
+Each TCP port becomes a balancer service forwarding to its nodePort. The health check follows the external traffic policy and the flags: `Local` checks the `healthCheckNodePort` over HTTP at `/healthz`, or the nodePort over TCP with `local-health-check=nodeport`; `Cluster` checks the nodePort over TCP, or port 10256 over HTTP at `/healthz` with `cluster-healthz`. PROXY protocol follows the annotation and the default. With PROXY protocol the status `ipMode` is `Proxy`, and the `robotlb/ip-mode` annotation overrides it.
+
+Status: pending (phase 3)
+
+Tests: none
+
+### M-L2
+
+Changes of algorithm and type are applied; the balancer is attached to or detached from a network according to `robotlb/lb-network` and `robotlb/lb-private-ip`; `robotlb/lb-network: ""` turns the default network off for the service.
+
+Status: pending (phase 2a)
+
+Tests: none
+
+### N-L1
+
+UDP and SCTP ports and ports without a nodePort get no balancer service; they get a `ports[].error` in the status and one event instead.
+
+Status: pending (phase 3)
+
+Tests: none
+
+### N-L2
+
+A balancer service on a port that is still wanted is never deleted, and no service is deleted and added again where an update does.
+
+Status: pending (phase 2a)
+
+Tests: none
+
+### N-L3
+
+A wanted network attached with a matching IP is never detached.
+
+Status: pending (phase 2a)
+
+Tests: none
+
+### N-L4
+
+A balancer that already matches gets no mutating call.
+
+Status: pending (phase 2a)
+
+Tests: none
+
+### N-L5
+
+A service without a port that can be exposed does not get a new balancer, and an existing balancer and the status are left as they are.
+
+Status: pending (phase 3)
+
+Tests: none
+
+## H. Hetzner API budget and errors
+
+### M-H1
+
+Within the resync interval, a reconcile whose fingerprint is unchanged makes no request; after a failed reconcile or once the resync interval has passed, the memo does not skip. `locked`, `conflict`, `robot_unavailable` and 5xx answers are retried at most twice, after 1s and 2s. A 429 closes the gate, the pause follows the rate limit headers, and services are spread over it.
+
+Status: pending (phase 2a, phase 2b for the memo)
+
+Tests: none
+
+### N-H1
+
+While the gate is closed no request reaches Hetzner, hcloud-go's own retries included.
+
+Status: pending (phase 2a)
+
+Tests: none
+
+### N-H2
+
+Permanent 4xx answers (`invalid_input`, `protected`, 404) are not retried within a reconcile.
+
+Status: pending (phase 2a)
+
+Tests: none
+
+### N-H3
+
+The pause is not the time until `RateLimit-Reset`.
+
+Status: pending (phase 2a)
+
+Tests: none
+
+### N-H4
+
+A service with a broken configuration does not spin in a hot loop: it backs off from 5s to 300s, and gets no more events than attempts.
+
+Status: pending (phase 3)
+
+Tests: none
+
+### N-H5
+
+The Hetzner token never appears in logs, events or error texts.
+
+Status: pending (phase 2a and phase 3: Hetzner errors, events and reconcile logs)
+
+Tests: `TestHCloudTokenIsNotInConfigurationErrors`, `TestHCloudTokenIsNotInFormattedOrLoggedConfiguration`, `TestStartupLogNamesTheVersionAndHidesTheHCloudToken`
+
+### N-H6
+
+A node heartbeat, or an EndpointSlice rebuilt on the same nodes, causes no reconcile that makes Hetzner requests.
+
+Status: pending (phase 2b, phase 3)
+
+Tests: none
+
+## K. Kubernetes writes
+
+### M-K1
+
+The finalizer is added before the first mutating Hetzner call. The status carries the IPv4 address, and the IPv6 address with `ipv6-ingress`, with `ipMode`; a release clears it. A failure raises a Warning event `SyncLoadBalancerFailed` whose note is at most 1024 bytes.
+
+Status: pending (phase 3)
+
+Tests: none
+
+### N-K1
+
+Finalizers of others are never removed or reordered; concurrent writes are checked through conflicts.
+
+Status: pending (phase 3)
+
+Tests: none
+
+### N-K2
+
+An unchanged status is not written again.
+
+Status: pending (phase 3)
+
+Tests: none
+
+### N-K3
+
+The status holds no unknown field and no private IP.
+
+Status: pending (phase 3)
+
+Tests: none
+
+## P. Process
+
+### M-P1
+
+The 15 `ROBOTLB_*` environment variables are read under the names and with the defaults existing installations use; with leader election on, only the leader reconciles; the health and readiness probes answer.
+
+Status: pending (phase 3: only the leader reconciles)
+
+Tests: `TestUnsetSettingsTakeTheirDefaults`, `TestEveryEnvironmentVariableIsReadUnderItsName`, `TestNewSettingsFollowTheEnvironmentVariableNaming`, `TestBooleanFlagsWithoutAValueAreTrue`, `TestFlagsOverrideTheEnvironment`, `TestIntegerSettingsAreDecimal`, `TestEmptyEnvironmentVariablesKeepTheDefaults`, `TestDNSLabelClusterNameIsAccepted`, `TestResyncIntervalOfASecondToAYearIsAccepted`, `TestDefaultLBIntervalOfThreeSecondsIsAccepted`, `TestDefaultLBIntervalOfSixtySecondsIsAccepted`, `TestDefaultLBTimeoutOfOneSecondIsAccepted`, `TestDefaultLBTimeoutOfSixtySecondsIsAccepted`, `TestDefaultLBRetriesOfOneIsAccepted`, `TestDefaultLBRetriesOfFiveIsAccepted`, `TestDefaultIPModeCanBeSetToProxy`, `TestParseIPModeAcceptsVIPAndProxy`, `TestParseAlgorithmAcceptsRoundRobinAndLeastConnections`, `TestParseLevelAcceptsLevelNamesInAnyCaseAndTheirNumbers`, `TestEmptyLogLevelIsInfo`, `TestEmptyLogLevelFlagMeansInfo`, `TestRootCommandRunsWithTheConfigurationFromTheEnvironment`, `TestManagerAnswersHealthAndReadinessProbes`
+
+### N-P1
+
+With an invalid configuration the process does not start, and the error names each offending setting by its flag and its environment variable. Health check settings outside the Hetzner Cloud API's bounds (interval 3 to 60 seconds, timeout 1 to 60 seconds, retries 1 to 5) are invalid.
+
+Status: covered
+
+Tests: `TestMissingHCloudTokenIsRejected`, `TestClusterNameThatIsNotADNSLabelIsRejected`, `TestResyncIntervalOutsideASecondToAYearIsRejected`, `TestUnknownDefaultLBAlgorithmIsRejected`, `TestUnknownDefaultIPModeIsRejected`, `TestUnknownLocalHealthCheckIsRejected`, `TestDefaultLBIntervalBelowThreeSecondsIsRejected`, `TestDefaultLBIntervalAboveSixtySecondsIsRejected`, `TestDefaultLBTimeoutBelowOneSecondIsRejected`, `TestDefaultLBTimeoutAboveSixtySecondsIsRejected`, `TestDefaultLBRetriesBelowOneIsRejected`, `TestDefaultLBRetriesAboveFiveIsRejected`, `TestNonPositiveMaxConcurrentReconcilesIsRejected`, `TestIntegerSettingThatIsNotADecimalIntegerIsRejected`, `TestBooleanSettingThatIsNotABooleanIsRejected`, `TestLBClassThatIsNotAQualifiedNameIsRejected`, `TestUnknownLogLevelIsRejected`, `TestUnknownLogFormatIsRejected`, `TestEveryRejectedSettingIsReported`, `TestParseIPModeRejectsAnyOtherSpelling`, `TestParseAlgorithmRejectsAnyOtherSpelling`, `TestParseLevelRejectsAnyOtherValue`, `TestParseFormatRejectsAnyOtherValue`, `TestRootCommandRefusesToStartWithAnInvalidConfiguration`
+
+### N-P2
+
+Under leader election, a replica that is not the leader makes no Hetzner request.
+
+Status: pending (phase 3)
+
+Tests: none
