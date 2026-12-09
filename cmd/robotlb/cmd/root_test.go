@@ -87,3 +87,23 @@ func TestRootCommandRefusesPositionalArguments(t *testing.T) {
 	require.ErrorContains(t, err, "lb21")
 	assert.Nil(t, cfg, "the command ran with a positional argument")
 }
+
+func TestARejectedConfigurationIsReportedWithoutStackTraces(t *testing.T) {
+	t.Parallel()
+
+	_, _, err := execute(t, "--resync-interval=0", "--default-ip-mode=vip")
+	require.Error(t, err)
+
+	report := cmd.FormatError(err)
+	assert.Contains(t, report, "ROBOTLB_RESYNC_INTERVAL")
+	assert.Contains(t, report, "ROBOTLB_DEFAULT_IP_MODE")
+	assert.NotContains(t, report, "stack trace")
+}
+
+func TestAnyOtherErrorIsReportedWithItsStackTrace(t *testing.T) {
+	t.Parallel()
+
+	report := cmd.FormatError(errors.Wrap(errors.New("connection refused"), "failed to start the manager"))
+	assert.Contains(t, report, "failed to start the manager: connection refused")
+	assert.Contains(t, report, "stack trace")
+}

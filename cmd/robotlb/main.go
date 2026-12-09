@@ -16,7 +16,7 @@ var (
 func main() {
 	err := cmd.NewRootCommand(Version, Gitsha, cmd.RunController).Execute()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %+v\n", err)
+		fmt.Fprintf(os.Stderr, "error: %s\n", cmd.FormatError(err))
 		os.Exit(1)
 	}
 }
