@@ -5,6 +5,8 @@ package config
 import (
 	"log/slog"
 	"math"
+	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -143,7 +145,7 @@ func Bind(flags *pflag.FlagSet) (*viper.Viper, error) {
 	flags.Bool(keyLeaderElect, false, "reconcile only while holding the leader lease")
 	flags.String(keyLeaderElectionNamespace, "", "namespace of the leader lease; empty is the controller's own")
 	flags.String(keyMetricsBindAddress, ":8080", "address of the metrics endpoint; 0 disables it")
-	flags.String(keyHealthProbeBindAddress, ":8081", "address of the health and readiness probes")
+	flags.String(keyHealthProbeBindAddress, ":8081", "address of the health and readiness probes; 0 disables them")
 	flags.Bool(keyClusterHealthz, false, "check targets of externalTrafficPolicy Cluster services over HTTP at :10256/healthz")
 	flags.String(keyLocalHealthCheck, string(LocalHealthCheckHealthCheckNodePort), "check for externalTrafficPolicy Local services: healthcheck-nodeport or nodeport")
 	flags.String(keyMaxConcurrentReconciles, "4", "services reconciled at the same time")
@@ -187,9 +189,9 @@ func Load(settings *viper.Viper) (*Config, error) {
 		LBClass:                   r.lbClass(),
 		HandleUnclassed:           r.boolean(keyHandleUnclassed),
 		LeaderElect:               r.boolean(keyLeaderElect),
-		LeaderElectionNamespace:   settings.GetString(keyLeaderElectionNamespace),
-		MetricsBindAddress:        settings.GetString(keyMetricsBindAddress),
-		HealthProbeBindAddress:    settings.GetString(keyHealthProbeBindAddress),
+		LeaderElectionNamespace:   r.namespace(keyLeaderElectionNamespace),
+		MetricsBindAddress:        r.bindAddress(keyMetricsBindAddress),
+		HealthProbeBindAddress:    r.bindAddress(keyHealthProbeBindAddress),
 		ClusterHealthz:            r.boolean(keyClusterHealthz),
 		LocalHealthCheck:          parse(r, keyLocalHealthCheck, parseLocalHealthCheck),
 		MaxConcurrentReconciles:   r.integer(keyMaxConcurrentReconciles, 1, math.MaxInt32),
@@ -299,6 +301,58 @@ func (r *reader) clusterName() string {
 	}
 
 	return name
+}
+
+// bindAddress reads a listen address: host:port with a decimal port, or 0,
+// which turns the listener off. The host is empty for every interface, an IP
+// address, or localhost.
+func (r *reader) bindAddress(key string) string {
+	address := r.settings.GetString(key)
+	if address == "0" {
+		return address
+	}
+
+	host, port, err := net.SplitHostPort(address)
+	if err == nil {
+		_, err = strconv.ParseUint(port, 10, 16)
+	}
+
+	if err != nil {
+		r.reject(key, errors.Newf("%q is not host:port with a decimal port from 0 to 65535, or 0", address))
+
+		return address
+	}
+
+	if !listenHost(host) {
+		r.reject(key, errors.Newf("%q has a host that is not empty, an IP address or localhost", address))
+	}
+
+	return address
+}
+
+func listenHost(host string) bool {
+	if host == "" || host == "localhost" {
+		return true
+	}
+
+	_, err := netip.ParseAddr(host)
+
+	return err == nil
+}
+
+// An empty namespace is the controller's own.
+func (r *reader) namespace(key string) string {
+	namespace := r.settings.GetString(key)
+	if namespace == "" {
+		return ""
+	}
+
+	problems := validation.IsDNS1123Label(namespace)
+	if len(problems) > 0 {
+		r.reject(key, errors.Newf("%q is not a namespace name: %s", namespace, strings.Join(problems, "; ")))
+	}
+
+	return namespace
 }
 
 func (r *reader) lbClass() string {
