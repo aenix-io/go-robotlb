@@ -133,14 +133,15 @@ func httpChecked(listen, destination, checkPort int) hetzner.Service {
 // changed by edits.
 func newSpec(uid string, edits ...func(*hetzner.Spec)) *hetzner.Spec {
 	spec := &hetzner.Spec{
-		ServiceUID: uid,
-		Name:       "web.shop",
-		LegacyName: "web",
-		Location:   "hel1",
-		Type:       "lb11",
-		Algorithm:  hetzner.AlgorithmLeastConnections,
-		Services:   []hetzner.Service{tcpService(80, 30080)},
-		Targets:    []string{"198.51.100.1", "198.51.100.2"},
+		ServiceUID:      uid,
+		Name:            "web.shop",
+		LegacyName:      "web",
+		Location:        "hel1",
+		Type:            "lb11",
+		PublicInterface: true,
+		Algorithm:       hetzner.AlgorithmLeastConnections,
+		Services:        []hetzner.Service{tcpService(80, 30080)},
+		Targets:         []string{"198.51.100.1", "198.51.100.2"},
 	}
 
 	for _, edit := range edits {

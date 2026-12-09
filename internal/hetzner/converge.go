@@ -9,43 +9,65 @@ import (
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
 )
 
-// converge brings the algorithm, type, network, services and targets of
-// balancer to spec, in that order, and reports whether targets are missing.
-func (c *Client) converge(ctx context.Context, balancer *hcloud.LoadBalancer, spec *Spec) (bool, error) {
-	limit, err := c.MaxTargets(ctx, spec.Type)
-	if err != nil {
-		return false, err
+// converge brings the algorithm, type, network with its public interface,
+// services and targets of balancer to spec, in that order, records in
+// result what the targets step reports, and returns the wanted network.
+func (c *Client) converge(ctx context.Context, balancer *hcloud.LoadBalancer, spec *Spec, result *Result) (*hcloud.Network, error) {
+	var (
+		network *hcloud.Network
+		address net.IP
+		err     error
+	)
+
+	// The network comes first so that the private address is known
+	// whatever fails later.
+	if spec.Network != "" {
+		network, address, err = c.wantedNetwork(ctx, spec.Network, spec.PrivateIP)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	planned := plan(spec.Targets, limit)
+	limit, err := c.MaxTargets(ctx, spec.Type)
+	if err != nil {
+		return network, err
+	}
+
+	// Server and label selector targets take places in the type's limit too.
+	var planned []string
+
+	planned, result.TargetsDropped = plan(spec.Targets, limit-foreignTargets(balancer))
 
 	err = c.convergeAlgorithm(ctx, balancer, spec.Algorithm)
 	if err != nil {
-		return false, err
+		return network, err
 	}
 
 	err = c.convergeType(ctx, balancer, spec.Type, planned, limit)
 	if err != nil {
-		return false, err
+		return network, err
 	}
 
-	err = c.convergeNetwork(ctx, balancer, spec)
+	err = c.convergeInterfaces(ctx, balancer, spec.PublicInterface, network, address)
 	if err != nil {
-		return false, err
+		return network, err
 	}
 
 	err = c.convergeServices(ctx, balancer, spec.Services)
 	if err != nil {
-		return false, err
+		return network, err
 	}
 
-	return c.convergeTargets(ctx, balancer, planned)
+	result.TargetsMissing, err = c.convergeTargets(ctx, balancer, planned)
+
+	return network, err
 }
 
 // plan returns the canonical forms of ips sorted as strings, without
-// duplicates, at most limit of them; sorting before the cut keeps the
-// chosen set the same from one reconcile to the next.
-func plan(ips []string, limit int) []string {
+// duplicates, at most limit of them, and how many the limit left out;
+// sorting before the cut keeps the chosen set the same from one reconcile
+// to the next.
+func plan(ips []string, limit int) ([]string, int) {
 	planned := make([]string, 0, len(ips))
 	for _, ip := range ips {
 		planned = append(planned, canonical(ip))
@@ -53,8 +75,21 @@ func plan(ips []string, limit int) []string {
 
 	slices.Sort(planned)
 	planned = slices.Compact(planned)
+	kept := min(len(planned), max(0, limit))
 
-	return planned[:min(len(planned), max(0, limit))]
+	return planned[:kept], len(planned) - kept
+}
+
+func foreignTargets(balancer *hcloud.LoadBalancer) int {
+	count := 0
+
+	for _, target := range balancer.Targets {
+		if target.Type != hcloud.LoadBalancerTargetTypeIP {
+			count++
+		}
+	}
+
+	return count
 }
 
 func (c *Client) convergeAlgorithm(ctx context.Context, balancer *hcloud.LoadBalancer, algorithm Algorithm) error {
@@ -90,47 +125,172 @@ func (c *Client) convergeType(ctx context.Context, balancer *hcloud.LoadBalancer
 	})
 }
 
-// convergeNetwork keeps the attachment to the wanted network when its
-// address is the requested one, or any address when none is requested,
-// detaches every other one, and then attaches the wanted network.
-func (c *Client) convergeNetwork(ctx context.Context, balancer *hcloud.LoadBalancer, spec *Spec) error {
-	var (
-		wanted  *hcloud.Network
-		address net.IP
-		err     error
-	)
-
-	if spec.Network != "" {
-		wanted, address, err = c.wantedNetwork(ctx, spec.Network, spec.PrivateIP)
+// convergeInterfaces brings the public interface and the network
+// attachments to what is wanted without ever leaving the balancer with
+// neither: the public interface comes on before the last network goes,
+// and goes off once a network is attached, also after a failed network
+// step, so that a private balancer does not stay public.
+func (c *Client) convergeInterfaces(ctx context.Context, balancer *hcloud.LoadBalancer, public bool, network *hcloud.Network, address net.IP) error {
+	if public && !balancer.PublicNet.Enabled {
+		err := c.setPublicInterface(ctx, balancer, true)
 		if err != nil {
 			return err
 		}
 	}
 
-	attached := false
+	err := c.convergeNetwork(ctx, balancer, public, network, address)
+
+	if !public && balancer.PublicNet.Enabled && len(balancer.PrivateNet) > 0 {
+		offErr := c.setPublicInterface(ctx, balancer, false)
+		if err == nil {
+			err = offErr
+		}
+	}
+
+	return err
+}
+
+func (c *Client) setPublicInterface(ctx context.Context, balancer *hcloud.LoadBalancer, enabled bool) error {
+	what, change := "disable", c.api.LoadBalancer.DisablePublicInterface
+	if enabled {
+		what, change = "enable", c.api.LoadBalancer.EnablePublicInterface
+	}
+
+	err := c.act(ctx, what+" the public interface of load balancer "+quote(balancer.Name), func() (*hcloud.Action, *hcloud.Response, error) {
+		return change(ctx, balancer)
+	})
+	if err != nil {
+		return err
+	}
+
+	balancer.PublicNet.Enabled = enabled
+
+	return nil
+}
+
+// convergeNetwork keeps the attachment to the wanted network when its
+// address is the requested one, or any address when none is requested,
+// detaches every other one, and attaches the wanted network.
+//
+// The wanted network is attached before the others go, so that a private
+// balancer keeps an interface without its public one. That is impossible
+// in a network the balancer is still in, and Hetzner may hold a balancer
+// in one network only; then the others go first. When that attach fails,
+// a private balancer goes back to the network it left.
+func (c *Client) convergeNetwork(ctx context.Context, balancer *hcloud.LoadBalancer, public bool, wanted *hcloud.Network, address net.IP) error {
+	attached, stale := attachments(balancer, wanted, address)
+
+	inWanted := slices.ContainsFunc(stale, func(p hcloud.LoadBalancerPrivateNet) bool { return wanted != nil && p.Network.ID == wanted.ID })
+	if !attached && !inWanted {
+		err := c.attach(ctx, balancer, wanted, address)
+		if err != nil && !hcloud.IsError(err, hcloud.ErrorCodeLoadBalancerAlreadyAttached) {
+			return err
+		}
+
+		attached = err == nil
+	}
+
+	for _, private := range stale {
+		err := c.detach(ctx, balancer, private.Network)
+		if err != nil {
+			return err
+		}
+	}
+
+	if attached {
+		return nil
+	}
+
+	err := c.attach(ctx, balancer, wanted, address)
+	if err != nil && !public && len(balancer.PrivateNet) == 0 && len(stale) > 0 {
+		// Best effort: the attach error is the one to report.
+		back := stale[len(stale)-1]
+		_ = c.attach(ctx, balancer, back.Network, back.IP)
+	}
+
+	return err
+}
+
+// attachments reports whether balancer is in the wanted network at the
+// wanted address, any when none is wanted, and returns every other
+// attachment. With no wanted network the balancer counts as attached.
+func attachments(balancer *hcloud.LoadBalancer, wanted *hcloud.Network, address net.IP) (bool, []hcloud.LoadBalancerPrivateNet) {
+	attached := wanted == nil
+
+	var stale []hcloud.LoadBalancerPrivateNet
 
 	for _, private := range balancer.PrivateNet {
 		if wanted != nil && private.Network.ID == wanted.ID && (address == nil || private.IP.Equal(address)) {
 			attached = true
-
-			continue
+		} else {
+			stale = append(stale, private)
 		}
+	}
 
-		err := c.act(ctx, "detach load balancer "+quote(balancer.Name)+" from a network", func() (*hcloud.Action, *hcloud.Response, error) {
-			return c.api.LoadBalancer.DetachFromNetwork(ctx, balancer, hcloud.LoadBalancerDetachFromNetworkOpts{Network: private.Network})
-		})
+	return attached, stale
+}
+
+func (c *Client) attach(ctx context.Context, balancer *hcloud.LoadBalancer, network *hcloud.Network, address net.IP) error {
+	name := "a network"
+	if network.Name != "" {
+		name = "network " + quote(network.Name)
+	}
+
+	err := c.act(ctx, "attach load balancer "+quote(balancer.Name)+" to "+name, func() (*hcloud.Action, *hcloud.Response, error) {
+		return c.api.LoadBalancer.AttachToNetwork(ctx, balancer, hcloud.LoadBalancerAttachToNetworkOpts{Network: network, IP: address})
+	})
+	if err != nil {
+		return err
+	}
+
+	return c.refreshPrivateNet(ctx, balancer, network, address)
+}
+
+// detach detaches balancer from network, turning the public interface on
+// first when network is the balancer's last interface.
+func (c *Client) detach(ctx context.Context, balancer *hcloud.LoadBalancer, network *hcloud.Network) error {
+	if len(balancer.PrivateNet) == 1 && !balancer.PublicNet.Enabled {
+		err := c.setPublicInterface(ctx, balancer, true)
 		if err != nil {
 			return err
 		}
 	}
 
-	if wanted == nil || attached {
+	err := c.act(ctx, "detach load balancer "+quote(balancer.Name)+" from a network", func() (*hcloud.Action, *hcloud.Response, error) {
+		return c.api.LoadBalancer.DetachFromNetwork(ctx, balancer, hcloud.LoadBalancerDetachFromNetworkOpts{Network: network})
+	})
+	if err != nil {
+		return err
+	}
+
+	balancer.PrivateNet = slices.DeleteFunc(balancer.PrivateNet, func(p hcloud.LoadBalancerPrivateNet) bool {
+		return p.Network.ID == network.ID
+	})
+
+	return nil
+}
+
+// refreshPrivateNet records the new attachment to network; when Hetzner
+// picked the address, the attachments are read back.
+func (c *Client) refreshPrivateNet(ctx context.Context, balancer *hcloud.LoadBalancer, network *hcloud.Network, address net.IP) error {
+	if address != nil {
+		balancer.PrivateNet = append(balancer.PrivateNet, hcloud.LoadBalancerPrivateNet{Network: network, IP: address})
+
 		return nil
 	}
 
-	return c.act(ctx, "attach load balancer "+quote(balancer.Name)+" to network "+quote(wanted.Name), func() (*hcloud.Action, *hcloud.Response, error) {
-		return c.api.LoadBalancer.AttachToNetwork(ctx, balancer, hcloud.LoadBalancerAttachToNetworkOpts{Network: wanted, IP: address})
+	fresh, err := fetch(ctx, c, "look up load balancer "+quote(balancer.Name), func() (*hcloud.LoadBalancer, *hcloud.Response, error) {
+		return c.api.LoadBalancer.GetByID(ctx, balancer.ID)
 	})
+	if err != nil {
+		return err
+	}
+
+	if fresh != nil {
+		balancer.PrivateNet = fresh.PrivateNet
+	}
+
+	return nil
 }
 
 func (c *Client) wantedNetwork(ctx context.Context, name, privateIP string) (*hcloud.Network, net.IP, error) {
@@ -156,6 +316,10 @@ func (c *Client) wantedNetwork(ctx context.Context, name, privateIP string) (*hc
 	case 0:
 		return nil, nil, errors.Errorf("network %q does not exist", name)
 	case 1:
+		if address != nil && networks[0].IPRange != nil && !networks[0].IPRange.Contains(address) {
+			return nil, nil, errors.Errorf("private IP %q is outside network %q", privateIP, name)
+		}
+
 		return networks[0], address, nil
 	default:
 		return nil, nil, errors.Errorf("%d networks are named %q", len(networks), name)

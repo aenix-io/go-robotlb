@@ -324,17 +324,13 @@ func TestEmptyNameNeverAdoptsTheBalancersAnEmptyNameFilterLists(t *testing.T) {
 	assert.Empty(t, h.balancer(t, other).Labels)
 }
 
-func TestExistingBalancerIsNeverRenamedMovedOrGivenAPublicInterface(t *testing.T) {
+func TestExistingBalancerIsNeverRenamedOrMoved(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
 	seed := owned("uid-1", targetsOf("198.51.100.1", "198.51.100.2")...)
 	seed.Name = "old-name"
 	seed.Location.Name = "fsn1"
-	seed.PublicNet = schema.LoadBalancerPublicNet{
-		Enabled: false,
-		IPv4:    schema.LoadBalancerPublicNetIPv4{IP: "203.0.113.200"},
-	}
 	id := h.fake.AddBalancer(seed)
 
 	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1"))
@@ -345,7 +341,6 @@ func TestExistingBalancerIsNeverRenamedMovedOrGivenAPublicInterface(t *testing.T
 	balancer := h.balancer(t, id)
 	assert.Equal(t, "old-name", balancer.Name)
 	assert.Equal(t, "fsn1", balancer.Location.Name)
-	assert.False(t, balancer.PublicNet.Enabled)
 }
 
 func TestTwoServicesNeverShareABalancer(t *testing.T) {

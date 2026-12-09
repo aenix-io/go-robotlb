@@ -178,16 +178,28 @@ func (c *Client) adopt(ctx context.Context, balancer *hcloud.LoadBalancer, servi
 
 func (c *Client) create(ctx context.Context, spec *Spec) (*hcloud.LoadBalancer, error) {
 	what := "create load balancer " + quote(spec.Name)
+	opts := hcloud.LoadBalancerCreateOpts{
+		Name:             spec.Name,
+		LoadBalancerType: &hcloud.LoadBalancerType{Name: spec.Type},
+		Algorithm:        &hcloud.LoadBalancerAlgorithm{Type: algorithmType(spec.Algorithm)},
+		Location:         &hcloud.Location{Name: spec.Location},
+		Labels:           map[string]string{OwnerLabel: spec.ServiceUID},
+		PublicInterface:  new(spec.PublicInterface),
+	}
+
+	// Without a public interface the balancer needs its network from the
+	// start; the network step attaches it otherwise.
+	if !spec.PublicInterface {
+		network, _, err := c.wantedNetwork(ctx, spec.Network, spec.PrivateIP)
+		if err != nil {
+			return nil, err
+		}
+
+		opts.Network = network
+	}
 
 	created, err := fetch(ctx, c, what, func() (hcloud.LoadBalancerCreateResult, *hcloud.Response, error) {
-		return c.api.LoadBalancer.Create(ctx, hcloud.LoadBalancerCreateOpts{
-			Name:             spec.Name,
-			LoadBalancerType: &hcloud.LoadBalancerType{Name: spec.Type},
-			Algorithm:        &hcloud.LoadBalancerAlgorithm{Type: algorithmType(spec.Algorithm)},
-			Location:         &hcloud.Location{Name: spec.Location},
-			Labels:           map[string]string{OwnerLabel: spec.ServiceUID},
-			PublicInterface:  new(true),
-		})
+		return c.api.LoadBalancer.Create(ctx, opts)
 	})
 	if err != nil {
 		return nil, err
@@ -205,13 +217,24 @@ func algorithmType(algorithm Algorithm) hcloud.LoadBalancerAlgorithmType {
 	return hcloud.LoadBalancerAlgorithmType(strings.ReplaceAll(string(algorithm), "-", "_"))
 }
 
-func summary(balancer *hcloud.LoadBalancer) Balancer {
-	return Balancer{
-		ID:   balancer.ID,
-		Name: balancer.Name,
-		IPv4: ipString(balancer.PublicNet.IPv4.IP),
-		IPv6: ipString(balancer.PublicNet.IPv6.IP),
+// summary describes balancer, with its public addresses only while its
+// public interface is on, and its address in network when it is attached
+// to it.
+func summary(balancer *hcloud.LoadBalancer, network *hcloud.Network) Balancer {
+	result := Balancer{ID: balancer.ID, Name: balancer.Name}
+
+	if balancer.PublicNet.Enabled {
+		result.IPv4 = ipString(balancer.PublicNet.IPv4.IP)
+		result.IPv6 = ipString(balancer.PublicNet.IPv6.IP)
 	}
+
+	for _, private := range balancer.PrivateNet {
+		if network != nil && private.Network != nil && private.Network.ID == network.ID {
+			result.PrivateIP = ipString(private.IP)
+		}
+	}
+
+	return result
 }
 
 func ipString(ip net.IP) string {

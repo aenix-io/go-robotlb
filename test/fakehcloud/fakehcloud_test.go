@@ -120,3 +120,61 @@ func TestClockSleepMovesTimeForwardAndRecordsTheDuration(t *testing.T) {
 	assert.Equal(t, start.Add(time.Minute+time.Second), clock.Now())
 	assert.Equal(t, []time.Duration{time.Second}, clock.Sleeps())
 }
+
+func TestFakeCreatesABalancerInANetworkWithoutAPublicInterface(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	network := fake.AddNetwork("private")
+	api := client(t, fake)
+
+	created, _, err := api.LoadBalancer.Create(t.Context(), hcloud.LoadBalancerCreateOpts{
+		Name:             "web",
+		LoadBalancerType: &hcloud.LoadBalancerType{Name: "lb11"},
+		Location:         &hcloud.Location{Name: "hel1"},
+		PublicInterface:  new(false),
+		Network:          &hcloud.Network{ID: network},
+	})
+	require.NoError(t, err)
+
+	balancer, ok := fake.Balancer(created.LoadBalancer.ID)
+	require.True(t, ok)
+	assert.False(t, balancer.PublicNet.Enabled)
+	require.Len(t, balancer.PrivateNet, 1)
+	assert.Equal(t, network, balancer.PrivateNet[0].Network)
+}
+
+func TestFakeNeverLeavesABalancerWithoutAnInterface(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	network := fake.AddNetwork("private")
+	public := fake.AddBalancer(&schema.LoadBalancer{Name: "public"})
+	private := fake.AddBalancer(&schema.LoadBalancer{
+		Name:       "private",
+		PublicNet:  schema.LoadBalancerPublicNet{IPv4: schema.LoadBalancerPublicNetIPv4{IP: "203.0.113.9"}},
+		PrivateNet: []schema.LoadBalancerPrivateNet{{Network: network, IP: "10.0.0.9"}},
+	})
+	api := client(t, fake)
+
+	_, _, err := api.LoadBalancer.Create(t.Context(), hcloud.LoadBalancerCreateOpts{
+		Name:             "nowhere",
+		LoadBalancerType: &hcloud.LoadBalancerType{Name: "lb11"},
+		PublicInterface:  new(false),
+	})
+	assert.True(t, hcloud.IsError(err, hcloud.ErrorCodeInvalidInput), "created with no interface: %v", err)
+
+	_, _, err = api.LoadBalancer.DisablePublicInterface(t.Context(), &hcloud.LoadBalancer{ID: public})
+	assert.True(t, hcloud.IsError(err, hcloud.ErrorCodeInvalidInput), "public interface off without a network: %v", err)
+
+	_, _, err = api.LoadBalancer.DetachFromNetwork(t.Context(), &hcloud.LoadBalancer{ID: private},
+		hcloud.LoadBalancerDetachFromNetworkOpts{Network: &hcloud.Network{ID: network}})
+	assert.True(t, hcloud.IsError(err, hcloud.ErrorCodeInvalidInput), "last network detached from a private balancer: %v", err)
+
+	_, _, err = api.LoadBalancer.EnablePublicInterface(t.Context(), &hcloud.LoadBalancer{ID: private})
+	require.NoError(t, err)
+
+	balancer, ok := fake.Balancer(private)
+	require.True(t, ok)
+	assert.True(t, balancer.PublicNet.Enabled)
+}
