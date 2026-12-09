@@ -1,0 +1,109 @@
+package cmd_test
+
+import (
+	"bytes"
+	"context"
+	"testing"
+
+	"github.com/cockroachdb/errors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/aenix-io/go-robotlb/cmd/robotlb/cmd"
+	"github.com/aenix-io/go-robotlb/internal/config"
+)
+
+const token = "hcloud0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV"
+
+// execute runs the robotlb command with args and returns the configuration
+// it ran with, nil if it never ran, and everything it printed.
+func execute(t *testing.T, args ...string) (*config.Config, string, error) {
+	t.Helper()
+
+	var (
+		ran *config.Config
+		out bytes.Buffer
+	)
+
+	root := cmd.NewRootCommand("v0.0.0-test", "0123abc", func(_ context.Context, cfg *config.Config) error {
+		ran = cfg
+
+		return nil
+	})
+	root.SetArgs(args)
+	root.SetOut(&out)
+	root.SetErr(&out)
+
+	err := root.ExecuteContext(t.Context())
+
+	return ran, out.String(), err
+}
+
+func TestRootCommandRunsWithTheConfigurationFromTheEnvironment(t *testing.T) {
+	t.Setenv("ROBOTLB_HCLOUD_TOKEN", token)
+	t.Setenv("ROBOTLB_DEFAULT_LB_TYPE", "lb21")
+
+	cfg, _, err := execute(t)
+	require.NoError(t, err)
+	require.NotNil(t, cfg, "the command never ran")
+	assert.Equal(t, config.Secret(token), cfg.HCloudToken)
+	assert.Equal(t, "lb21", cfg.DefaultLBType)
+}
+
+func TestRootCommandRefusesToStartWithAnInvalidConfiguration(t *testing.T) {
+	t.Parallel()
+
+	cfg, _, err := execute(t, "--hcloud-token="+token, "--resync-interval=0")
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, config.ErrInvalid), "%v", err)
+	assert.Contains(t, err.Error(), "ROBOTLB_RESYNC_INTERVAL")
+	assert.Nil(t, cfg, "the command ran with an invalid configuration")
+}
+
+func TestStartupLogNamesTheVersionAndHidesTheHCloudToken(t *testing.T) {
+	t.Parallel()
+
+	_, out, err := execute(t, "--hcloud-token="+token, "--default-lb-type=lb21")
+	require.NoError(t, err)
+	assert.Contains(t, out, "v0.0.0-test")
+	assert.Contains(t, out, "0123abc")
+	assert.Contains(t, out, "lb21", "the startup log carries the configuration")
+	assert.NotContains(t, out, token)
+}
+
+func TestVersionFlagPrintsTheVersionWithoutStarting(t *testing.T) {
+	t.Parallel()
+
+	cfg, out, err := execute(t, "--version")
+	require.NoError(t, err)
+	assert.Contains(t, out, "v0.0.0-test")
+	assert.Nil(t, cfg)
+}
+
+func TestRootCommandRefusesPositionalArguments(t *testing.T) {
+	t.Parallel()
+
+	cfg, _, err := execute(t, "--hcloud-token="+token, "lb21")
+	require.ErrorContains(t, err, "lb21")
+	assert.Nil(t, cfg, "the command ran with a positional argument")
+}
+
+func TestARejectedConfigurationIsReportedWithoutStackTraces(t *testing.T) {
+	t.Parallel()
+
+	_, _, err := execute(t, "--resync-interval=0", "--default-ip-mode=vip")
+	require.Error(t, err)
+
+	report := cmd.FormatError(err)
+	assert.Contains(t, report, "ROBOTLB_RESYNC_INTERVAL")
+	assert.Contains(t, report, "ROBOTLB_DEFAULT_IP_MODE")
+	assert.NotContains(t, report, "stack trace")
+}
+
+func TestAnyOtherErrorIsReportedWithItsStackTrace(t *testing.T) {
+	t.Parallel()
+
+	report := cmd.FormatError(errors.Wrap(errors.New("connection refused"), "failed to start the manager"))
+	assert.Contains(t, report, "failed to start the manager: connection refused")
+	assert.Contains(t, report, "stack trace")
+}

@@ -1,0 +1,69 @@
+name: Labels
+
+on:
+  pull_request:
+    paths:
+      - .github/labels.yml
+      - .github/workflows/labels.yaml
+      - .github/ISSUE_TEMPLATE/**
+  push:
+    branches: [main]
+    paths:
+      - .github/labels.yml
+      - .github/workflows/labels.yaml
+      - .github/ISSUE_TEMPLATE/**
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * 1'  # Mondays at 04:17 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: labels-sync
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Validate labels.yml
+        env:
+          LABELS: .github/labels.yml
+        run: |
+          set -euo pipefail
+          fail=0
+          long="$(yq '.[] | select((.description | length) > 100) | .name' "${LABELS}")"
+          if [[ -n "${long}" ]]; then
+            echo "::error::descriptions longer than 100 characters: ${long}"
+            fail=1
+          fi
+          color="$(yq '.[] | select(.color | test("^[0-9a-fA-F]{6}$") | not) | .name' "${LABELS}")"
+          if [[ -n "${color}" ]]; then
+            echo "::error::colors that are not 6 hex digits: ${color}"
+            fail=1
+          fi
+          duplicates="$(yq '.[] | ([.name] + (.aliases // [])) | .[]' "${LABELS}" | sort | uniq --repeated)"
+          if [[ -n "${duplicates}" ]]; then
+            echo "::error::names or aliases used twice: ${duplicates}"
+            fail=1
+          fi
+          exit "${fail}"
+
+  sync:
+    needs: validate
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: EndBug/label-sync@52074158190acb45f3077f9099fea818aa43f97a # v2.3.3
+        with:
+          config-file: .github/labels.yml
+          delete-other-labels: false

@@ -1,0 +1,308 @@
+name: PR Checks and Build
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # The control plane the envtest suites run against. Without a version
+  # `setup-envtest use` takes the newest one its index offers, which moves
+  # on its own. Keep it on the minor of the k8s.io/* modules in go.mod.
+  ENVTEST_K8S_VERSION: '1.37.0'
+
+jobs:
+  security:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Run Trivy vulnerability scanner (filesystem)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'table'
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          exit-code: '1'
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.5'
+          cache: true
+
+      # Nothing else fails on a requirement that is unused or in the wrong
+      # require block; the drift surfaces later as an unrelated diff.
+      - name: Verify go.mod and go.sum are tidy
+        run: go mod tidy -diff
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        env:
+          GOMEMLIMIT: 8GiB
+        with:
+          # renovate: datasource=github-releases depName=golangci/golangci-lint
+          version: v2.15.0
+          # Without the tag the linter never compiles the envtest suites.
+          args: --timeout=15m --build-tags envtest
+
+      - name: markdownlint
+        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25
+        with:
+          globs: '**/*.md'
+
+  # actionlint validates the workflow YAML and runs shellcheck on inline
+  # `run:` blocks; the standalone shellcheck pass covers hack/*.sh.
+  # shellcheck comes from a digest-pinned image into /usr/local/bin, ahead
+  # of the runner's /usr/bin, so actionlint picks up the pinned one too.
+  lint-workflows:
+    name: Lint Workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Install shellcheck and actionlint
+        run: |
+          set -euo pipefail
+
+          # renovate: datasource=github-releases depName=rhysd/actionlint
+          ACTIONLINT_VERSION="v1.7.12"
+
+          # actionlint is Go, so the checksum database attests it.
+          go install "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+          # The shellcheck releases carry no checksum or signature file, so
+          # the binary comes out of the upstream image, pinned by digest.
+          # renovate: datasource=docker depName=koalaman/shellcheck
+          SHELLCHECK_IMAGE="koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
+          docker create --name shellcheck-tmp "${SHELLCHECK_IMAGE}"
+          sudo docker cp shellcheck-tmp:/bin/shellcheck /usr/local/bin/shellcheck
+          docker rm shellcheck-tmp
+
+          shellcheck --version
+          "$(go env GOPATH)/bin/actionlint" --version
+
+      - name: Run shellcheck (hack scripts)
+        run: shellcheck hack/*.sh
+
+      - name: Run actionlint (workflows)
+        run: actionlint -color
+
+      - name: Every workflow job carries a timeout
+        run: |
+          set -euo pipefail
+          missing=0
+          for f in .github/workflows/*.y*ml; do
+            jobs="$(yq '.jobs | to_entries[] | select(.value.uses == null and .value["timeout-minutes"] == null) | .key' "${f}")"
+            for job in ${jobs}; do
+              echo "::error file=${f}::job '${job}' has no timeout-minutes"
+              missing=1
+            done
+          done
+          exit "${missing}"
+
+      # pr-labels.yaml runs on pull_request_target and so loads the main
+      # branch copy of the module; the PR's own copy is tested here.
+      - name: Unit-test the PR labeller
+        run: node --test .github/scripts/pr-labels.test.js
+
+  test:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.5'
+          cache: true
+
+      - name: Run unit tests
+        run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
+
+  envtest:
+    name: envtest
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.5'
+          cache: true
+
+      # The control-plane binaries (kube-apiserver, etcd) setup-envtest
+      # downloads; cached so a run does not fetch the tarball again.
+      - name: Cache envtest binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.local/share/kubebuilder-envtest
+          key: envtest-${{ runner.os }}-${{ env.ENVTEST_K8S_VERSION }}
+
+      - name: Run envtest suites
+        run: make test-envtest ENVTEST_K8S_VERSION="${ENVTEST_K8S_VERSION}"
+
+  contract:
+    name: Contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Test the check scripts
+        run: make test-scripts
+
+      - name: Every contract item names tests that exist
+        run: ./hack/check-contract.sh
+
+  build:
+    name: Build (${{ matrix.arch }})
+    needs: [security, lint, lint-workflows, test, envtest, contract]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Build
+        timeout-minutes: 30
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: ./Containerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=build-${{ matrix.arch }}
+          cache-to: type=gha,scope=build-${{ matrix.arch }},mode=max
+          build-args: |
+            VERSION=pr-${{ github.event.pull_request.number }}
+            REVISION=${{ github.event.pull_request.head.sha }}
+
+      # ttl.sh is an anonymous ephemeral registry that drops a write now and
+      # then, so the push is best-effort: the build above already proved the
+      # Containerfile, and this step only reuses its cache.
+      - name: Push to ttl.sh by digest
+        id: push
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: ./Containerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=ttl.sh/aenix-io-robotlb,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=build-${{ matrix.arch }}
+          build-args: |
+            VERSION=pr-${{ github.event.pull_request.number }}
+            REVISION=${{ github.event.pull_request.head.sha }}
+
+      - name: Export digest
+        if: steps.push.outcome == 'success'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+
+      - name: Upload digest
+        if: steps.push.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge-manifests:
+    name: Merge Manifests
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: digests-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      # A list is assembled only out of both architectures; a missing one
+      # is reported, not failed, for the same reason the pushes are
+      # best-effort.
+      - name: Create manifest list and push
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          IMAGE: ttl.sh/aenix-io-robotlb
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          refs=()
+          for digest in /tmp/digests/*; do
+            [[ -e "${digest}" ]] || continue
+            refs+=("${IMAGE}@sha256:$(basename "${digest}")")
+          done
+          if [[ "${#refs[@]}" -ne 2 ]]; then
+            echo "::warning::${#refs[@]} of 2 architecture images were pushed, so no manifest list is pushed"
+            exit 0
+          fi
+          docker buildx imagetools create --tag "${IMAGE}:pr-${PR_NUMBER}" "${refs[@]}"
+          digest="$(docker buildx imagetools inspect "${IMAGE}:pr-${PR_NUMBER}" --format '{{.Manifest.Digest}}')"
+          {
+            echo "## Multi-arch container image"
+            echo ""
+            echo "- \`${IMAGE}@${digest}\`"
+            echo "- \`${IMAGE}:pr-${PR_NUMBER}\` (mutable: anyone can overwrite a ttl.sh tag)"
+          } >> "$GITHUB_STEP_SUMMARY"

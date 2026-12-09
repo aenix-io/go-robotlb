@@ -1,0 +1,173 @@
+// pr-labels.test.js — unit tests for pr-labels.js.
+//
+// Runs under stdlib `node --test`; no third-party test framework so the
+// CI step doesn't have to install npm deps.
+
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const {
+  parseTitle,
+  shouldCountForSize,
+  countLines,
+  sizeLabel,
+  deriveLabels,
+} = require('./pr-labels.js');
+
+test('parseTitle: feat with controller scope', () => {
+  assert.deepEqual(parseTitle('feat(controller): release on class change'), {
+    kind: 'kind/feature',
+    area: 'area/controller',
+  });
+});
+
+test('parseTitle: fix with hetzner scope', () => {
+  assert.deepEqual(parseTitle('fix(hetzner): retry locked balancers'), {
+    kind: 'kind/bug',
+    area: 'area/hetzner',
+  });
+});
+
+test('parseTitle: ci type emits area/ci with no kind', () => {
+  assert.deepEqual(parseTitle('ci(scripts): pin shellcheck'), {
+    kind: null,
+    area: 'area/ci',
+  });
+});
+
+test('parseTitle: multi-scope takes the first scope that maps', () => {
+  assert.equal(parseTitle('feat(unknown,config): add flag').area, 'area/config');
+});
+
+test('parseTitle: autocorrected type casing still maps', () => {
+  assert.equal(parseTitle('Fix(controller): x').kind, 'kind/bug');
+});
+
+test('parseTitle: Revert "feat(helm): ..." preserves original kind+area', () => {
+  assert.deepEqual(parseTitle('Revert "feat(helm): add probes"'), {
+    kind: 'kind/feature',
+    area: 'area/helm',
+  });
+});
+
+test('parseTitle: a title that is not a conventional commit is uncategorized', () => {
+  assert.deepEqual(parseTitle('Update README'), {
+    kind: null,
+    area: 'area/uncategorized',
+  });
+});
+
+test('parseTitle: an unmapped scope falls back by type, then to uncategorized', () => {
+  assert.equal(parseTitle('docs(weird): x').area, 'area/docs');
+  assert.equal(parseTitle('feat(weird): x').area, 'area/uncategorized');
+});
+
+test('shouldCountForSize: go.sum and images do not count', () => {
+  assert.equal(shouldCountForSize('go.sum'), false);
+  assert.equal(shouldCountForSize('docs/diagram.svg'), false);
+  assert.equal(shouldCountForSize('internal/config/config.go'), true);
+});
+
+test('countLines: sums additions and deletions of counted files', () => {
+  assert.equal(countLines([
+    { filename: 'internal/config/config.go', additions: 7, deletions: 3 },
+    { filename: 'go.sum', additions: 500, deletions: 500 },
+  ]), 10);
+  assert.equal(countLines(undefined), 0);
+});
+
+test('sizeLabel: bucket boundaries', () => {
+  // Mirrors .github/labels.yml: XS 0-9, S 10-29, M 30-99, L 100-499, XL 500-999, XXL 1000+
+  assert.equal(sizeLabel(0), 'size/XS');
+  assert.equal(sizeLabel(9), 'size/XS');
+  assert.equal(sizeLabel(10), 'size/S');
+  assert.equal(sizeLabel(29), 'size/S');
+  assert.equal(sizeLabel(30), 'size/M');
+  assert.equal(sizeLabel(99), 'size/M');
+  assert.equal(sizeLabel(100), 'size/L');
+  assert.equal(sizeLabel(499), 'size/L');
+  assert.equal(sizeLabel(500), 'size/XL');
+  assert.equal(sizeLabel(999), 'size/XL');
+  assert.equal(sizeLabel(1000), 'size/XXL');
+});
+
+test('deriveLabels: kind, area and size in that order', () => {
+  const files = [{ filename: 'internal/hetzner/hetzner.go', additions: 50, deletions: 10 }];
+  assert.deepEqual(
+    deriveLabels('feat(hetzner): adopt unlabelled balancers', files),
+    ['kind/feature', 'area/hetzner', 'size/M'],
+  );
+});
+
+test('TYPE_TO_KIND non-null values must all exist in .github/labels.yml', () => {
+  // Drift pin: if SCOPE_TO_AREA gains a value not in labels.yml, the
+  // autolabeler creates a label on the fly (GitHub auto-creates),
+  // which then survives the next labels-sync cron but is undocumented.
+  // Same risk in reverse for kind/* values.
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const yaml = fs.readFileSync(path.join(__dirname, '..', 'labels.yml'), 'utf8');
+  const declaredKinds = new Set(
+    (yaml.match(/^- name: kind\/[a-z-]+/gm) || []).map((l) => l.replace(/^- name: /, '')),
+  );
+
+  const { TYPE_TO_KIND } = require('./pr-labels.js');
+  for (const kindLabel of Object.values(TYPE_TO_KIND)) {
+    if (kindLabel === null) continue;
+    assert.ok(
+      declaredKinds.has(kindLabel),
+      `TYPE_TO_KIND emits ${kindLabel}, but .github/labels.yml does not declare it`,
+    );
+  }
+});
+
+test('SCOPE_TO_AREA and TYPE_FALLBACK_AREA values must all exist in .github/labels.yml', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const yaml = fs.readFileSync(path.join(__dirname, '..', 'labels.yml'), 'utf8');
+  const declaredAreas = new Set(
+    (yaml.match(/^- name: area\/[a-z-]+/gm) || []).map((l) => l.replace(/^- name: /, '')),
+  );
+
+  const { SCOPE_TO_AREA, TYPE_FALLBACK_AREA } = require('./pr-labels.js');
+  const allAreaValues = new Set([
+    ...Object.values(SCOPE_TO_AREA),
+    ...Object.values(TYPE_FALLBACK_AREA),
+    'area/uncategorized',
+  ]);
+  for (const areaLabel of allAreaValues) {
+    assert.ok(
+      declaredAreas.has(areaLabel),
+      `SCOPE_TO_AREA / TYPE_FALLBACK_AREA emit ${areaLabel}, but .github/labels.yml does not declare it`,
+    );
+  }
+});
+
+test('SIZE_BUCKETS must match .github/labels.yml entries one-for-one', () => {
+  // Pins the YAML-vs-JS correspondence. Drift between the labeller's
+  // bucket list and the labels declared in .github/labels.yml would
+  // silently produce labels that label-sync deletes on the next run.
+  const fs = require('node:fs');
+  const path = require('node:path');
+
+  const yamlPath = path.join(__dirname, '..', 'labels.yml');
+  const yaml = fs.readFileSync(yamlPath, 'utf8');
+
+  // Parse the size/ section out by regex -- avoids a YAML dep.
+  // Pattern: lines like `- name: size/XS`.
+  const yamlSizeLabels = (yaml.match(/^- name: size\/\w+/gm) || [])
+    .map((line) => line.replace(/^- name: /, ''));
+
+  const { SIZE_BUCKETS } = require('./pr-labels.js');
+  const jsBucketLabels = SIZE_BUCKETS.map((b) => b.label);
+
+  // Each JS bucket must have a matching YAML entry; each YAML entry
+  // must be present in the JS bucket list. Symmetric set equality.
+  assert.deepEqual(
+    new Set(jsBucketLabels),
+    new Set(yamlSizeLabels),
+    `JS SIZE_BUCKETS (${jsBucketLabels.join(',')}) must match .github/labels.yml size/* entries (${yamlSizeLabels.join(',')})`,
+  );
+});

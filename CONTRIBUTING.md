@@ -1,0 +1,123 @@
+# Contributing
+
+Thank you for your interest in contributing to go-robotlb!
+
+## Code of Conduct
+
+Be respectful and constructive in all interactions. We welcome contributors of all experience levels.
+
+## How to Contribute
+
+### Reporting Issues
+
+- Search existing issues before creating a new one
+- Use the issue templates for bug reports and feature requests
+- Provide as much detail as possible (versions, logs, reproduction steps)
+
+### Submitting Pull Requests
+
+1. Fork the repository
+2. Create a feature branch from `main`
+3. Make your changes, tests first
+4. Ensure tests pass and linting is clean
+5. Submit a pull request
+
+## Development Setup
+
+```bash
+git clone https://github.com/aenix-io/go-robotlb.git
+cd go-robotlb
+make check-deps  # verify required tools are installed
+make build       # build the controller binary
+make test        # run unit tests
+make lint        # run linter
+```
+
+Run `make help` to see all available targets.
+
+## Local CI Checks
+
+Before pushing, run the checks for the files you changed. Each command runs exactly the check on its row.
+
+| Changed files | Check | Command |
+| --- | --- | --- |
+| `*.go` | unit tests with the race detector, the contract check and golangci-lint | `make ci-go` |
+| `internal/controller/**` | every test, the envtest suites included, against a control plane `setup-envtest` downloads | `make test-envtest` |
+| `hack/*.sh` | the `*_test.sh` next to each script | `make test-scripts` |
+| `hack/*.sh` | shellcheck | `shellcheck hack/*.sh` |
+| `.github/workflows/**` | actionlint | `actionlint` |
+| `.github/scripts/**` | the PR labeller tests | `node --test .github/scripts/pr-labels.test.js` |
+| `**/*.md` | markdownlint | `make lint-md` |
+
+## The Contract
+
+Tests are the specification. [docs/dev/contract.md](docs/dev/contract.md) lists every behaviour the controller must have (`M-` items) and every thing it must never do (`N-` items), each with the Go tests that pin it. `hack/check-contract.sh` checks the catalogue against the tests; its header lists every way the check fails. A new behaviour gets a catalogue item and a failing test before its implementation.
+
+A test that pins a `N-` item must be shown to fail when the guard it protects is removed: the pull request carries a table of each mutation and the test that went red.
+
+## Commit Message Format
+
+We use [Conventional Commits](https://www.conventionalcommits.org/):
+
+```text
+type(scope): brief description
+
+Optional longer explanation.
+
+Signed-off-by: Your Name <your@email.com>
+```
+
+### Sign-off and AI Disclosure
+
+- **Sign off every commit** with `git commit --signoff`, which adds the `Signed-off-by` line. The sign-off certifies the [Developer Certificate of Origin](https://developercertificate.org/): you have the right to submit the change under the project license. Maintainers do not merge commits without it.
+- **Disclose AI assistance** with exactly one trailer line, `Assisted-by: LLM`, in the commit message. Do not name a model or vendor in any trailer or byline: no `Co-Authored-By: <model> <noreply@...>`, no `Generated-by`, no "Generated with <tool>" line in commit messages or PR bodies, and no links to assistant sessions or transcripts.
+
+### Types
+
+| Type | Description |
+| --- | --- |
+| `feat` | New feature |
+| `fix` | Bug fix |
+| `docs` | Documentation changes |
+| `refactor` | Code refactoring |
+| `test` | Adding or updating tests |
+| `chore` | Maintenance tasks |
+| `ci` | CI/CD changes |
+| `perf` | Performance improvements |
+| `build` | Build system changes |
+
+### Examples
+
+```text
+feat(controller): release balancers of services that change class
+
+fix(hetzner): retry a locked balancer before giving up
+
+test(config): pin the ROBOTLB_* environment variable names
+```
+
+## Pull Request Process
+
+1. **Title**: Use conventional commit format
+2. **Description**: Fill out the PR template completely
+3. **Tests**: Add tests for new functionality, and catalogue items for new behaviour
+4. **Linting**: Ensure `make lint` passes with no errors
+5. **Merging**: Pull requests are merged with a merge commit, never squashed or rebased, so signed commits land unchanged
+
+## Code Style
+
+- Follow standard Go conventions; `golangci-lint` enforces the rest (config in `.golangci.yaml`)
+- Errors come from `github.com/cockroachdb/errors`: sentinels with `errors.New`, wrapping with `errors.Wrap`, classes with `errors.Mark` and `errors.Is`; the standard `errors` package is rejected by the linter
+- Logging uses `log/slog`
+- Tests use `testify`, are table-driven where cases share a shape, and call `t.Parallel()` unless they set environment variables
+
+If you must disable a linter, always provide an explanation:
+
+```go
+//nolint:funlen // controller setup requires multiple initialization steps
+func Run(ctx context.Context, cfg *Config) error {
+```
+
+## License
+
+By contributing, you agree that your contributions will be licensed under the Apache License 2.0.
