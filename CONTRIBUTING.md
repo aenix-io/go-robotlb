@@ -47,6 +47,10 @@ Before pushing, run the checks for the files you changed. Each command, or the w
 | `internal/controller/**` | every test, the envtest suites included, against a control plane `setup-envtest` downloads | `make test-envtest` |
 | `hack/*.sh` | the `*_test.sh` next to each script | `make test-scripts` |
 | `hack/*.sh` | shellcheck | `shellcheck hack/*.sh` |
+| `charts/robotlb/**` | the helm-unittest suites | `make helm-test` |
+| `charts/robotlb/**` | helm lint and chart-testing lint | `make helm-lint` |
+| `charts/robotlb/values.yaml`, `charts/robotlb/values.schema.json` | `values.yaml` is valid against the schema | `make helm-schema` |
+| `charts/robotlb/**` | `README.md` is what helm-docs generates | `make helm-docs && git diff --exit-code charts/robotlb/README.md` |
 | `.github/workflows/**` | actionlint | `actionlint` |
 | `.github/workflows/**` | every job that runs steps carries `timeout-minutes` | the "Every workflow job carries a timeout" step of `.github/workflows/pr.yaml` |
 | `.github/scripts/**` | the PR labeller tests | `node --test .github/scripts/pr-labels.test.js` |

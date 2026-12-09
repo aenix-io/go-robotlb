@@ -5,6 +5,10 @@ VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 
 GITSHA      := $(shell git rev-parse HEAD 2>/dev/null || echo "unknown")
 LDFLAGS     := -X main.Version=$(VERSION) -X main.Gitsha=$(GITSHA)
 BIN_DIR     := bin
+CHART_PATH  := charts/robotlb
+
+# renovate: datasource=go depName=github.com/norwoodj/helm-docs
+HELM_DOCS_VERSION ?= v1.15.1
 
 # The control plane the envtest suites run against. Keep it on the minor of
 # the k8s.io/* modules in go.mod.
@@ -13,7 +17,7 @@ ENVTEST_K8S_VERSION ?= 1.37.0
 SETUP_ENVTEST_VERSION ?= v0.25.3
 
 .PHONY: all build test test-race test-coverage test-envtest test-scripts lint lint-fix lint-md \
-        check-contract container ci-go check-deps help
+        check-contract container ci-go helm-lint helm-test helm-schema helm-docs ci-helm check-deps help
 
 all: build
 
@@ -60,6 +64,23 @@ lint-fix: ## Run golangci-lint with auto-fix
 lint-md: ## Lint all Markdown files
 	markdownlint-cli2 '**/*.md'
 
+##@ Helm
+
+# The chart version is stamped at release, so ct does not look for an
+# increment.
+helm-lint: ## Lint the chart with helm and chart-testing
+	helm lint $(CHART_PATH)
+	ct lint --charts $(CHART_PATH) --check-version-increment=false
+
+helm-test: ## Run the chart's helm-unittest suites
+	helm unittest $(CHART_PATH)
+
+helm-schema: ## Validate the chart's values.yaml against values.schema.json
+	check-jsonschema --schemafile $(CHART_PATH)/values.schema.json $(CHART_PATH)/values.yaml
+
+helm-docs: ## Regenerate the chart README with the pinned helm-docs
+	go run github.com/norwoodj/helm-docs/cmd/helm-docs@$(HELM_DOCS_VERSION) --chart-search-root $(CHART_PATH)
+
 ##@ Container
 
 container: ## Build the container image
@@ -70,6 +91,9 @@ container: ## Build the container image
 ci-go: ## Run all Go CI gates (tests, contract check, lint)
 	go test -race ./... && ./hack/check-contract.sh && $(GOLANGCI_LINT)
 
+ci-helm: helm-docs helm-test helm-lint helm-schema ## Run all chart CI gates (README up to date, tests, lint, schema)
+	git diff --exit-code $(CHART_PATH)/README.md
+
 ##@ Misc
 
 check-deps: ## Check all required tools are installed
@@ -77,6 +101,12 @@ check-deps: ## Check all required tools are installed
 	@which golangci-lint > /dev/null 2>&1 && echo "OK: golangci-lint" || echo "MISSING: golangci-lint  https://golangci-lint.run/usage/install/"
 	@which podman > /dev/null 2>&1 && echo "OK: podman" || echo "MISSING: podman        https://podman.io/getting-started/installation"
 	@which markdownlint-cli2 > /dev/null 2>&1 && echo "OK: markdownlint-cli2" || echo "MISSING: markdownlint-cli2  npm install -g markdownlint-cli2"
+	@which helm > /dev/null 2>&1 && echo "OK: helm" || echo "MISSING: helm          https://helm.sh/docs/intro/install/"
+	@helm plugin list 2>/dev/null | grep -q unittest && echo "OK: helm-unittest" || echo "MISSING: helm-unittest  helm plugin install https://github.com/helm-unittest/helm-unittest.git --verify=false"
+	@which ct > /dev/null 2>&1 && echo "OK: ct" || echo "MISSING: ct            https://github.com/helm/chart-testing#installation"
+	@which yamllint > /dev/null 2>&1 && echo "OK: yamllint" || echo "MISSING: yamllint      pipx install yamllint (ct lint runs it)"
+	@which yamale > /dev/null 2>&1 && echo "OK: yamale" || echo "MISSING: yamale        pipx install yamale (ct lint runs it)"
+	@which check-jsonschema > /dev/null 2>&1 && echo "OK: check-jsonschema" || echo "MISSING: check-jsonschema  pipx install check-jsonschema"
 
 help: ## Print this help message
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} \
