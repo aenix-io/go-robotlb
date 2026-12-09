@@ -1,0 +1,8 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-cr" (include "robotlb.fullname" .) | quote }}
+  labels:
+    {{- include "robotlb.labels" . | nindent 4 }}
+rules:
+  {{- toYaml .Values.serviceAccount.permissions | nindent 2 }}
