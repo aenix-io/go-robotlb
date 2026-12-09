@@ -1,0 +1,32 @@
+# Binaries
+/robotlb
+bin/
+dist/
+
+# Test coverage
+*.out
+coverage.txt
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+
+# Scratch space
+tmp/
+
+# Secrets and credentials
+*.key
+*.pem
+.env
+*.secret
+
+# Claude Code per-machine state
+.claude/worktrees/
+.claude/scheduled_tasks.lock
+.claude/plugins/

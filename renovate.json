@@ -1,0 +1,90 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>lexfrei/renovate-config"
+  ],
+  "labels": [
+    "area/dependencies"
+  ],
+  "postUpdateOptions": [
+    "gomodTidy",
+    "gomodUpdateImportPaths"
+  ],
+  "packageRules": [
+    {
+      "description": "The shared preset automerges every update type; minor and major updates wait for review here",
+      "matchUpdateTypes": [
+        "minor",
+        "major"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Automerge all GitHub Actions updates including major",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "automerge": true
+    },
+    {
+      "description": "Pin Go version in Containerfile",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchPackageNames": [
+        "docker.io/library/golang"
+      ],
+      "versioning": "docker"
+    },
+    {
+      "description": "Allow Renovate to bump go directive in go.mod",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchDepNames": [
+        "go"
+      ],
+      "matchDepTypes": [
+        "golang"
+      ],
+      "rangeStrategy": "bump"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update Go version in GitHub Actions",
+      "matchStrings": [
+        "go-version:\\s*['\"]?(?<currentValue>[\\d.]+)['\"]?"
+      ],
+      "depNameTemplate": "golang",
+      "datasourceTemplate": "golang-version",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.*\\.ya?ml$/"
+      ]
+    },
+    {
+      "customType": "regex",
+      "description": "Update digest-pinned tool images in GitHub Actions workflows; the tag and the digest move together",
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\n\\s+[A-Z_]+_IMAGE=\"[^\"]+:(?<currentValue>[^\"@]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.*\\.ya?ml$/"
+      ]
+    },
+    {
+      "customType": "regex",
+      "description": "Update versioned tools in workflows and the Makefile: the SOMETHING_VERSION=\"...\" and SOMETHING_VERSION ?= ... forms and an action's version: input",
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\n\\s*[A-Z_]+VERSION=\"(?<currentValue>.*?)\"",
+        "# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\n[A-Z_]+VERSION \\?= (?<currentValue>\\S+)",
+        "# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\n\\s+version: '?(?<currentValue>[^'\\s]+)'?"
+      ],
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.*\\.ya?ml$/",
+        "/^Makefile$/"
+      ]
+    }
+  ]
+}

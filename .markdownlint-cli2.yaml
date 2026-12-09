@@ -1,0 +1,14 @@
+# markdownlint-cli2 configuration
+
+ignores:
+  - tmp/**
+
+config:
+  # Paragraphs are one line each; the renderer wraps them
+  MD013: false
+  # Allow inline HTML for badges
+  MD033: false
+  # Allow bare URLs
+  MD034: false
+  # Compact table style is fine
+  MD060: false
