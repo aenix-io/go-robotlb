@@ -19,16 +19,34 @@ A Service tunes its balancer with `robotlb/*` annotations. An annotation always 
 | `robotlb/lb-algorithm` | `round-robin` or `least-connections`. | `--default-lb-algorithm`, least-connections |
 | `robotlb/ip-mode` | `VIP` or `Proxy`: the `ipMode` in the Service status. | `Proxy` with the PROXY protocol, else `--default-ip-mode` |
 | `robotlb/lb-public-interface` | `true` or `false`. `false` gives a balancer without a public address, reachable only in its network. | `true` |
+| `robotlb/lb-primary-ipv4` | Primary IP for the public IPv4 address: its ID, a positive decimal, or its name, without spaces. Used only when the balancer is created. | Hetzner Cloud assigns an address. |
+| `robotlb/lb-primary-ipv6` | Primary IP for the public IPv6 address, by ID or name as above. Used only when the balancer is created. | Hetzner Cloud assigns an address. |
+| `robotlb/lb-ipv4-rdns` | Reverse DNS name of the public IPv4 address, a lowercase DNS name. | The reverse DNS stays as it is. |
+| `robotlb/lb-ipv6-rdns` | Reverse DNS name of the public IPv6 address, a lowercase DNS name. | The reverse DNS stays as it is. |
+| `robotlb/lb-protocol` | `tcp`, `http` or `https`, for every port of the Service. | `tcp` |
+| `robotlb/http-certificates` | Certificates in Hetzner Cloud, by ID or name, separated by commas. Needs `https`. | `https` needs this or `robotlb/http-managed-certificate-domains`. |
+| `robotlb/http-managed-certificate-domains` | Domains of a certificate Hetzner Cloud issues, lowercase DNS names separated by commas, each may start with `*.`. Needs `https`, and not together with `robotlb/http-certificates`. | `https` needs this or `robotlb/http-certificates`. |
+| `robotlb/http-redirect-http` | `true` or `false`: redirect plain HTTP on port 80 to HTTPS. Needs `https` and a TCP port 443 with a `nodePort`. | `false` |
+| `robotlb/http-sticky-sessions` | `true` or `false`: keep a client on one target with a cookie. Needs `http` or `https`. | `false` |
+| `robotlb/http-cookie-name` | Name of the sticky sessions cookie, an HTTP token of at most 100 characters. Needs `robotlb/http-sticky-sessions: "true"`. | Hetzner Cloud's default. |
+| `robotlb/http-cookie-lifetime` | Lifetime of the sticky sessions cookie, whole seconds from 30 to 86400. Needs `robotlb/http-sticky-sessions: "true"`. | Hetzner Cloud's default. |
+| `robotlb/lb-check-protocol` | `tcp`, `http` or `https`: check each port's `nodePort` over this protocol instead of the [automatic check](behaviour.md#ports-and-health-checks). | The automatic check. |
+| `robotlb/lb-check-path` | Path of an `http` or `https` check: starts with `/`, has no whitespace, at most 256 characters. | `/` |
+| `robotlb/lb-check-domain` | Host name an `http` or `https` check sends, a lowercase DNS name of at most 128 characters. | No host name. |
+| `robotlb/lb-check-status-codes` | Status codes an `http` or `https` check accepts, at most 20, separated by commas: three characters each, a digit or `?` for any digit, such as `2??`. | `2??` and `3??` |
 | `robotlb/paused` | `true` or `false`. `true` makes the controller leave the Service alone, see [pausing a Service](#pausing-a-service). | `false` |
 
-Booleans in annotations are exactly `true` or `false`, and integers are decimal.
+Booleans in annotations are exactly `true` or `false`, and integers are decimal. In a list, spaces around an entry are ignored and no entry may be empty.
 
 ## What a change does
 
-The controller applies a changed annotation to the existing balancer: the health check, PROXY protocol, network, private IP, type, algorithm, public interface, `ipMode` and target nodes follow it. Two annotations never change an existing balancer:
+The controller applies a changed annotation to the existing balancer: the health check, PROXY protocol, protocol, certificates, redirect, sticky sessions, network, private IP, type, algorithm, public interface, reverse DNS, `ipMode` and target nodes follow it. These annotations never change an existing balancer:
 
 - `robotlb/balancer`: a balancer is never renamed. The controller keeps using the balancer labelled with the Service's UID under its old name.
 - `robotlb/lb-location`: a balancer never moves. A Service created again gets a new balancer, with new addresses, in the new location.
+- `robotlb/lb-primary-ipv4` and `robotlb/lb-primary-ipv6`: a balancer keeps the addresses it was created with, so a Primary IP named later is not applied.
+
+Removing `robotlb/lb-ipv4-rdns` or `robotlb/lb-ipv6-rdns` leaves the reverse DNS as it is.
 
 Before changing to a type that holds fewer targets, the controller removes the IP targets the new type leaves out. Hetzner Cloud refuses the change when the balancer's server and label selector targets alone do not fit the new type.
 
@@ -40,6 +58,48 @@ With a network, from `robotlb/lb-network` or `--default-network`, the balancer i
 
 `robotlb/lb-public-interface: "false"` needs a network. The Service status then carries the balancer's private address. Without a network the Service is rejected. A change of `robotlb/lb-private-ip`, or of `robotlb/lb-network` when Hetzner Cloud keeps the balancer in one network at a time, turns the public interface on while the balancer moves, since a balancer is never left without an interface; see [private-only balancers](behaviour.md#private-only-balancers).
 
+## HTTP and HTTPS
+
+`robotlb/lb-protocol` sets the protocol of every port of the Service. With `https` the balancer terminates TLS with one of two kinds of certificate, never both:
+
+- the certificates `robotlb/http-certificates` names, which must exist in the Hetzner Cloud project. One that does not is an error that names it, and no balancer is created or changed until it exists.
+- a managed certificate for the domains in `robotlb/http-managed-certificate-domains`, which the controller asks Hetzner Cloud to issue.
+
+`robotlb/http-redirect-http: "true"` puts the redirect on the Service's port 443, which must be a TCP port with a `nodePort`. A port 80 of the Service serves plain HTTP, without certificates, until the redirect takes the port over. Every other port speaks `https` without a redirect.
+
+`robotlb/http-sticky-sessions: "true"` works with `http` and `https`. The cookie name and lifetime are optional.
+
+An HTTP annotation is rejected whenever it is present without what it needs, even with the value `false`. So `robotlb/http-redirect-http: "false"` on a `tcp` Service is rejected. The rules:
+
+- `https` needs exactly one of `robotlb/http-certificates` and `robotlb/http-managed-certificate-domains`;
+- both of them, and `robotlb/http-redirect-http`, need `https`;
+- `robotlb/http-sticky-sessions` needs `http` or `https`;
+- `robotlb/http-cookie-name` and `robotlb/http-cookie-lifetime` need `robotlb/http-sticky-sessions: "true"`.
+
+## Health check annotations
+
+`robotlb/lb-check-protocol` replaces the automatic health check of every port with a check of the port's `nodePort` over `tcp`, `http` or `https`; `https` is an HTTP check over TLS. An `http` or `https` check requests `robotlb/lb-check-path`, sends `robotlb/lb-check-domain` as the host name when it is set, and accepts the status codes in `robotlb/lb-check-status-codes`. The interval, timeout and retries still come from their own annotations or defaults.
+
+`robotlb/lb-check-path`, `robotlb/lb-check-domain` and `robotlb/lb-check-status-codes` need `robotlb/lb-check-protocol` set to `http` or `https`, and are rejected whenever they are present without it. The automatic HTTP check of `--cluster-healthz` or of a `Local` Service keeps its `/healthz` path.
+
+## Primary IPs and reverse DNS
+
+`robotlb/lb-primary-ipv4` and `robotlb/lb-primary-ipv6` give a new balancer an existing Primary IP as its public address. Without a location from `robotlb/lb-location` or `--default-lb-location`, the balancer goes to the Primary IP's location; see [placement](behaviour.md#placement).
+
+Before it creates the balancer, the controller checks each Primary IP. It refuses the create, with an error that names the Primary IP, when the Primary IP:
+
+- does not exist;
+- is assigned to another resource, or is blocked;
+- is of the other address family;
+- is in another location than the one set, or than the other Primary IP;
+- is in a network zone where the Service's private network has no subnet; this error names the network too.
+
+A Primary IP needs the public interface: with `robotlb/lb-public-interface: "false"` the annotation is an error before any request.
+
+The controller never changes, unassigns or deletes a Primary IP, and never sets its `auto_delete`. When the balancer is deleted, that setting of the Primary IP decides whether it is deleted too or stays in the project, unassigned.
+
+`robotlb/lb-ipv4-rdns` and `robotlb/lb-ipv6-rdns` set the reverse DNS of the balancer's public addresses, Primary IPs included. The controller sets a name when the address carries another one. Without the annotation, or on a balancer without a public interface, the reverse DNS is left as it is.
+
 ## Pausing a Service
 
 `robotlb/paused: "true"` makes the controller leave the Service alone. It makes no Hetzner Cloud request for it, writes no status, raises no event and adds no finalizer, whatever the other annotations say, even ones it would reject. Changes made to the balancer by hand stay while the pause lasts.
@@ -50,7 +110,9 @@ A pause stops reconciles only. A finalizer the Service already has stays, so del
 
 When an annotation does not parse or is out of range, the controller makes no Hetzner Cloud request for the Service. It raises a `SyncLoadBalancerFailed` Warning event whose note names every rejected annotation with its value, and retries after 5 seconds, then with a delay that doubles up to 5 minutes. The balancer and the Service status stay as they were until the annotations are fixed.
 
-Some values can be checked only against Hetzner Cloud, and their event names the value that failed rather than the annotation. The network of `robotlb/lb-network`, and whether `robotlb/lb-private-ip` lies in it, are checked before any balancer is created or changed. When the Service joins a network, the location of a new balancer must exist and lie in a zone where the network has a subnet, see [placement](behaviour.md#placement); without a network, Hetzner Cloud checks the location when it creates the balancer. The type is checked by Hetzner Cloud during the reconcile.
+Some values can be checked only against Hetzner Cloud, and their event names the value that failed rather than the annotation. The network of `robotlb/lb-network`, and whether `robotlb/lb-private-ip` lies in it, are checked before any balancer is created or changed. When the Service joins a network, the location of a new balancer must exist and lie in a zone where the network has a subnet, see [placement](behaviour.md#placement); without a network, Hetzner Cloud checks the location when it creates the balancer. The certificates of `robotlb/http-certificates` are checked before any balancer is created or changed, and the Primary IPs before a balancer is created. The type is checked by Hetzner Cloud during the reconcile.
+
+The limits of the Hetzner Cloud API, such as those of the cookie lifetime and the health check path, are checked before any request; the event names the port whose settings break them.
 
 A Service with `spec.loadBalancerSourceRanges`, or with a non-empty `service.beta.kubernetes.io/load-balancer-source-ranges` annotation, is rejected the same way, together with any invalid annotations: Hetzner Cloud firewalls do not apply to load balancers, so the ranges could not be enforced. Any ranges are refused, `0.0.0.0/0` included, and an empty annotation is ignored. A balancer the Service already has stays as it was, open to every address, until the ranges are removed.
 
