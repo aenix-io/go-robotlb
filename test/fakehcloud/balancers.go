@@ -1,7 +1,8 @@
 package fakehcloud
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"fmt"
 	"io"
 	"maps"
@@ -161,7 +162,7 @@ func (s *Server) createBalancer(w http.ResponseWriter, r *http.Request) {
 
 // caller holds mu.
 func (s *Server) newBalancer(r *http.Request, req *schema.LoadBalancerCreateRequest) (*schema.LoadBalancer, *apiError) {
-	err := json.NewDecoder(r.Body).Decode(req)
+	err := json.UnmarshalRead(r.Body, req)
 	if err != nil {
 		return nil, &apiError{http.StatusBadRequest, codeJSONError, err.Error()}
 	}
@@ -245,7 +246,7 @@ func (s *Server) updateBalancer(w http.ResponseWriter, r *http.Request) {
 
 	var req schema.LoadBalancerUpdateRequest
 
-	err := json.NewDecoder(r.Body).Decode(&req)
+	err := json.UnmarshalRead(r.Body, &req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, codeJSONError, err.Error())
 
@@ -341,7 +342,7 @@ func (s *Server) balancerAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	body, err := io.ReadAll(r.Body)
-	if err != nil || len(body) > 0 && !json.Valid(body) {
+	if err != nil || len(body) > 0 && !jsontext.Value(body).IsValid() {
 		writeError(w, http.StatusBadRequest, codeJSONError, "the body is not JSON")
 
 		return

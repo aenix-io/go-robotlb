@@ -2,7 +2,7 @@ package logging_test
 
 import (
 	"bytes"
-	"encoding/json"
+	json "encoding/json/v2"
 	"log/slog"
 	"strings"
 	"testing"
