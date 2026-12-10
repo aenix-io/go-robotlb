@@ -36,28 +36,31 @@ The rules below are how go-robotlb behaves. Check each against the Services in t
 
 Stop the old controller before go-robotlb starts, so that two controllers never work on one balancer. The commands below need `kubectl`, `jq`, and the `hcloud` CLI with a context for the Hetzner Cloud project.
 
-Services with `robotlb/node-selector`, with their traffic policy and selector, for item 1:
+The two commands below list only the Services go-robotlb serves: those without a class, of class `robotlb`, or of class `robotlb.aenix.io/hetzner`, which a custom `--lb-class` replaces.
+
+Served Services with `robotlb/node-selector`, with their traffic policy and selector, for item 1:
 
 ```bash
 kubectl get services --all-namespaces --output json \
   | jq --raw-output '.items[]
-      | select(.spec.type == "LoadBalancer" and .metadata.annotations["robotlb/node-selector"] != null)
+      | select(.spec.type == "LoadBalancer" and (.spec.loadBalancerClass // "" | IN("", "robotlb", "robotlb.aenix.io/hetzner")))
+      | select(.metadata.annotations["robotlb/node-selector"] != null)
       | "\(.metadata.namespace)/\(.metadata.name)\t\(.spec.externalTrafficPolicy)\t\(.metadata.annotations["robotlb/node-selector"])"'
 ```
 
 Each of these targets only the nodes its selector matches, whatever its traffic policy and `--dynamic-node-selector` say.
 
-Services with source ranges, for item 9:
+Served Services with source ranges, for item 9:
 
 ```bash
 kubectl get services --all-namespaces --output json \
   | jq --raw-output '.items[]
-      | select(.spec.type == "LoadBalancer")
-      | select((.spec.loadBalancerSourceRanges // []) != [] or (.metadata.annotations["service.beta.kubernetes.io/load-balancer-source-ranges"] // "") != "")
+      | select(.spec.type == "LoadBalancer" and (.spec.loadBalancerClass // "" | IN("", "robotlb", "robotlb.aenix.io/hetzner")))
+      | select((.spec.loadBalancerSourceRanges // []) != [] or (.metadata.annotations["service.beta.kubernetes.io/load-balancer-source-ranges"] // "" | test("\\S")))
       | "\(.metadata.namespace)/\(.metadata.name)"'
 ```
 
-Each of these that go-robotlb serves gets an event and no change, and its balancer stays as it was, open to every address, until the ranges are removed.
+Each of these gets an event and no change, and its balancer stays as it was, open to every address, until the ranges are removed.
 
 `LoadBalancer` Services without a class, which go-robotlb serves by default, to check against item 6:
 
