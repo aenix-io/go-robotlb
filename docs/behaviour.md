@@ -30,7 +30,7 @@ The status after a release:
 - for a Service that stopped being a `LoadBalancer`, or whose class is no longer served after a change of `--lb-class`, the controller leaves the status alone, so after a class change it still names the address of the deleted balancer;
 - a Service without a class that is released because `--handle-unclassed` was turned off gets its `status.loadBalancer` cleared.
 
-A served Service is reconciled again when it changes, when a node or one of its EndpointSlices changes in a way that matters for its targets, and otherwise at least every `--resync-interval` seconds; sooner while Hetzner Cloud refuses some of its targets, as [target limit](#target-limit) describes.
+A served Service is reconciled again when it changes, when a node or one of its EndpointSlices changes in a way that matters for its targets, and otherwise `--resync-interval` seconds after its last successful reconcile, sooner while Hetzner Cloud refuses some of its targets, as [target limit](#target-limit) describes. A failed reconcile is retried as [events](#events) describes.
 
 ## Targets
 
@@ -54,7 +54,7 @@ The controller manages only IP targets. Server and label selector targets added 
 
 Each balancer type holds a limited number of targets. The controller sorts and deduplicates the addresses and keeps as many as the type holds, less the server and label selector targets the balancer already has. The cut is the same from one reconcile to the next. When addresses are left out, the controller raises a `LoadBalancerTargetsDropped` event that says how many. A larger type in `robotlb/balancer-type` makes room.
 
-Hetzner Cloud can refuse a single target for good, for example an address it does not accept. The controller logs why, adds the other targets, and raises a `LoadBalancerTargetsMissing` event with the number of refused targets when targets first go missing and whenever that number changes. It tries again after 30 seconds, then after waits that double while targets stay missing, never longer than `--resync-interval`; a reconcile without missing targets, or a release, starts the wait over. When the balancer ends up with none of the wanted targets, the reconcile fails.
+Hetzner Cloud can refuse a single target for good, for example an address it does not accept. The controller logs why, adds the other targets, and raises a `LoadBalancerTargetsMissing` event with the number of refused targets when targets first go missing and whenever that number changes. It tries again after 30 seconds, then after waits that double while targets stay missing, never longer than `--resync-interval`; a reconcile without missing targets, or a release, starts the wait over. When the balancer ends up with none of the targets it keeps, the reconcile fails.
 
 ## Ports and health checks
 
@@ -98,7 +98,7 @@ The controller raises Warning events on the Service, with the action `Reconcile`
 
 | Reason | When |
 | --- | --- |
-| `SyncLoadBalancerFailed` | A reconcile or a release failed. The note says why, with a hint where the fix is in the Service, for example for a balancer that belongs to another Service. |
+| `SyncLoadBalancerFailed` | A reconcile or a release failed. The note says why, with a hint when the fix is in the Service, for example for a balancer that belongs to another Service. |
 | `LoadBalancerTargetsDropped` | The balancer type holds fewer targets than the Service has target addresses, counting the balancer's server and label selector targets; the note says how many addresses were left out. |
 | `LoadBalancerTargetsMissing` | Hetzner Cloud refused some targets; the note gives their number, and the controller log says why. |
 | `LoadBalancerPortsNotExposed` | Some ports have no balancer service; the note lists them with the reason. |
