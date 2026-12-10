@@ -84,7 +84,7 @@ Every setting is a flag whose default lives only on the flag. viper reads the fl
 
 - **Tests are the specification.** Test names state the contract as a sentence (`TestServiceOfAnotherClassGetsNoFinalizer`). Each catalogue item in `docs/dev/contract.md` lists the tests that pin it.
 - `github.com/stretchr/testify` (`require` for preconditions, `assert` for checks); table-driven where cases share a shape.
-- `t.Parallel()` everywhere except tests that call `t.Setenv`, `internal/controller/e2e_envtest_test.go` and `test/e2e`: their tests run one after another because they share one control plane or one cluster and the fake behind it.
+- `t.Parallel()` everywhere except tests that call `t.Setenv`, `internal/controller/e2e_envtest_test.go`, `test/e2e` and `TestServeStopsCleanlyOnSIGTERM`: the suites run one after another because they share one control plane or one cluster and the fake behind it, and that test sends SIGTERM to its own process.
 - Kubernetes: `sigs.k8s.io/controller-runtime/pkg/client/fake` with `interceptor.Funcs` for unit tests; envtest suites carry the `envtest` build tag and run through `make test-envtest`.
 - A stub ships with a test that pins what the stub does: its `ErrNotImplemented`, with the test name stating what the real implementation must do. The implementing PR replaces that test.
 
