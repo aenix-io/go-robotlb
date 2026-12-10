@@ -15,7 +15,7 @@ Every `N-` item is also proven by mutation: the pull request that covers it show
 
 ### M-S1
 
-Services of `type: LoadBalancer` are reconciled when their `spec.loadBalancerClass` is the configured class (`robotlb.aenix.io/hetzner` by default) or `robotlb`, and when they have no class while `handle-unclassed` is on.
+Services of `type: LoadBalancer` are reconciled, unless they are paused (M-S3), when their `spec.loadBalancerClass` is the configured class (`robotlb.aenix.io/hetzner` by default) or `robotlb`, and when they have no class while `handle-unclassed` is on.
 
 Status: covered
 
@@ -31,11 +31,11 @@ Tests: `TestDeletedServiceIsReleasedAndLosesOnlyOurFinalizer`, `TestServiceThatS
 
 ### M-S3
 
-A service annotated `robotlb/paused: "true"` is not reconciled: its settings carry the pause and nothing else, whatever else it asks for, even what would be rejected. The pause only suppresses reconciles: a paused service that is deleted, or stops being served, is still released (M-S2). `robotlb/paused` is `true` or `false`, `false` by default; any other value is rejected together with the service's other invalid settings.
+A service annotated `robotlb/paused: "true"` is not reconciled; no finalizer is added to it. It gets no Hetzner request, no status write and no event, whatever else it asks for, even what would be rejected, since its settings carry the pause and nothing else. A finalizer it already has stays. The pause only suppresses reconciles: a paused service that is deleted, or stops being served, is still released (M-S2), and the first reconcile after the pause is not skipped by the memo. `robotlb/paused` is `true` or `false`, `false` by default; any other value is rejected together with the service's other invalid settings.
 
-Status: pending (controller: a paused service gets no reconcile and is still released)
+Status: covered
 
-Tests: `TestPausedServiceGetsPausedSettingsWhateverElseItAsks`, `TestPausedAnnotationIsExactlyTrueOrFalse`, `TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges`, `TestServiceWithoutAnnotationsTakesTheConfiguredDefaults`
+Tests: `TestPausedServiceGetsPausedSettingsWhateverElseItAsks`, `TestPausedAnnotationIsExactlyTrueOrFalse`, `TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges`, `TestServiceWithoutAnnotationsTakesTheConfiguredDefaults`, `TestPausedServiceGetsNoRequestNoFinalizerNoStatusAndNoEvent`, `TestPausedServiceIsStillReleasedWhenDeletedOrNoLongerServed`, `TestFirstReconcileAfterThePauseIsNotSkippedByTheMemo`
 
 ### N-S1
 

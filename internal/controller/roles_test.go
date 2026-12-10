@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/aenix-io/go-robotlb/internal/annotations"
 	"github.com/aenix-io/go-robotlb/internal/controller"
 	"github.com/aenix-io/go-robotlb/internal/hetzner"
 )
@@ -263,4 +264,70 @@ func TestFinalizerWritesUseTheOptimisticLock(t *testing.T) {
 		assert.NotContains(t, h.balancers.Calls(), "reconcile", "%s: Hetzner was called without the finalizer", svc.Name)
 		assert.Empty(t, h.recorder.Events(), "%s: a conflict is not a failure", svc.Name)
 	}
+}
+
+func paused(value string) func(*corev1.Service) {
+	return withAnnotations(annotations.Paused, value)
+}
+
+func TestPausedServiceGetsNoRequestNoFinalizerNoStatusAndNoEvent(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, objects(threeNodes(), objs(lbService("web", paused("false")))))
+	requireReconciled(t, h, "web")
+
+	for name, svc := range map[string]*corev1.Service{
+		"not ours yet":            lbService("web", paused("true"), withIngress("192.0.2.1")),
+		"ours":                    lbService("web", paused("true"), withIngress("192.0.2.1"), withFinalizers(otherFin, controller.Finalizer)),
+		"with broken annotations": lbService("web", paused("true"), withAnnotations(annotations.Retries, "many")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, objects(threeNodes(), objs(svc)))
+			requireUntouched(t, h, "web", svc)
+		})
+	}
+}
+
+func TestPausedServiceIsStillReleasedWhenDeletedOrNoLongerServed(t *testing.T) {
+	t.Parallel()
+
+	for name, svc := range map[string]*corev1.Service{
+		"deleted":          lbService("web", paused("true"), deleting, withFinalizers(otherFin, controller.Finalizer)),
+		"of another class": lbService("web", paused("true"), withClass("example.com/other"), withFinalizers(otherFin, controller.Finalizer)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, objects(threeNodes(), objs(svc)))
+			requireReleased(t, h, svc)
+		})
+	}
+}
+
+func TestFirstReconcileAfterThePauseIsNotSkippedByTheMemo(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	reconcileWith := func(annotationValues map[string]string) {
+		svc := h.service(t, "web")
+		svc.Annotations = annotationValues
+		require.NoError(t, h.client.Update(t.Context(), svc))
+
+		_, err := h.run(t, "web")
+		require.NoError(t, err)
+	}
+
+	reconcileWith(nil)
+	reconcileWith(nil)
+	require.Equal(t, []string{"reconcile"}, h.balancers.Calls(), "the memo does not skip an unchanged service")
+
+	reconcileWith(map[string]string{annotations.Paused: "true"})
+	require.Equal(t, []string{"reconcile"}, h.balancers.Calls(), "the paused service was reconciled")
+
+	// Removing the annotation, not setting it to false, gives back the
+	// fingerprint the memo recorded before the pause.
+	reconcileWith(nil)
+	assert.Equal(t, []string{"reconcile", "reconcile"}, h.balancers.Calls(), "the first reconcile after the pause was skipped")
 }
