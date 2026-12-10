@@ -19,7 +19,7 @@ Services of `type: LoadBalancer` are reconciled, unless they are paused (M-S3), 
 
 Status: covered
 
-Tests: `TestServiceOfTheConfiguredClassIsReconciled`, `TestServiceOfClassRobotlbIsReconciled`, `TestServiceWithoutClassIsReconciledWhenUnclassedServicesAreHandled`, `TestE2EServiceGetsABalancerTheFinalizerAndAStatus`
+Tests: `TestServiceOfTheConfiguredClassIsReconciled`, `TestServiceOfClassRobotlbIsReconciled`, `TestServiceWithoutClassIsReconciledWhenUnclassedServicesAreHandled`, `TestE2EServiceGetsABalancerTheFinalizerAndAStatus`, `TestServiceGetsABalancerOnTheNodesAndLosesItWhenDeleted`, `TestBalancerAnOldInstallationLeftIsAdoptedNotRecreated`
 
 ### M-S2
 
@@ -27,7 +27,7 @@ A service the controller owns, one that carries the `robotlb/finalizer` finalize
 
 Status: covered
 
-Tests: `TestDeletedServiceIsReleasedAndLosesOnlyOurFinalizer`, `TestServiceThatStopsBeingALoadBalancerIsReleasedAndItsStatusLeftAlone`, `TestServiceThatTakesAnotherClassIsReleasedAndItsStatusLeftAlone`, `TestServiceWithoutClassIsReleasedAndItsStatusClearedWhenUnclassedServicesStopBeingHandled`, `TestReleaseForgetsTheMemo`, `TestDeletedServiceIsReleasedAndItsStatusLeftAlone`, `TestE2EServiceThatStopsBeingALoadBalancerIsReleased`, `TestE2EDeletingTheServiceRemovesTheBalancerThenTheFinalizer`, `TestMissingServiceIsNotAnError`, `TestReleaseThatFailsKeepsTheFinalizerAndRaisesAnEvent`
+Tests: `TestDeletedServiceIsReleasedAndLosesOnlyOurFinalizer`, `TestServiceThatStopsBeingALoadBalancerIsReleasedAndItsStatusLeftAlone`, `TestServiceThatTakesAnotherClassIsReleasedAndItsStatusLeftAlone`, `TestServiceWithoutClassIsReleasedAndItsStatusClearedWhenUnclassedServicesStopBeingHandled`, `TestReleaseForgetsTheMemo`, `TestDeletedServiceIsReleasedAndItsStatusLeftAlone`, `TestE2EServiceThatStopsBeingALoadBalancerIsReleased`, `TestE2EDeletingTheServiceRemovesTheBalancerThenTheFinalizer`, `TestMissingServiceIsNotAnError`, `TestReleaseThatFailsKeepsTheFinalizerAndRaisesAnEvent`, `TestServiceGetsABalancerOnTheNodesAndLosesItWhenDeleted`
 
 ### M-S3
 
@@ -43,7 +43,7 @@ A service of another class gets no Hetzner request, no finalizer, no status writ
 
 Status: covered
 
-Tests: `TestServiceOfAnotherClassGetsNoRequestNoFinalizerNoStatusAndNoEvent`, `TestE2EServiceOfAnotherClassMakesNoRequest`
+Tests: `TestServiceOfAnotherClassGetsNoRequestNoFinalizerNoStatusAndNoEvent`, `TestE2EServiceOfAnotherClassMakesNoRequest`, `TestServiceOfAnotherClassIsUntouched`
 
 ### N-S2
 
@@ -77,7 +77,7 @@ The balancer of a service is found by the `robotlb/service-uid` label and create
 
 Status: covered
 
-Tests: `TestDefaultNameIsServiceDotNamespaceAndTheLegacyNameIsTheService`, `TestDefaultNameStartsWithTheClusterNameWhenOneIsSet`, `TestExplicitNameIsUsedAsIsWithoutClusterNameOrLegacyName`, `TestDefaultNameOfExactly128CharactersIsKept`, `TestDefaultNameLongerThan128CharactersEndsInTheHashOfTheWholeName`, `TestDefaultNamesThatShareTheFirst111CharactersStayDistinct`, `TestHashIsFNV1a64InSixteenLowercaseHexDigits`, `TestServiceWithoutABalancerGetsOneCreatedWithItsNameLabelTypeLocationAndAlgorithm`, `TestBalancerLabelledWithTheServiceUIDIsUsedWhateverItsName`, `TestSeveralBalancersLabelledWithTheServiceUIDAreAnErrorAndGetNoChange`, `TestResultCarriesTheBalancerIDNameAndAddresses`, `TestFailedReconcileStillReturnsTheBalancerItFound`, `TestBalancerIsNamedServiceDotNamespaceAfterTheClusterName`, `TestBalancerNameFromTheAnnotationIsUsedAsIsWithoutALegacyName`
+Tests: `TestDefaultNameIsServiceDotNamespaceAndTheLegacyNameIsTheService`, `TestDefaultNameStartsWithTheClusterNameWhenOneIsSet`, `TestExplicitNameIsUsedAsIsWithoutClusterNameOrLegacyName`, `TestDefaultNameOfExactly128CharactersIsKept`, `TestDefaultNameLongerThan128CharactersEndsInTheHashOfTheWholeName`, `TestDefaultNamesThatShareTheFirst111CharactersStayDistinct`, `TestHashIsFNV1a64InSixteenLowercaseHexDigits`, `TestServiceWithoutABalancerGetsOneCreatedWithItsNameLabelTypeLocationAndAlgorithm`, `TestBalancerLabelledWithTheServiceUIDIsUsedWhateverItsName`, `TestSeveralBalancersLabelledWithTheServiceUIDAreAnErrorAndGetNoChange`, `TestResultCarriesTheBalancerIDNameAndAddresses`, `TestFailedReconcileStillReturnsTheBalancerItFound`, `TestBalancerIsNamedServiceDotNamespaceAfterTheClusterName`, `TestBalancerNameFromTheAnnotationIsUsedAsIsWithoutALegacyName`, `TestBalancerLabelledForTheServiceIsUsedWhateverItsName`
 
 ### M-O2
 
@@ -85,7 +85,7 @@ An unlabelled balancer under the legacy name or the default name is adopted when
 
 Status: covered
 
-Tests: `TestUnlabelledBalancerUnderTheNameIsAdoptedKeepingItsNameAndLabels`, `TestUnlabelledBalancerUnderTheLegacyNameIsAdoptedKeepingItsName`, `TestLegacyNameIsTriedBeforeTheName`, `TestE2EUnlabelledBalancerOnTheServiceNodesIsAdoptedWithItsID`
+Tests: `TestUnlabelledBalancerUnderTheNameIsAdoptedKeepingItsNameAndLabels`, `TestUnlabelledBalancerUnderTheLegacyNameIsAdoptedKeepingItsName`, `TestLegacyNameIsTriedBeforeTheName`, `TestE2EUnlabelledBalancerOnTheServiceNodesIsAdoptedWithItsID`, `TestBalancerAnOldInstallationLeftIsAdoptedNotRecreated`
 
 ### N-O1
 
@@ -143,7 +143,7 @@ Target addresses are `InternalIP` when the balancer is in a private network and 
 
 Status: covered
 
-Tests: `TestPrivateAddressesAreTheIPv4InternalIPsOnly`, `TestPublicAddressesAreTheExternalIPsOfBothFamilies`, `TestANodeContributesEachOfItsAddresses`, `TestAddressesSkipValuesThatAreNotIPs`, `TestNetworkAnnotationNamesThePrivateNetwork`, `TestConfiguredNetworkAppliesWithoutNetworkAnnotation`, `TestEmptyNetworkAnnotationTurnsTheConfiguredNetworkOff`, `TestWithoutANetworkTheBalancerTargetsPublicAddresses`, `TestPrivateNetworkTargetsInternalIPv4AddressesOnly`, `TestPublicBalancerTargetsExternalAddressesOfBothFamilies`
+Tests: `TestPrivateAddressesAreTheIPv4InternalIPsOnly`, `TestPublicAddressesAreTheExternalIPsOfBothFamilies`, `TestANodeContributesEachOfItsAddresses`, `TestAddressesSkipValuesThatAreNotIPs`, `TestNetworkAnnotationNamesThePrivateNetwork`, `TestConfiguredNetworkAppliesWithoutNetworkAnnotation`, `TestEmptyNetworkAnnotationTurnsTheConfiguredNetworkOff`, `TestWithoutANetworkTheBalancerTargetsPublicAddresses`, `TestPrivateNetworkTargetsInternalIPv4AddressesOnly`, `TestPublicBalancerTargetsExternalAddressesOfBothFamilies`, `TestServiceGetsABalancerOnTheNodesAndLosesItWhenDeleted`
 
 ### M-C3
 
@@ -225,7 +225,7 @@ A Service annotated `robotlb/lb-public-interface: "false"` gets a balancer witho
 
 Status: covered
 
-Tests: `TestPublicInterfaceIsOnByDefault`, `TestPublicInterfaceCanBeTurnedOffInANetwork`, `TestTurningThePublicInterfaceOffWithoutANetworkIsRejected`, `TestPublicInterfaceAnnotationIsExactlyTrueOrFalse`, `TestFingerprintChangesWithTheRobotlbAnnotationsThatAffectAnExistingBalancer`, `TestPrivateBalancerIsCreatedInItsNetworkWithoutAPublicInterface`, `TestPrivateBalancerWithoutANetworkIsAnErrorBeforeAnyRequest`, `TestPublicInterfaceIsDisabledOnlyOnceTheNetworkIsAttached`, `TestPublicInterfaceIsEnabledBeforeTheLastNetworkIsDetached`, `TestPublicInterfaceComesBackWhenWantedWhileTheNetworkStays`, `TestPrivateBalancerMovingToAnotherAddressKeepsAnInterfaceThroughout`, `TestDetachingAnExtraNetworkLeavesAPrivateBalancerPrivate`, `TestPrivateBalancerThatAlreadyMatchesGetsNoMutatingCall`, `TestResultCarriesThePrivateIPHetznerPickedInTheWantedNetwork`, `TestFailedReconcileStillReportsThePrivateAddress`, `TestPrivateBalancerMovingToAnotherNetworkStaysPrivate`, `TestPrivateBalancerMovingToAnotherNetworkDetachesFirstWhenOnlyOneIsAllowed`, `TestFailedMoveLeavesThePrivateBalancerPrivateWhereItWas`, `TestTemporaryErrorOnTheNewNetworkStopsTheMoveBeforeTheOldNetworkGoes`, `TestBalancerHasAPublicInterfaceUnlessTheServiceTurnsItOff`, `TestStatusOfABalancerWithoutAPublicInterfaceCarriesItsPrivateAddressOnly`, `TestPrivateOnlyBalancerWithoutANetworkIsRejectedWithAnEvent`, `TestE2EServiceWithoutAPublicInterfaceGetsTheBalancersPrivateAddressInItsStatus`
+Tests: `TestPublicInterfaceIsOnByDefault`, `TestPublicInterfaceCanBeTurnedOffInANetwork`, `TestTurningThePublicInterfaceOffWithoutANetworkIsRejected`, `TestPublicInterfaceAnnotationIsExactlyTrueOrFalse`, `TestFingerprintChangesWithTheRobotlbAnnotationsThatAffectAnExistingBalancer`, `TestPrivateBalancerIsCreatedInItsNetworkWithoutAPublicInterface`, `TestPrivateBalancerWithoutANetworkIsAnErrorBeforeAnyRequest`, `TestPublicInterfaceIsDisabledOnlyOnceTheNetworkIsAttached`, `TestPublicInterfaceIsEnabledBeforeTheLastNetworkIsDetached`, `TestPublicInterfaceComesBackWhenWantedWhileTheNetworkStays`, `TestPrivateBalancerMovingToAnotherAddressKeepsAnInterfaceThroughout`, `TestDetachingAnExtraNetworkLeavesAPrivateBalancerPrivate`, `TestPrivateBalancerThatAlreadyMatchesGetsNoMutatingCall`, `TestResultCarriesThePrivateIPHetznerPickedInTheWantedNetwork`, `TestFailedReconcileStillReportsThePrivateAddress`, `TestPrivateBalancerMovingToAnotherNetworkStaysPrivate`, `TestPrivateBalancerMovingToAnotherNetworkDetachesFirstWhenOnlyOneIsAllowed`, `TestFailedMoveLeavesThePrivateBalancerPrivateWhereItWas`, `TestTemporaryErrorOnTheNewNetworkStopsTheMoveBeforeTheOldNetworkGoes`, `TestBalancerHasAPublicInterfaceUnlessTheServiceTurnsItOff`, `TestStatusOfABalancerWithoutAPublicInterfaceCarriesItsPrivateAddressOnly`, `TestPrivateOnlyBalancerWithoutANetworkIsRejectedWithAnEvent`, `TestE2EServiceWithoutAPublicInterfaceGetsTheBalancersPrivateAddressInItsStatus`, `TestPrivateOnlyServicePublishesThePrivateAddress`
 
 ### M-L4
 
@@ -439,7 +439,7 @@ The 15 `ROBOTLB_*` environment variables are read under the names and with the d
 
 Status: covered
 
-Tests: `TestUnsetSettingsTakeTheirDefaults`, `TestEveryEnvironmentVariableIsReadUnderItsName`, `TestNewSettingsFollowTheEnvironmentVariableNaming`, `TestBooleanFlagsWithoutAValueAreTrue`, `TestFlagsOverrideTheEnvironment`, `TestIntegerSettingsAreDecimal`, `TestEmptyEnvironmentVariablesKeepTheDefaults`, `TestDNSLabelClusterNameIsAccepted`, `TestResyncIntervalOfASecondToAYearIsAccepted`, `TestDefaultLBIntervalOfThreeSecondsIsAccepted`, `TestDefaultLBIntervalOfSixtySecondsIsAccepted`, `TestDefaultLBTimeoutOfOneSecondIsAccepted`, `TestDefaultLBTimeoutOfSixtySecondsIsAccepted`, `TestDefaultLBRetriesOfOneIsAccepted`, `TestDefaultLBRetriesOfFiveIsAccepted`, `TestDefaultIPModeCanBeSetToProxy`, `TestParseIPModeAcceptsVIPAndProxy`, `TestParseAlgorithmAcceptsRoundRobinAndLeastConnections`, `TestParseLevelAcceptsLevelNamesInAnyCaseAndTheirNumbers`, `TestEmptyLogLevelIsInfo`, `TestEmptyLogLevelFlagMeansInfo`, `TestRootCommandRunsWithTheConfigurationFromTheEnvironment`, `TestRunAnswersProbesAndNamesItsBuildVersionToHetzner`, `TestLeaseIsNamedAfterTheLeaderElectionID`, `TestE2EOnlyTheLeaderReconciles`, `TestHCloudEndpointIsEmptyOrAnHTTPOrHTTPSURL`, `TestHetznerRequestsGoToTheConfiguredEndpoint`
+Tests: `TestUnsetSettingsTakeTheirDefaults`, `TestEveryEnvironmentVariableIsReadUnderItsName`, `TestNewSettingsFollowTheEnvironmentVariableNaming`, `TestBooleanFlagsWithoutAValueAreTrue`, `TestFlagsOverrideTheEnvironment`, `TestIntegerSettingsAreDecimal`, `TestEmptyEnvironmentVariablesKeepTheDefaults`, `TestDNSLabelClusterNameIsAccepted`, `TestResyncIntervalOfASecondToAYearIsAccepted`, `TestDefaultLBIntervalOfThreeSecondsIsAccepted`, `TestDefaultLBIntervalOfSixtySecondsIsAccepted`, `TestDefaultLBTimeoutOfOneSecondIsAccepted`, `TestDefaultLBTimeoutOfSixtySecondsIsAccepted`, `TestDefaultLBRetriesOfOneIsAccepted`, `TestDefaultLBRetriesOfFiveIsAccepted`, `TestDefaultIPModeCanBeSetToProxy`, `TestParseIPModeAcceptsVIPAndProxy`, `TestParseAlgorithmAcceptsRoundRobinAndLeastConnections`, `TestParseLevelAcceptsLevelNamesInAnyCaseAndTheirNumbers`, `TestEmptyLogLevelIsInfo`, `TestEmptyLogLevelFlagMeansInfo`, `TestRootCommandRunsWithTheConfigurationFromTheEnvironment`, `TestRunAnswersProbesAndNamesItsBuildVersionToHetzner`, `TestLeaseIsNamedAfterTheLeaderElectionID`, `TestE2EOnlyTheLeaderReconciles`, `TestHCloudEndpointIsEmptyOrAnHTTPOrHTTPSURL`, `TestHetznerRequestsGoToTheConfiguredEndpoint`, `TestLeaderHandsOverWithoutASecondBalancer`
 
 ### N-P1
 

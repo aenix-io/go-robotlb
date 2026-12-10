@@ -1,0 +1,13 @@
+# The end-to-end cluster: the control plane, which the controller never
+# targets, and two workers. The fake's NodePort is published on the host,
+# so the tests reach its control endpoints.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 30080
+        listenAddress: 127.0.0.1
+  - role: worker
+  - role: worker

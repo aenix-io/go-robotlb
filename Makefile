@@ -15,9 +15,21 @@ HELM_DOCS_VERSION ?= v1.15.1
 ENVTEST_K8S_VERSION ?= 1.37.0
 # renovate: datasource=go depName=sigs.k8s.io/controller-runtime/tools/setup-envtest
 SETUP_ENVTEST_VERSION ?= v0.25.3
+# renovate: datasource=go depName=sigs.k8s.io/kind
+KIND_VERSION ?= v0.33.0
+
+E2E_CLUSTER  ?= robotlb-e2e
+E2E_CONTEXT  := kind-$(E2E_CLUSTER)
+# The cluster's own kubeconfig: kind, kubectl, helm and the tests use this
+# file and never ~/.kube/config.
+E2E_KUBECONFIG := $(CURDIR)/tmp/e2e.kubeconfig
+E2E_KUBECTL    := kubectl --kubeconfig $(E2E_KUBECONFIG) --context $(E2E_CONTEXT)
+# The fake's NodePort, published on the host by test/e2e/kind.yaml.
+E2E_FAKE_URL ?= http://127.0.0.1:30080
 
 .PHONY: all build test test-race test-coverage test-envtest test-scripts lint lint-fix lint-md \
-        check-contract container container-fakehcloud ci-go helm-lint helm-test helm-schema helm-docs ci-helm check-deps help
+        check-contract container container-fakehcloud ci-go helm-lint helm-test helm-schema helm-docs ci-helm check-deps help \
+        e2e-cluster test-e2e e2e-run e2e-down
 
 all: build
 
@@ -46,6 +58,45 @@ test-envtest: ## Run every test, envtest suites included, against a local contro
 test-scripts: ## Run the tests of the hack/ scripts
 	./hack/check-contract_test.sh
 	./hack/package-chart_test.sh
+
+##@ End-to-end
+
+e2e-cluster: ## Create the kind cluster of the end-to-end tests unless it exists
+	GOBIN=$(CURDIR)/$(BIN_DIR) go install sigs.k8s.io/kind@$(KIND_VERSION)
+	mkdir -p $(dir $(E2E_KUBECONFIG))
+	$(BIN_DIR)/kind get clusters | grep --quiet --line-regexp '$(E2E_CLUSTER)' || \
+		$(BIN_DIR)/kind create cluster --name $(E2E_CLUSTER) --config test/e2e/kind.yaml \
+			--kubeconfig $(E2E_KUBECONFIG) --wait 2m
+	$(BIN_DIR)/kind get kubeconfig --name $(E2E_CLUSTER) > $(E2E_KUBECONFIG)
+
+# The run must leave the user's kubeconfig alone: test-e2e fails when the
+# current-context of ~/.kube/config differs after the run, including a file
+# the run created.
+KUBE_CURRENT_CONTEXT = test ! -f "$$HOME/.kube/config" || awk '/^current-context:/ { print $$2 }' "$$HOME/.kube/config"
+
+test-e2e: ## Run the end-to-end tests: the chart on kind against the fake Hetzner Cloud API
+	@before="$$($(KUBE_CURRENT_CONTEXT))"; \
+		$(MAKE) --no-print-directory e2e-run; status=$$?; \
+		after="$$($(KUBE_CURRENT_CONTEXT))"; \
+		if [ "$$before" != "$$after" ]; then \
+			echo "the current-context of ~/.kube/config changed during the run from '$$before' to '$$after'" >&2; exit 1; \
+		fi; \
+		exit $$status
+
+# Both images carry the tag e2e and are never pulled; the fake restarts on
+# every run, so the tests start from an empty fake.
+e2e-run: e2e-cluster
+	docker build --tag robotlb:e2e --file Containerfile .
+	docker build --tag fakehcloud:e2e --file Containerfile.fakehcloud .
+	$(BIN_DIR)/kind load docker-image --name $(E2E_CLUSTER) robotlb:e2e fakehcloud:e2e
+	$(E2E_KUBECTL) apply --filename test/e2e/fakehcloud.yaml
+	$(E2E_KUBECTL) --namespace fakehcloud rollout restart deployment/fakehcloud
+	$(E2E_KUBECTL) --namespace fakehcloud rollout status deployment/fakehcloud --timeout 2m
+	E2E_KUBECONFIG=$(E2E_KUBECONFIG) E2E_CONTEXT=$(E2E_CONTEXT) E2E_FAKE_URL=$(E2E_FAKE_URL) \
+		go test -tags e2e -count=1 -timeout 30m -v ./test/e2e/
+
+e2e-down: ## Delete the kind cluster of the end-to-end tests
+	$(BIN_DIR)/kind delete cluster --name $(E2E_CLUSTER) --kubeconfig $(E2E_KUBECONFIG)
 
 ##@ Contract
 
@@ -116,6 +167,8 @@ check-deps: ## Check all required tools are installed
 	@which yamllint > /dev/null 2>&1 && echo "OK: yamllint" || echo "MISSING: yamllint      pipx install yamllint (ct lint runs it)"
 	@which yamale > /dev/null 2>&1 && echo "OK: yamale" || echo "MISSING: yamale        pipx install yamale (ct lint runs it)"
 	@which check-jsonschema > /dev/null 2>&1 && echo "OK: check-jsonschema" || echo "MISSING: check-jsonschema  pipx install check-jsonschema"
+	@which docker > /dev/null 2>&1 && echo "OK: docker" || echo "MISSING: docker        https://docs.docker.com/engine/install/ (make test-e2e builds and loads images with it)"
+	@which kubectl > /dev/null 2>&1 && echo "OK: kubectl" || echo "MISSING: kubectl       https://kubernetes.io/docs/tasks/tools/"
 
 help: ## Print this help message
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} \
