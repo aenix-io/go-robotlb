@@ -194,7 +194,7 @@ Hetzner Cloud limits the requests of a project per hour. The controller keeps it
 - A node heartbeat, or an EndpointSlice rebuilt on the same nodes, does not cause a reconcile that makes requests.
 - A balancer that already matches gets no request that changes it.
 
-Every request names go-robotlb and its version in the User-Agent. `locked`, `conflict` and `robot_unavailable` answers and 5xx errors are retried at most twice, after 1 and 2 seconds. Other errors, such as `invalid_input` or a 404, are not retried within the reconcile.
+Every request names go-robotlb and its version in the User-Agent. `locked`, `conflict` and `robot_unavailable` answers and 5xx errors are retried at most twice, after 1 and 2 seconds. Other errors, such as `invalid_input` or a 404, are not retried within the reconcile, and neither is a request that gets no answer within 30 seconds.
 
 When Hetzner Cloud answers 429, the controller stops sending requests for every Service until a pause ends. The pause lasts as long as Hetzner Cloud needs, by its rate limit headers, to give 60 requests back, and at least 10 seconds and at most 16 minutes. Without usable headers it starts at one minute and doubles for each 429 in a row, up to 16 minutes. Services resume spread over a quarter of the pause, so they do not all start at once. The [rate limit metrics](#probes-and-metrics) show how much of the budget is left and whether requests are paused.
 

@@ -16,7 +16,7 @@ Balancers. go-robotlb finds a Service's balancer by the Hetzner Cloud label `rob
 
 Kubernetes objects. The finalizer is `robotlb/finalizer`, Services of class `robotlb` are served, and a failed reconcile raises a Warning event with the reason `SyncLoadBalancerFailed`.
 
-Helm chart. go-robotlb's chart takes the token from a Secret listed in `existingSecrets` and other settings as `ROBOTLB_*` variables in `envs`. Its [README](../charts/robotlb/README.md) lists every value.
+Helm chart. go-robotlb's chart takes the token from a Secret listed in `existingSecrets` and other settings as `ROBOTLB_*` variables in `envs`. A values file written for robotlb's chart renders with it, and each of its keys lands where go-robotlb's chart puts it. Its [README](../charts/robotlb/README.md) lists every value.
 
 ## Behaviour to check
 
