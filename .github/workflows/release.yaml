@@ -1,0 +1,383 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+# A release half published must finish; another run for the same tag
+# waits instead of cancelling it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+# Floor for the whole workflow; each job widens it to what its own steps
+# need. Only the two signing jobs mint Sigstore tokens.
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/robotlb
+  CHART_OCI_REPO: ghcr.io/${{ github.repository_owner }}/charts/robotlb
+  SOURCE: ${{ github.server_url }}/${{ github.repository }}
+
+jobs:
+  contract:
+    name: Release readiness
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: The tag is v and a semantic version
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
+          if [[ "${GITHUB_REF_NAME}" != v* || ! "${version}" =~ ${semver} ]]; then
+            echo "::error::tag ${GITHUB_REF_NAME} is not v followed by a semantic version"
+            exit 1
+          fi
+
+      - name: No catalogue item is pending
+        env:
+          CONTRACT_STRICT: '1'
+        run: ./hack/check-contract.sh
+
+  build:
+    name: Build (${{ matrix.arch }})
+    needs: contract
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The labels, org.opencontainers.image.source among them, link the
+      # package to this repository and carry the version the build stamps.
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: ./Containerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.version'] }}
+            REVISION=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.revision'] }}
+
+      - name: Export digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-image:
+    name: Publish and sign the image
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: digests-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A pre-release gets only its own tag; a 0.x release no major tag,
+      # since 0 would move across incompatible versions.
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: |
+            latest=false
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+
+      - name: Create the manifest list and push it
+        working-directory: /tmp/digests
+        run: |
+          set -euo pipefail
+          mapfile -t tag_args < <(jq --raw-output '.tags[] | "--tag", .' <<< "${DOCKER_METADATA_OUTPUT_JSON}")
+          images=()
+          for digest in *; do
+            [[ -f "${digest}" ]] || continue
+            images+=("${IMAGE}@sha256:${digest}")
+          done
+          if [[ "${#images[@]}" -ne 2 ]]; then
+            echo "::error::${#images[@]} of 2 architecture images were built"
+            exit 1
+          fi
+          docker buildx imagetools create "${tag_args[@]}" "${images[@]}"
+
+      # Every tag must resolve to the one list that gets signed.
+      - name: Resolve the manifest list digest
+        id: digest
+        run: |
+          set -euo pipefail
+          mapfile -t tags < <(jq --raw-output '.tags[]' <<< "${DOCKER_METADATA_OUTPUT_JSON}")
+          digest="$(docker buildx imagetools inspect "${tags[0]}" --format '{{.Manifest.Digest}}')"
+          if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::cannot resolve a manifest digest for ${tags[0]}"
+            exit 1
+          fi
+          for tag in "${tags[@]}"; do
+            tag_digest="$(docker buildx imagetools inspect "${tag}" --format '{{.Manifest.Digest}}')"
+            if [[ "${tag_digest}" != "${digest}" ]]; then
+              echo "::error::${tag} resolves to ${tag_digest}, expected ${digest}"
+              exit 1
+            fi
+          done
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign the image by digest
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+
+      - name: Summary
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Image"
+            echo ""
+            echo "\`${IMAGE}@${DIGEST}\`"
+            echo ""
+            echo "Tags:"
+            jq --raw-output '.tags[] | "- `" + . + "`"' <<< "${DOCKER_METADATA_OUTPUT_JSON}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  publish-chart:
+    name: Publish and sign the chart
+    needs: publish-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.sign.outputs.digest }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          # renovate: datasource=github-releases depName=helm/helm
+          version: 'v4.3.3'
+
+      - name: Install oras
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Stamp and package the chart
+        run: ./hack/package-chart.sh "${GITHUB_REF_NAME#v}" dist
+
+      # oras pushes the Helm OCI layout under the exact path; the source
+      # annotation links the package to this repository, without which
+      # ghcr refuses the token the later tag and sign calls use.
+      - name: Push the chart
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          archive="robotlb-${version}.tgz"
+          tar --extract --gzip --file "${archive}" robotlb/Chart.yaml
+          yq --output-format=json robotlb/Chart.yaml > config.json
+          rm -rf robotlb
+          oras push "${CHART_OCI_REPO}:${version}" \
+            --annotation "org.opencontainers.image.source=${SOURCE}" \
+            --config "config.json:application/vnd.cncf.helm.config.v1+json" \
+            "${archive}:application/vnd.cncf.helm.chart.content.v1.tar+gzip"
+          rm config.json
+
+      # The same tags as the image: none for a pre-release, no major for 0.x.
+      - name: Tag the chart
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          if [[ "${version}" == *-* ]]; then
+            exit 0
+          fi
+          major="${version%%.*}"
+          minor="${version#*.}"
+          minor="${minor%%.*}"
+          tags=("${major}.${minor}" latest)
+          if [[ "${major}" != 0 ]]; then
+            tags+=("${major}")
+          fi
+          oras tag "${CHART_OCI_REPO}:${version}" "${tags[@]}"
+
+      - name: Sign the chart by digest
+        id: sign
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          digest="$(oras manifest fetch "${CHART_OCI_REPO}:${version}" --descriptor | jq --raw-output '.digest')"
+          if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::cannot resolve the digest of ${CHART_OCI_REPO}:${version}"
+            exit 1
+          fi
+          cosign sign --yes "${CHART_OCI_REPO}@${digest}"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload the chart archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: chart
+          path: dist/*.tgz
+          if-no-files-found: error
+          retention-days: 5
+
+  release:
+    name: Create the GitHub release
+    needs: [publish-image, publish-chart]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download the chart archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: chart
+          path: dist
+
+      - name: Install and verification notes
+        env:
+          IMAGE_DIGEST: ${{ needs.publish-image.outputs.digest }}
+          CHART_DIGEST: ${{ needs.publish-chart.outputs.digest }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          identity="${SOURCE}/.github/workflows/release.yaml@${GITHUB_REF}"
+          for digest in "${IMAGE_DIGEST}" "${CHART_DIGEST}"; do
+            if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::a publishing job reported no digest"
+              exit 1
+            fi
+          done
+          {
+            echo "## Install"
+            echo ""
+            echo "The controller reads the Hetzner Cloud API token from a Secret listed in \`existingSecrets\`."
+            echo ""
+            echo '```bash'
+            echo "kubectl create namespace robotlb-system"
+            echo "kubectl create secret generic hcloud-token --namespace robotlb-system \\"
+            echo "  --from-literal=ROBOTLB_HCLOUD_TOKEN=<token>"
+            echo "helm install robotlb oci://${CHART_OCI_REPO} --version ${version} \\"
+            echo "  --namespace robotlb-system --set 'existingSecrets[0]=hcloud-token'"
+            echo '```'
+            echo ""
+            echo "Image: \`${IMAGE}:${version}\` (\`${IMAGE}@${IMAGE_DIGEST}\`)"
+            echo ""
+            echo "## Verify"
+            echo ""
+            echo '```bash'
+            echo "cosign verify ${IMAGE}@${IMAGE_DIGEST} \\"
+            echo "  --certificate-identity ${identity} \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo ""
+            echo "cosign verify ${CHART_OCI_REPO}@${CHART_DIGEST} \\"
+            echo "  --certificate-identity ${identity} \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo '```'
+          } > notes.md
+          cat notes.md
+
+      - name: Create the release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        with:
+          body_path: notes.md
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: dist/*.tgz
