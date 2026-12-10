@@ -60,11 +60,24 @@ type fakeBalancers struct {
 	releaseErr error
 	// beforeCall runs at the start of every mutating call.
 	beforeCall func()
+	// deadlines are how long each Reconcile and Release had left to run.
+	deadlines []time.Duration
+}
+
+func (f *fakeBalancers) deadline(ctx context.Context) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		f.deadlines = append(f.deadlines, -1)
+
+		return
+	}
+
+	f.deadlines = append(f.deadlines, time.Until(deadline))
 }
 
 var _ hetzner.Balancers = (*fakeBalancers)(nil)
 
-func (f *fakeBalancers) Reconcile(_ context.Context, spec *hetzner.Spec) (hetzner.Result, error) {
+func (f *fakeBalancers) Reconcile(ctx context.Context, spec *hetzner.Spec) (hetzner.Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -72,13 +85,14 @@ func (f *fakeBalancers) Reconcile(_ context.Context, spec *hetzner.Spec) (hetzne
 		f.beforeCall()
 	}
 
+	f.deadline(ctx)
 	f.calls = append(f.calls, "reconcile")
 	f.specs = append(f.specs, *spec)
 
 	return f.result, f.err
 }
 
-func (f *fakeBalancers) Release(_ context.Context, serviceUID string) (hetzner.ReleaseResult, error) {
+func (f *fakeBalancers) Release(ctx context.Context, serviceUID string) (hetzner.ReleaseResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -86,6 +100,7 @@ func (f *fakeBalancers) Release(_ context.Context, serviceUID string) (hetzner.R
 		f.beforeCall()
 	}
 
+	f.deadline(ctx)
 	f.calls = append(f.calls, "release")
 	f.releases = append(f.releases, serviceUID)
 

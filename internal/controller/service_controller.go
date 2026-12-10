@@ -76,6 +76,8 @@ type ServiceReconciler struct {
 	Recorder  events.EventRecorder
 	Config    *config.Config
 	Memo      *memo.Memo
+	// Metrics are the service gauges; nil keeps none.
+	Metrics *ServiceMetrics
 	// Now is the clock of the memo; nil is time.Now.
 	Now func() time.Time
 

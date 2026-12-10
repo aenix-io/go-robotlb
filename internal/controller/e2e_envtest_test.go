@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -543,4 +544,81 @@ func TestE2EMetricsEndpointServesHetznerRequestAndReconcileMetrics(t *testing.T)
 	require.NoError(t, err)
 	assert.Contains(t, string(body), "hcloud_api_requests_total")
 	assert.Contains(t, string(body), `controller_runtime_reconcile_total{controller="service"`)
+}
+
+// scrape returns the value of the gauge name at the metrics endpoint of
+// address, and whether the endpoint served it.
+func scrape(ctx context.Context, address, name string) (float64, bool) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/metrics", http.NoBody)
+	if err != nil {
+		return 0, false
+	}
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return 0, false
+	}
+
+	defer response.Body.Close()
+
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return 0, false
+	}
+
+	for line := range strings.Lines(string(body)) {
+		if value, found := strings.CutPrefix(strings.TrimSpace(line), name+" "); found {
+			parsed, err := strconv.ParseFloat(value, 64)
+
+			return parsed, err == nil
+		}
+	}
+
+	return 0, false
+}
+
+// gaugeAt waits until address serves the gauge name and returns its value;
+// the endpoint starts with the manager, a moment after newCluster returns.
+func gaugeAt(t *testing.T, address, name string) float64 {
+	t.Helper()
+
+	var value float64
+
+	require.Eventually(t, func() bool {
+		var served bool
+
+		value, served = scrape(t.Context(), address, name)
+
+		return served
+	}, timeout, tick, "%s is not served", name)
+
+	return value
+}
+
+func TestE2EMetricsEndpointServesTheServiceGauges(t *testing.T) {
+	address := freeAddress(t)
+	c := newCluster(t, "--metrics-bind-address="+address)
+	require.NoError(t, c.fake.AddType("lb-one", 1))
+	c.addNode(t, "e2e-gauges-a", "203.0.113.1")
+	c.addNode(t, "e2e-gauges-b", "203.0.113.2")
+
+	// The registry is the process's, shared with every cluster of the
+	// suite, so the gauges are read as changes.
+	managed, dropped := gaugeAt(t, address, "robotlb_balancers_managed"), gaugeAt(t, address, "robotlb_targets_dropped")
+	counted := func(wantManaged, wantDropped float64) bool {
+		gotManaged, servedManaged := scrape(t.Context(), address, "robotlb_balancers_managed")
+		gotDropped, servedDropped := scrape(t.Context(), address, "robotlb_targets_dropped")
+
+		return servedManaged && servedDropped && gotManaged == wantManaged && gotDropped == wantDropped
+	}
+
+	c.addService(t, "web", withAnnotations(annotations.BalancerType, "lb-one"))
+	require.Eventually(t, func() bool { return counted(managed+1, dropped+1) }, timeout, tick)
+
+	for _, name := range []string{"robotlb_services_targets_missing", "robotlb_certificates_pending", "robotlb_certificates_failed"} {
+		gaugeAt(t, address, name)
+	}
+
+	require.NoError(t, c.client.Delete(t.Context(), c.service(t, "web")))
+	require.Eventually(t, func() bool { return counted(managed, dropped) }, timeout, tick)
 }

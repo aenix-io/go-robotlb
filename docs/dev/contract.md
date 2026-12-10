@@ -439,11 +439,11 @@ Tests: `TestFailuresBackOffFromFiveSecondsToFiveMinutes`, `TestEveryFailedAttemp
 
 ### N-H5
 
-The Hetzner token never appears in logs, events or error texts.
+A Hetzner token of 16 characters or more never appears in logs, events or error texts: it is replaced wherever it occurs. A shorter token is replaced only where no ASCII letter or digit stands right before or after it, so redacting it never changes other text.
 
-Status: covered
+Status: pending (controller: this change)
 
-Tests: `TestHCloudTokenIsNotInConfigurationErrors`, `TestHCloudTokenIsNotInFormattedOrLoggedConfiguration`, `TestStartupLogNamesTheVersionAndHidesTheHCloudToken`, `TestHetznerTokenIsNeverInErrorsOrLogs`, `TestTokenNeverAppearsInEventsLogsOrReturnedErrors`
+Tests: `TestHCloudTokenIsNotInConfigurationErrors`, `TestHCloudTokenIsNotInFormattedOrLoggedConfiguration`, `TestStartupLogNamesTheVersionAndHidesTheHCloudToken`, `TestHetznerTokenIsNeverInErrorsOrLogs`, `TestTokenNeverAppearsInEventsLogsOrReturnedErrors`, `TestShortTokenIsRedactedOnlyWhereItStandsAlone`, `TestWithoutATokenNothingIsRedacted`, `TestTokenOfSixteenCharactersOrMoreIsRedactedWhereverItOccurs`
 
 ### N-H6
 
@@ -487,6 +487,14 @@ Status: covered
 
 Tests: `TestStatusOfABalancerWithAPublicInterfaceHoldsNoUnknownFieldAndNoTargetOrPrivateAddress`, `TestStatusOfABalancerWithoutAPublicInterfaceCarriesItsPrivateAddressOnly`, `TestE2EServiceWithoutAPublicInterfaceGetsTheBalancersPrivateAddressInItsStatus`
 
+### N-K4
+
+No reconcile or release of a service holds a worker longer than five minutes: its Hetzner calls run under that deadline, so a call that hangs fails the reconcile instead.
+
+Status: pending (controller: this change)
+
+Tests: `TestReconcileAndReleaseRunUnderAFiveMinuteDeadline`
+
 ## P. Process
 
 ### M-P1
@@ -499,11 +507,11 @@ Tests: `TestUnsetSettingsTakeTheirDefaults`, `TestEveryEnvironmentVariableIsRead
 
 ### N-P1
 
-With an invalid configuration the process does not start, and the error names each offending setting by its flag and its environment variable. Health check settings outside the Hetzner Cloud API's bounds (interval 3 to 60 seconds, timeout 1 to 60 seconds, retries 1 to 5) are invalid, and so is an `hcloud-endpoint` that is not empty or an http or https URL with a host and without credentials, query or fragment; that error never shows the value.
+With an invalid configuration the process does not start, and the error names each offending setting by its flag and its environment variable, a boolean given as a flag included; a boolean flag without a value is `true`. Health check settings outside the Hetzner Cloud API's bounds (interval 3 to 60 seconds, timeout 1 to 60 seconds, retries 1 to 5) are invalid, and so is an `hcloud-endpoint` that is not empty or an http or https URL with a host and without credentials, query or fragment; that error never shows the value.
 
-Status: covered
+Status: pending (controller: this change)
 
-Tests: `TestMissingHCloudTokenIsRejected`, `TestClusterNameThatIsNotADNSLabelIsRejected`, `TestResyncIntervalOutsideASecondToAYearIsRejected`, `TestUnknownDefaultLBAlgorithmIsRejected`, `TestUnknownDefaultIPModeIsRejected`, `TestUnknownLocalHealthCheckIsRejected`, `TestDefaultLBIntervalBelowThreeSecondsIsRejected`, `TestDefaultLBIntervalAboveSixtySecondsIsRejected`, `TestDefaultLBTimeoutBelowOneSecondIsRejected`, `TestDefaultLBTimeoutAboveSixtySecondsIsRejected`, `TestDefaultLBRetriesBelowOneIsRejected`, `TestDefaultLBRetriesAboveFiveIsRejected`, `TestNonPositiveMaxConcurrentReconcilesIsRejected`, `TestIntegerSettingThatIsNotADecimalIntegerIsRejected`, `TestBooleanSettingThatIsNotABooleanIsRejected`, `TestLBClassThatIsNotAQualifiedNameIsRejected`, `TestMetricsBindAddressThatIsNotHostAndPortIsRejected`, `TestMetricsBindAddressWithAPortOutside0To65535IsRejected`, `TestHealthProbeBindAddressThatIsNotHostAndPortIsRejected`, `TestHealthProbeBindAddressWithAPortOutside0To65535IsRejected`, `TestMetricsBindAddressWithAHostThatIsNotAnIPAddressOrLocalhostIsRejected`, `TestHealthProbeBindAddressWithAHostThatIsNotAnIPAddressOrLocalhostIsRejected`, `TestLeaderElectionNamespaceThatIsNotADNSLabelIsRejected`, `TestLeaderElectionIDThatIsNotADNSSubdomainIsRejected`, `TestHCloudEndpointThatIsNotAnHTTPOrHTTPSURLIsRejected`, `TestHCloudEndpointWithCredentialsIsRejectedWithoutShowingThem`, `TestBindAddressesAcceptHostAndPortOrZero`, `TestLeaderElectionNamespaceIsEmptyOrADNSLabel`, `TestUnknownLogLevelIsRejected`, `TestUnknownLogFormatIsRejected`, `TestEveryRejectedSettingIsReported`, `TestParseIPModeRejectsAnyOtherSpelling`, `TestParseAlgorithmRejectsAnyOtherSpelling`, `TestParseLevelRejectsAnyOtherValue`, `TestParseFormatRejectsAnyOtherValue`, `TestRootCommandRefusesToStartWithAnInvalidConfiguration`
+Tests: `TestMissingHCloudTokenIsRejected`, `TestClusterNameThatIsNotADNSLabelIsRejected`, `TestResyncIntervalOutsideASecondToAYearIsRejected`, `TestUnknownDefaultLBAlgorithmIsRejected`, `TestUnknownDefaultIPModeIsRejected`, `TestUnknownLocalHealthCheckIsRejected`, `TestDefaultLBIntervalBelowThreeSecondsIsRejected`, `TestDefaultLBIntervalAboveSixtySecondsIsRejected`, `TestDefaultLBTimeoutBelowOneSecondIsRejected`, `TestDefaultLBTimeoutAboveSixtySecondsIsRejected`, `TestDefaultLBRetriesBelowOneIsRejected`, `TestDefaultLBRetriesAboveFiveIsRejected`, `TestNonPositiveMaxConcurrentReconcilesIsRejected`, `TestIntegerSettingThatIsNotADecimalIntegerIsRejected`, `TestBooleanSettingThatIsNotABooleanIsRejected`, `TestLBClassThatIsNotAQualifiedNameIsRejected`, `TestMetricsBindAddressThatIsNotHostAndPortIsRejected`, `TestMetricsBindAddressWithAPortOutside0To65535IsRejected`, `TestHealthProbeBindAddressThatIsNotHostAndPortIsRejected`, `TestHealthProbeBindAddressWithAPortOutside0To65535IsRejected`, `TestMetricsBindAddressWithAHostThatIsNotAnIPAddressOrLocalhostIsRejected`, `TestHealthProbeBindAddressWithAHostThatIsNotAnIPAddressOrLocalhostIsRejected`, `TestLeaderElectionNamespaceThatIsNotADNSLabelIsRejected`, `TestLeaderElectionIDThatIsNotADNSSubdomainIsRejected`, `TestHCloudEndpointThatIsNotAnHTTPOrHTTPSURLIsRejected`, `TestHCloudEndpointWithCredentialsIsRejectedWithoutShowingThem`, `TestBindAddressesAcceptHostAndPortOrZero`, `TestLeaderElectionNamespaceIsEmptyOrADNSLabel`, `TestUnknownLogLevelIsRejected`, `TestUnknownLogFormatIsRejected`, `TestEveryRejectedSettingIsReported`, `TestParseIPModeRejectsAnyOtherSpelling`, `TestParseAlgorithmRejectsAnyOtherSpelling`, `TestParseLevelRejectsAnyOtherValue`, `TestParseFormatRejectsAnyOtherValue`, `TestRootCommandRefusesToStartWithAnInvalidConfiguration`, `TestBooleanFlagsAreParsedStrictlyWithTheOtherSettings`
 
 ### N-P2
 
@@ -515,11 +523,11 @@ Tests: `TestE2EOnlyTheLeaderReconciles`
 
 ### M-P2
 
-The metrics endpoint serves the Hetzner Cloud API request metrics and the controller's reconcile metrics.
+The metrics endpoint serves the Hetzner Cloud API request metrics, the controller's reconcile metrics, and gauges of the served services as their last reconcile left them: `robotlb_balancers_managed` counts the services with a balancer, `robotlb_services_targets_missing` those whose balancer refused targets, `robotlb_targets_dropped` the targets the limits of the balancer types left out, and `robotlb_certificates_pending` and `robotlb_certificates_failed` the services whose managed certificate is not issued yet or cannot be. A released service no longer counts.
 
-Status: covered
+Status: pending (controller: this change)
 
-Tests: `TestRequestsAreCountedInTheMetricsRegistry`, `TestE2EMetricsEndpointServesHetznerRequestAndReconcileMetrics`
+Tests: `TestRequestsAreCountedInTheMetricsRegistry`, `TestE2EMetricsEndpointServesHetznerRequestAndReconcileMetrics`, `TestServiceGaugesFollowTheReconciledServices`, `TestTwoReconcilersShareTheServiceGaugesOfARegistry`, `TestE2EMetricsEndpointServesTheServiceGauges`, `TestReleaseRetriedAfterAFailedFinalizerPatchCountsTheServiceOnce`
 
 ## D. Deployment with the Helm chart
 
