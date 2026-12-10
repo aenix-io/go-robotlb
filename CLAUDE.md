@@ -62,7 +62,7 @@ make container
 | `internal/config` | flags and `ROBOTLB_*` environment variables through viper, parsing and validation |
 | `internal/logging` | slog handler setup and log level parsing |
 | `internal/controller` | controller-runtime manager and the Service reconciler: which Services it serves, the finalizer, the status and events, and the Node and EndpointSlice watches that enqueue the Services they affect |
-| `internal/hetzner` | the `Balancers` interface the reconciler drives Hetzner Cloud through, and its hcloud-go client: find, adopt or create, converge and release balancers, with the retry policy and request metrics |
+| `internal/hetzner` | the `Balancers` interface the reconciler drives Hetzner Cloud through, and its hcloud-go client: find, adopt or create, converge and release balancers with their services, certificates, Primary IPs and reverse DNS, with the retry policy and request metrics |
 | `internal/naming` | default and legacy names of balancers |
 | `internal/ratelimit` | the gate that holds every Hetzner request back after a 429 |
 | `internal/targets` | which nodes and addresses a balancer targets |
