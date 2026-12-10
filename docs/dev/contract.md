@@ -15,7 +15,7 @@ Every `N-` item is also proven by mutation: the pull request that covers it show
 
 ### M-S1
 
-Services of `type: LoadBalancer` are reconciled when their `spec.loadBalancerClass` is the configured class (`robotlb.aenix.io/hetzner` by default) or `robotlb`, and when they have no class while `handle-unclassed` is on.
+Services of `type: LoadBalancer` are reconciled, unless they are paused (M-S3), when their `spec.loadBalancerClass` is the configured class (`robotlb.aenix.io/hetzner` by default) or `robotlb`, and when they have no class while `handle-unclassed` is on.
 
 Status: covered
 
@@ -28,6 +28,14 @@ A service the controller owns, one that carries the `robotlb/finalizer` finalize
 Status: covered
 
 Tests: `TestDeletedServiceIsReleasedAndLosesOnlyOurFinalizer`, `TestServiceThatStopsBeingALoadBalancerIsReleasedAndItsStatusLeftAlone`, `TestServiceThatTakesAnotherClassIsReleasedAndItsStatusLeftAlone`, `TestServiceWithoutClassIsReleasedAndItsStatusClearedWhenUnclassedServicesStopBeingHandled`, `TestReleaseForgetsTheMemo`, `TestDeletedServiceIsReleasedAndItsStatusLeftAlone`, `TestE2EServiceThatStopsBeingALoadBalancerIsReleased`, `TestE2EDeletingTheServiceRemovesTheBalancerThenTheFinalizer`, `TestMissingServiceIsNotAnError`, `TestReleaseThatFailsKeepsTheFinalizerAndRaisesAnEvent`
+
+### M-S3
+
+A service annotated `robotlb/paused: "true"` is not reconciled; no finalizer is added to it. It gets no Hetzner request, no status write and no event, whatever else it asks for, even what would be rejected, since its settings carry the pause and nothing else. A finalizer it already has stays. The pause only suppresses reconciles: a paused service that is deleted, or stops being served, is still released (M-S2), and the first reconcile after the pause is not skipped by the memo. `robotlb/paused` is `true` or `false`, `false` by default; any other value is rejected together with the service's other invalid settings.
+
+Status: covered
+
+Tests: `TestPausedServiceGetsPausedSettingsWhateverElseItAsks`, `TestPausedAnnotationIsExactlyTrueOrFalse`, `TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges`, `TestServiceWithoutAnnotationsTakesTheConfiguredDefaults`, `TestPausedServiceGetsNoRequestNoFinalizerNoStatusAndNoEvent`, `TestPausedServiceIsStillReleasedWhenDeletedOrNoLongerServed`, `TestFirstReconcileAfterThePauseIsNotSkippedByTheMemo`
 
 ### N-S1
 
@@ -219,6 +227,46 @@ Status: covered
 
 Tests: `TestPublicInterfaceIsOnByDefault`, `TestPublicInterfaceCanBeTurnedOffInANetwork`, `TestTurningThePublicInterfaceOffWithoutANetworkIsRejected`, `TestPublicInterfaceAnnotationIsExactlyTrueOrFalse`, `TestFingerprintChangesWithTheRobotlbAnnotationsThatAffectAnExistingBalancer`, `TestPrivateBalancerIsCreatedInItsNetworkWithoutAPublicInterface`, `TestPrivateBalancerWithoutANetworkIsAnErrorBeforeAnyRequest`, `TestPublicInterfaceIsDisabledOnlyOnceTheNetworkIsAttached`, `TestPublicInterfaceIsEnabledBeforeTheLastNetworkIsDetached`, `TestPublicInterfaceComesBackWhenWantedWhileTheNetworkStays`, `TestPrivateBalancerMovingToAnotherAddressKeepsAnInterfaceThroughout`, `TestDetachingAnExtraNetworkLeavesAPrivateBalancerPrivate`, `TestPrivateBalancerThatAlreadyMatchesGetsNoMutatingCall`, `TestResultCarriesThePrivateIPHetznerPickedInTheWantedNetwork`, `TestFailedReconcileStillReportsThePrivateAddress`, `TestPrivateBalancerMovingToAnotherNetworkStaysPrivate`, `TestPrivateBalancerMovingToAnotherNetworkDetachesFirstWhenOnlyOneIsAllowed`, `TestFailedMoveLeavesThePrivateBalancerPrivateWhereItWas`, `TestTemporaryErrorOnTheNewNetworkStopsTheMoveBeforeTheOldNetworkGoes`, `TestBalancerHasAPublicInterfaceUnlessTheServiceTurnsItOff`, `TestStatusOfABalancerWithoutAPublicInterfaceCarriesItsPrivateAddressOnly`, `TestPrivateOnlyBalancerWithoutANetworkIsRejectedWithAnEvent`, `TestE2EServiceWithoutAPublicInterfaceGetsTheBalancersPrivateAddressInItsStatus`
 
+### M-L4
+
+`robotlb/lb-protocol` is `tcp` (the default), `http` or `https` and applies to every listener. `robotlb/http-certificates` lists certificate IDs or names and `robotlb/http-managed-certificate-domains` lowercase DNS names, a leading `*.` allowed; both are comma-separated, spaces around an entry trimmed, and no entry empty. `robotlb/http-redirect-http` and `robotlb/http-sticky-sessions` are `true` or `false`, `robotlb/http-cookie-name` is an HTTP token and `robotlb/http-cookie-lifetime` a positive number of seconds. Without them a listener speaks TCP without certificates, redirect or sticky sessions.
+
+Status: pending (the listeners stay TCP until the Hetzner layer gives a balancer service a protocol, certificates, redirect and sticky sessions and the controller maps these settings onto it)
+
+Tests: `TestListenerProtocolAnnotationIsTCPHTTPOrHTTPS`, `TestCertificatesAnnotationListsIDsOrNamesSeparatedByCommas`, `TestManagedCertificateDomainsAreDNSNamesOrWildcards`, `TestRedirectHTTPAnnotationIsExactlyTrueOrFalse`, `TestStickySessionsAnnotationIsExactlyTrueOrFalse`, `TestCookieNameAnnotationIsAToken`, `TestCookieLifetimeAnnotationIsAPositiveNumberOfSeconds`, `TestServiceWithoutAnnotationsTakesTheConfiguredDefaults`, `TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges`
+
+### M-L5
+
+`robotlb/lb-check-protocol` (`tcp`, `http` or `https`) replaces the automatic health check with one of each listener's node port over that protocol; it is how a service with PROXY protocol gets a TCP check. `robotlb/lb-check-path` starts with `/`, `robotlb/lb-check-domain` is a lowercase DNS name, `robotlb/lb-check-status-codes` lists codes of three digits or `?` separated by commas, and `robotlb/lb-check-tls` is `true` or `false`. Without any `robotlb/lb-check-*` annotation the automatic check is unchanged.
+
+Status: pending (the listeners keep the automatic check until the Hetzner layer gives a health check https, a domain, status codes and TLS and the controller maps the override onto it)
+
+Tests: `TestCheckProtocolAnnotationIsTCPHTTPOrHTTPS`, `TestCheckPathAnnotationStartsWithASlash`, `TestCheckDomainAnnotationIsADNSName`, `TestCheckStatusCodesAreThreeDigitsOrQuestionMarks`, `TestCheckTLSAnnotationIsExactlyTrueOrFalse`, `TestAutomaticHealthCheckIsUnchangedWithoutCheckAnnotations`, `TestServiceWithoutAnnotationsTakesTheConfiguredDefaults`, `TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges`
+
+### M-L6
+
+`robotlb/lb-primary-ipv4` and `robotlb/lb-primary-ipv6` name a Primary IP by its ID, a positive decimal, or by its name, which is not empty and has no spaces; a new balancer takes them. `robotlb/lb-ipv4-rdns` and `robotlb/lb-ipv6-rdns` are lowercase DNS names for the reverse DNS of the public addresses; without them the reverse DNS is left as it is.
+
+Status: pending (Hetzner layer: creation with the Primary IPs and the reverse DNS of the addresses)
+
+Tests: `TestPrimaryIPAnnotationsAreAnIDOrAName`, `TestRDNSAnnotationsAreDNSNames`, `TestServiceWithoutAnnotationsTakesTheConfiguredDefaults`, `TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges`
+
+### M-L7
+
+The settings tell a `robotlb/lb-location` annotation from the configured `default-lb-location`, even when both name the same location.
+
+Status: pending (controller and Hetzner layer: where a balancer without the annotation is created)
+
+Tests: `TestLocationAnnotationIsToldApartFromTheConfiguredDefault`, `TestLocationTypeAndBalancerNameAnnotationsAreTakenVerbatim`
+
+### M-L8
+
+`spec.sessionAffinity: ClientIP` is accepted with a warning that names it: Hetzner Cloud balancers have no client IP affinity.
+
+Status: pending (controller: the warning becomes an event)
+
+Tests: `TestClientIPSessionAffinityIsAcceptedWithAWarning`
+
 ### N-L1
 
 UDP and SCTP ports and ports without a nodePort get no balancer service; they get a `ports[].error` in the status and one event instead.
@@ -266,6 +314,30 @@ A balancer is never left without any interface: its public interface goes off on
 Status: covered
 
 Tests: `TestPublicInterfaceStaysOnWhileTheWantedNetworkCannotBeAttached`, `TestPublicInterfaceIsDisabledOnlyOnceTheNetworkIsAttached`, `TestPublicInterfaceIsEnabledBeforeTheLastNetworkIsDetached`, `TestPrivateBalancerMovingToAnotherAddressKeepsAnInterfaceThroughout`, `TestDetachingAnExtraNetworkLeavesAPrivateBalancerPrivate`, `TestPrivateBalancerMovingToAnotherNetworkStaysPrivate`, `TestTemporaryErrorOnTheNewNetworkStopsTheMoveBeforeTheOldNetworkGoes`
+
+### N-L7
+
+HTTP settings without what they need are rejected whenever they are present, `false` included: `https` without exactly one of `robotlb/http-certificates` and `robotlb/http-managed-certificate-domains`, either of them without `https`, `robotlb/http-redirect-http` without `https`, `robotlb/http-sticky-sessions` without `http` or `https`, and `robotlb/http-cookie-name` or `robotlb/http-cookie-lifetime` without `robotlb/http-sticky-sessions: "true"`. A setting is rejected at most once: not again for what it lacks when its own value is rejected, and not for an annotation it depends on that is itself rejected.
+
+Status: covered
+
+Tests: `TestHTTPSWithoutACertificateIsRejected`, `TestHTTPSWithBothCertificatesAndManagedDomainsIsRejected`, `TestCertificatesWithoutHTTPSAreRejected`, `TestRedirectHTTPWithoutHTTPSIsRejected`, `TestStickySessionsWithoutHTTPOrHTTPSAreRejected`, `TestCookieSettingsWithoutStickySessionsAreRejected`, `TestSettingsThatDependOnAnInvalidAnnotationAreNotRejectedAgain`, `TestSettingRejectedForItsValueIsNotRejectedAgainForWhatItLacks`, `TestInvalidAnnotationsRaiseAnEventNamingTheKeysAndCallNoHetzner`
+
+### N-L8
+
+`robotlb/lb-check-path`, `robotlb/lb-check-domain` and `robotlb/lb-check-status-codes` are rejected unless the health check, automatic or overridden, speaks `http` or `https`, and `robotlb/lb-check-tls` unless `robotlb/lb-check-protocol` is `https`; each is rejected whenever it is present, `robotlb/lb-check-tls: "false"` included, and at most once, as in N-L7.
+
+Status: covered
+
+Tests: `TestCheckPathDomainAndStatusCodesWithoutAnHTTPCheckAreRejected`, `TestCheckTLSWithoutAnHTTPSCheckIsRejected`, `TestSettingsThatDependOnAnInvalidAnnotationAreNotRejectedAgain`, `TestSettingRejectedForItsValueIsNotRejectedAgainForWhatItLacks`, `TestInvalidAnnotationsRaiseAnEventNamingTheKeysAndCallNoHetzner`
+
+### N-L9
+
+A service with `spec.loadBalancerSourceRanges`, or with a non-empty `service.beta.kubernetes.io/load-balancer-source-ranges` annotation, the older form of the field, is rejected together with its other invalid settings. Hetzner Cloud firewalls do not apply to load balancers, so the ranges could not be enforced. Any ranges are refused, an allow-all `0.0.0.0/0` included; removing them serves the service again. The error names the field or the annotation and the ranges, and is marked as unsupported. An empty annotation is ignored.
+
+Status: covered
+
+Tests: `TestLoadBalancerSourceRangesAreRefusedAsUnenforceable`, `TestSourceRangesAnnotationIsRefusedLikeTheSpecField`, `TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges`, `TestInvalidAnnotationsRaiseAnEventNamingTheKeysAndCallNoHetzner`
 
 ## H. Hetzner API budget and errors
 

@@ -86,14 +86,22 @@ func healthCheck(t *testing.T, settings *annotations.Settings) hetzner.HealthChe
 func assertRejected(t *testing.T, key, valid string, values ...string) {
 	t.Helper()
 
-	_, err := annotations.Parse(service(map[string]string{key: valid, annotations.Network: "private"}), defaults())
+	assertRejectedWith(t, map[string]string{annotations.Network: "private"}, key, valid, values...)
+}
+
+// assertRejectedWith is assertRejected on a service that also carries the
+// annotations of base.
+func assertRejectedWith(t *testing.T, base map[string]string, key, valid string, values ...string) {
+	t.Helper()
+
+	_, err := annotations.Parse(service(merged(base, map[string]string{key: valid})), defaults())
 	require.NoError(t, err, "the valid value %q is rejected", valid)
 
 	for _, value := range values {
 		t.Run(fmt.Sprintf("%q", value), func(t *testing.T) {
 			t.Parallel()
 
-			_, err := annotations.Parse(service(map[string]string{key: value, annotations.Network: "private"}), defaults())
+			_, err := annotations.Parse(service(merged(base, map[string]string{key: value})), defaults())
 			require.Error(t, err)
 			assert.True(t, errors.Is(err, annotations.ErrInvalid), "not marked invalid: %v", err)
 			assert.Contains(t, err.Error(), key)
@@ -121,6 +129,7 @@ func TestServiceWithoutAnnotationsTakesTheConfiguredDefaults(t *testing.T) {
 		IPMode:          corev1.LoadBalancerIPModeVIP,
 		Mode:            targets.ModeCluster,
 		Listeners:       []hetzner.Service{{ListenPort: 80, DestinationPort: 30080, HealthCheck: tcpCheck(30080)}},
+		HTTP:            annotations.HTTP{Protocol: annotations.ProtocolTCP},
 	}, parse(t, service(nil), defaults()))
 }
 

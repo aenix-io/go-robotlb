@@ -3,13 +3,18 @@
 package annotations
 
 import (
+	"math"
 	"net/netip"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/cockroachdb/errors"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/aenix-io/go-robotlb/internal/config"
 	"github.com/aenix-io/go-robotlb/internal/hetzner"
@@ -36,6 +41,37 @@ const (
 	// PublicInterface "false" asks for a balancer reachable only through its
 	// private network.
 	PublicInterface = Prefix + "lb-public-interface"
+	// Paused "true" asks the controller to leave the service alone.
+	Paused      = Prefix + "paused"
+	PrimaryIPv4 = Prefix + "lb-primary-ipv4"
+	PrimaryIPv6 = Prefix + "lb-primary-ipv6"
+	IPv4RDNS    = Prefix + "lb-ipv4-rdns"
+	IPv6RDNS    = Prefix + "lb-ipv6-rdns"
+	// ListenerProtocol applies to every exposed port.
+	ListenerProtocol              = Prefix + "lb-protocol"
+	HTTPCertificates              = Prefix + "http-certificates"
+	HTTPManagedCertificateDomains = Prefix + "http-managed-certificate-domains"
+	HTTPRedirectHTTP              = Prefix + "http-redirect-http"
+	HTTPStickySessions            = Prefix + "http-sticky-sessions"
+	HTTPCookieName                = Prefix + "http-cookie-name"
+	HTTPCookieLifetime            = Prefix + "http-cookie-lifetime"
+	// CheckProtocol replaces the automatic health check with one of each
+	// listener's node port over the protocol it names.
+	CheckProtocol    = Prefix + "lb-check-protocol"
+	CheckPath        = Prefix + "lb-check-path"
+	CheckDomain      = Prefix + "lb-check-domain"
+	CheckStatusCodes = Prefix + "lb-check-status-codes"
+	CheckTLS         = Prefix + "lb-check-tls"
+)
+
+// Protocol is what a listener or a health check speaks.
+type Protocol string
+
+// Protocols of robotlb/lb-protocol and robotlb/lb-check-protocol.
+const (
+	ProtocolTCP   Protocol = "tcp"
+	ProtocolHTTP  Protocol = "http"
+	ProtocolHTTPS Protocol = "https"
 )
 
 // Port error codes, written to status.loadBalancer.ingress[].ports[].error.
@@ -44,8 +80,15 @@ const (
 	PortErrorNodePortNotAllocated = "robotlb.aenix.io/NodePortNotAllocated"
 )
 
-// ErrInvalid marks every error Parse returns for an annotation it rejects.
+// ErrInvalid marks every error Parse returns for an annotation or a spec
+// field it rejects.
 var ErrInvalid = errors.New("invalid annotation")
+
+// ErrSourceRangesUnsupported marks the error for a service with source
+// ranges, in its spec or in the older annotation: Hetzner Cloud firewalls do
+// not apply to load balancers, so nothing could enforce the ranges. It comes
+// with ErrInvalid.
+var ErrSourceRangesUnsupported = errors.New("unsupported: Hetzner Cloud firewalls do not apply to load balancers")
 
 var (
 	errEmpty      = errors.New("empty")
@@ -54,15 +97,35 @@ var (
 	errNotDecimal = errors.New("not a decimal integer")
 	errOutOfRange = errors.New("out of range")
 	errNoNetwork  = errors.New("needs a private network")
+	errProtocol   = errors.New("not a protocol")
+	errNotID      = errors.New("not a positive ID or a name without spaces")
+	errNotDNSName = errors.New("not a lowercase DNS name")
+	errNotPath    = errors.New("not a path starting with /")
+	errNotToken   = errors.New("not an HTTP token")
+	errNotStatus  = errors.New("not three digits or ?")
 )
+
+const sessionAffinityWarning = "spec.sessionAffinity: ClientIP: Hetzner Cloud load balancers have no client IP affinity, " +
+	"so the balancer spreads a client's connections over the nodes"
 
 // Settings is what a Service asks of its balancer.
 type Settings struct {
 	// Name is the robotlb/balancer annotation; empty when it is not set.
 	Name string
 	// Selector filters the target nodes; nil when the service has none.
-	Selector  labels.Selector
-	Location  string
+	Selector labels.Selector
+	// Location is robotlb/lb-location, else the configured default;
+	// LocationExplicit tells the two apart.
+	Location         string
+	LocationExplicit bool
+	// PrimaryIPv4 and PrimaryIPv6 are the Primary IPs of a new balancer,
+	// each an ID or a name as annotated; empty lets Hetzner assign one.
+	PrimaryIPv4 string
+	PrimaryIPv6 string
+	// IPv4RDNS and IPv6RDNS are the reverse DNS names of the public
+	// addresses; empty leaves them as they are.
+	IPv4RDNS  string
+	IPv6RDNS  string
 	Type      string
 	Algorithm hetzner.Algorithm
 	// Network is the private network of the balancer; empty means none.
@@ -81,6 +144,50 @@ type Settings struct {
 	Listeners []hetzner.Service
 	// PortErrors are the ports that are not exposed, each with the reason.
 	PortErrors []corev1.PortStatus
+	// HTTP is how every listener handles its traffic.
+	HTTP HTTP
+	// HealthCheck is what robotlb/lb-check-protocol, -path, -domain,
+	// -status-codes and -tls change in the health check of every listener.
+	HealthCheck HealthCheckOverride
+	// Paused is set by robotlb/paused "true"; a paused service's Settings
+	// carry nothing else.
+	Paused bool
+	// Warnings name what the service asks for that its balancer cannot do,
+	// none of which stops it from getting one.
+	Warnings []string
+}
+
+// HTTP is the protocol of the listeners and what it brings.
+type HTTP struct {
+	// Protocol is tcp without robotlb/lb-protocol.
+	Protocol Protocol
+	// Certificates are the IDs or names of uploaded certificates;
+	// ManagedCertificateDomains are the domains of a certificate Hetzner
+	// issues. An https balancer has exactly one of them.
+	Certificates              []string
+	ManagedCertificateDomains []string
+	RedirectHTTP              bool
+	StickySessions            bool
+	// CookieName and CookieLifetime are the sticky sessions cookie; empty
+	// and zero leave Hetzner's defaults.
+	CookieName     string
+	CookieLifetime time.Duration
+}
+
+// HealthCheckOverride is what robotlb/lb-check-protocol, -path, -domain,
+// -status-codes and -tls change in the automatic health check; its zero
+// value changes nothing.
+type HealthCheckOverride struct {
+	// Protocol, when set, checks each listener's node port over it instead
+	// of the automatic choice.
+	Protocol Protocol
+	// Path, Domain and StatusCodes apply to an http or https check; empty
+	// leaves Hetzner's defaults, and the automatic check its path.
+	Path        string
+	Domain      string
+	StatusCodes []string
+	// TLS verifies the certificate of an https check.
+	TLS bool
 }
 
 // Private reports whether the balancer targets the nodes' private
@@ -98,19 +205,33 @@ const (
 // Parse reads the robotlb/* annotations and ports of svc over the defaults
 // in cfg. Every rejected annotation is reported, marked with ErrInvalid and
 // named by its key and its value.
+//
+// A service with robotlb/paused "true" gets Settings with Paused and nothing
+// else, whatever else it asks for.
 func Parse(svc *corev1.Service, cfg *config.Config) (*Settings, error) {
 	r := &reader{values: svc.Annotations}
 
+	if parse(r, Paused, false, parseBool) {
+		return &Settings{Paused: true}, nil
+	}
+
 	settings := &Settings{
-		Name:            parse(r, Balancer, "", nonEmpty),
-		Selector:        parse(r, NodeSelector, nil, parseSelector),
-		Location:        parse(r, Location, cfg.DefaultLBLocation, nonEmpty),
-		Type:            parse(r, BalancerType, cfg.DefaultLBType, nonEmpty),
-		Algorithm:       parse(r, Algorithm, cfg.DefaultLBAlgorithm, hetzner.ParseAlgorithm),
-		Network:         cfg.DefaultNetwork,
-		PublicInterface: parse(r, PublicInterface, true, parseBool),
-		ProxyProtocol:   parse(r, ProxyMode, cfg.DefaultLBProxyModeEnabled, parseBool),
-		Mode:            mode(svc, cfg),
+		Name:             parse(r, Balancer, "", nonEmpty),
+		Selector:         parse(r, NodeSelector, nil, parseSelector),
+		Location:         parse(r, Location, cfg.DefaultLBLocation, nonEmpty),
+		LocationExplicit: r.has(Location),
+		PrimaryIPv4:      parse(r, PrimaryIPv4, "", primaryIP),
+		PrimaryIPv6:      parse(r, PrimaryIPv6, "", primaryIP),
+		IPv4RDNS:         parse(r, IPv4RDNS, "", dnsName),
+		IPv6RDNS:         parse(r, IPv6RDNS, "", dnsName),
+		Type:             parse(r, BalancerType, cfg.DefaultLBType, nonEmpty),
+		Algorithm:        parse(r, Algorithm, cfg.DefaultLBAlgorithm, hetzner.ParseAlgorithm),
+		Network:          cfg.DefaultNetwork,
+		PublicInterface:  parse(r, PublicInterface, true, parseBool),
+		ProxyProtocol:    parse(r, ProxyMode, cfg.DefaultLBProxyModeEnabled, parseBool),
+		Mode:             mode(svc, cfg),
+		HTTP:             parseHTTP(r),
+		Warnings:         checkSpec(r, svc),
 	}
 
 	if network, ok := svc.Annotations[Network]; ok {
@@ -138,13 +259,33 @@ func Parse(svc *corev1.Service, cfg *config.Config) (*Settings, error) {
 		Retries:  parse(r, Retries, cfg.DefaultLBRetries, integer(hetzner.MinHealthCheckRetries, hetzner.MaxHealthCheckRetries)),
 	}
 
-	settings.Listeners, settings.PortErrors = ports(svc, cfg, timing, settings.ProxyProtocol)
+	httpPort := httpCheckPort(svc, cfg)
+	settings.Listeners, settings.PortErrors = ports(svc, timing, httpPort, settings.ProxyProtocol)
+	settings.HealthCheck = parseHealthCheck(r, httpPort != 0)
 
 	if len(r.errs) > 0 {
 		return nil, errors.Join(r.errs...)
 	}
 
 	return settings, nil
+}
+
+// checkSpec rejects what svc asks of a balancer that it cannot honour and
+// returns warnings for what it can do without.
+func checkSpec(r *reader, svc *corev1.Service) []string {
+	if ranges := svc.Spec.LoadBalancerSourceRanges; len(ranges) > 0 {
+		r.reject("spec.loadBalancerSourceRanges", errors.Wrapf(ErrSourceRangesUnsupported, "%q", ranges))
+	}
+
+	if ranges := svc.Annotations[corev1.AnnotationLoadBalancerSourceRangesKey]; ranges != "" {
+		r.reject(corev1.AnnotationLoadBalancerSourceRangesKey, errors.Wrapf(ErrSourceRangesUnsupported, "%q", ranges))
+	}
+
+	if svc.Spec.SessionAffinity == corev1.ServiceAffinityClientIP {
+		return []string{sessionAffinityWarning}
+	}
+
+	return nil
 }
 
 func mode(svc *corev1.Service, cfg *config.Config) targets.Mode {
@@ -158,7 +299,7 @@ func mode(svc *corev1.Service, cfg *config.Config) targets.Mode {
 	}
 }
 
-func ports(svc *corev1.Service, cfg *config.Config, timing hetzner.HealthCheck, proxyProtocol bool) ([]hetzner.Service, []corev1.PortStatus) {
+func ports(svc *corev1.Service, timing hetzner.HealthCheck, httpPort int, proxyProtocol bool) ([]hetzner.Service, []corev1.PortStatus) {
 	var (
 		listeners  []hetzner.Service
 		portErrors []corev1.PortStatus
@@ -180,7 +321,7 @@ func ports(svc *corev1.Service, cfg *config.Config, timing hetzner.HealthCheck, 
 				ListenPort:      int(port.Port),
 				DestinationPort: int(port.NodePort),
 				ProxyProtocol:   proxyProtocol,
-				HealthCheck:     healthCheck(svc, cfg, timing, int(port.NodePort)),
+				HealthCheck:     healthCheck(timing, httpPort, int(port.NodePort)),
 			})
 		}
 	}
@@ -188,29 +329,117 @@ func ports(svc *corev1.Service, cfg *config.Config, timing hetzner.HealthCheck, 
 	return listeners, portErrors
 }
 
-func healthCheck(svc *corev1.Service, cfg *config.Config, check hetzner.HealthCheck, nodePort int) hetzner.HealthCheck {
+// httpCheckPort is the port the automatic health check asks over HTTP, or
+// 0 when it connects to each listener's node port over TCP.
+func httpCheckPort(svc *corev1.Service, cfg *config.Config) int {
 	local := svc.Spec.ExternalTrafficPolicy == corev1.ServiceExternalTrafficPolicyLocal
 
 	switch {
 	case local && cfg.LocalHealthCheck == config.LocalHealthCheckHealthCheckNodePort && svc.Spec.HealthCheckNodePort != 0:
-		check.Protocol, check.Port, check.Path = hetzner.HealthCheckHTTP, int(svc.Spec.HealthCheckNodePort), healthzPath
+		return int(svc.Spec.HealthCheckNodePort)
 	case !local && cfg.ClusterHealthz:
-		check.Protocol, check.Port, check.Path = hetzner.HealthCheckHTTP, kubeProxyHealthzPort, healthzPath
+		return kubeProxyHealthzPort
 	default:
+		return 0
+	}
+}
+
+func healthCheck(check hetzner.HealthCheck, httpPort, nodePort int) hetzner.HealthCheck {
+	if httpPort == 0 {
 		check.Protocol, check.Port = hetzner.HealthCheckTCP, nodePort
+	} else {
+		check.Protocol, check.Port, check.Path = hetzner.HealthCheckHTTP, httpPort, healthzPath
 	}
 
 	return check
 }
 
+func parseHTTP(r *reader) HTTP {
+	settings := HTTP{
+		Protocol:                  parse(r, ListenerProtocol, ProtocolTCP, parseProtocol),
+		Certificates:              parse(r, HTTPCertificates, nil, list(nonEmpty)),
+		ManagedCertificateDomains: parse(r, HTTPManagedCertificateDomains, nil, list(domainName)),
+		RedirectHTTP:              parse(r, HTTPRedirectHTTP, false, parseBool),
+		StickySessions:            parse(r, HTTPStickySessions, false, parseBool),
+		CookieName:                parse(r, HTTPCookieName, "", token),
+		CookieLifetime:            parse(r, HTTPCookieLifetime, 0, seconds(time.Second, math.MaxInt64)),
+	}
+
+	https := settings.Protocol == ProtocolHTTPS
+	needsHTTPS := "needs " + ListenerProtocol + " https"
+	needsSticky := "needs " + HTTPStickySessions + ` "true"`
+
+	r.need(HTTPCertificates, https, ListenerProtocol, needsHTTPS)
+	r.need(HTTPManagedCertificateDomains, https, ListenerProtocol, needsHTTPS)
+	r.need(HTTPRedirectHTTP, https, ListenerProtocol, needsHTTPS)
+	r.need(HTTPStickySessions, settings.Protocol != ProtocolTCP, ListenerProtocol, "needs "+ListenerProtocol+" http or https")
+	r.need(HTTPCookieName, settings.StickySessions, HTTPStickySessions, needsSticky)
+	r.need(HTTPCookieLifetime, settings.StickySessions, HTTPStickySessions, needsSticky)
+
+	if https {
+		r.need(HTTPManagedCertificateDomains, !r.has(HTTPCertificates), HTTPCertificates, "conflicts with "+HTTPCertificates)
+		r.need(ListenerProtocol, r.has(HTTPCertificates) || r.has(HTTPManagedCertificateDomains), "",
+			"needs "+HTTPCertificates+" or "+HTTPManagedCertificateDomains)
+	}
+
+	return settings
+}
+
+// parseHealthCheck reads the annotations of a HealthCheckOverride;
+// httpCheck is whether the automatic check speaks HTTP.
+func parseHealthCheck(r *reader, httpCheck bool) HealthCheckOverride {
+	override := HealthCheckOverride{
+		Protocol:    parse(r, CheckProtocol, "", parseProtocol),
+		Path:        parse(r, CheckPath, "", absolutePath),
+		Domain:      parse(r, CheckDomain, "", dnsName),
+		StatusCodes: parse(r, CheckStatusCodes, nil, list(statusCode)),
+		TLS:         parse(r, CheckTLS, false, parseBool),
+	}
+
+	if override.Protocol != "" {
+		httpCheck = override.Protocol != ProtocolTCP
+	}
+
+	for _, key := range []string{CheckPath, CheckDomain, CheckStatusCodes} {
+		r.need(key, httpCheck, CheckProtocol, "needs an http or https health check")
+	}
+
+	r.need(CheckTLS, override.Protocol == ProtocolHTTPS, CheckProtocol, "needs "+CheckProtocol+" https")
+
+	return override
+}
+
 // reader collects every rejected annotation of a service.
 type reader struct {
-	values map[string]string
-	errs   []error
+	values   map[string]string
+	errs     []error
+	rejected map[string]bool
+}
+
+func (r *reader) has(key string) bool {
+	_, ok := r.values[key]
+
+	return ok
 }
 
 func (r *reader) reject(key string, err error) {
+	if r.rejected == nil {
+		r.rejected = map[string]bool{}
+	}
+
+	r.rejected[key] = true
 	r.errs = append(r.errs, errors.Mark(errors.Wrap(err, key), ErrInvalid))
+}
+
+// need rejects the annotation key, when the service has it, for reason,
+// unless ok, or unless key or the annotation it depends on is already
+// rejected.
+func (r *reader) need(key string, ok bool, dependsOn, reason string) {
+	if ok || !r.has(key) || r.rejected[key] || r.rejected[dependsOn] {
+		return
+	}
+
+	r.reject(key, errors.Newf("%q: %s", r.values[key], reason))
 }
 
 // parse returns the annotation key parsed by parseValue, or fallback when the
@@ -234,6 +463,99 @@ func parse[T any](r *reader, key string, fallback T, parseValue func(string) (T,
 func nonEmpty(value string) (string, error) {
 	if value == "" {
 		return "", errors.Wrapf(errEmpty, "%q", value)
+	}
+
+	return value, nil
+}
+
+// list splits value at commas and checks each entry, without the spaces
+// around it, with parseEntry.
+func list(parseEntry func(string) (string, error)) func(string) ([]string, error) {
+	return func(value string) ([]string, error) {
+		entries := strings.Split(value, ",")
+
+		for i, entry := range entries {
+			parsed, err := parseEntry(strings.TrimSpace(entry))
+			if err != nil {
+				return nil, errors.Wrapf(err, "%q", value)
+			}
+
+			entries[i] = parsed
+		}
+
+		return entries, nil
+	}
+}
+
+func parseProtocol(value string) (Protocol, error) {
+	switch protocol := Protocol(value); protocol {
+	case ProtocolTCP, ProtocolHTTP, ProtocolHTTPS:
+		return protocol, nil
+	}
+
+	return "", errors.Wrapf(errProtocol, "%q, want tcp, http or https", value)
+}
+
+// primaryIP accepts a positive decimal ID, or any other value without
+// spaces as a name.
+func primaryIP(value string) (string, error) {
+	if value == "" || strings.ContainsFunc(value, unicode.IsSpace) {
+		return "", errors.Wrapf(errNotID, "%q", value)
+	}
+
+	if strings.Trim(value, "0123456789") == "" {
+		id, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || id <= 0 {
+			return "", errors.Wrapf(errNotID, "%q", value)
+		}
+	}
+
+	return value, nil
+}
+
+func dnsName(value string) (string, error) {
+	if len(validation.IsDNS1123Subdomain(value)) > 0 {
+		return "", errors.Wrapf(errNotDNSName, "%q", value)
+	}
+
+	return value, nil
+}
+
+// domainName is a DNS name that may start with the wildcard label "*.".
+func domainName(value string) (string, error) {
+	name, _ := strings.CutPrefix(value, "*.")
+	if len(validation.IsDNS1123Subdomain(name)) > 0 {
+		return "", errors.Wrapf(errNotDNSName, "%q", value)
+	}
+
+	return value, nil
+}
+
+func absolutePath(value string) (string, error) {
+	if !strings.HasPrefix(value, "/") {
+		return "", errors.Wrapf(errNotPath, "%q", value)
+	}
+
+	return value, nil
+}
+
+// token is an HTTP token (RFC 9110, section 5.6.2), which a cookie name is.
+func token(value string) (string, error) {
+	isTokenChar := func(char rune) bool {
+		return char < utf8.RuneSelf && (unicode.IsLetter(char) || unicode.IsDigit(char) || strings.ContainsRune("!#$%&'*+-.^_`|~", char))
+	}
+
+	if value == "" || strings.TrimFunc(value, isTokenChar) != "" {
+		return "", errors.Wrapf(errNotToken, "%q", value)
+	}
+
+	return value, nil
+}
+
+// statusCode is a status code with "?" for any digit, such as 2??.
+func statusCode(value string) (string, error) {
+	if len(value) != len("200") || strings.Trim(value, "0123456789?") != "" {
+		return "", errors.Wrapf(errNotStatus, "%q", value)
 	}
 
 	return value, nil
