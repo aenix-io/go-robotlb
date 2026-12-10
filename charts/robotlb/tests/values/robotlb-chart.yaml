@@ -1,0 +1,48 @@
+# A values file written for robotlb's chart, with every key that chart takes.
+image:
+  repository: registry.example.com/robotlb
+  tag: v9.9.9
+  pullPolicy: Always
+imagePullSecrets:
+  - name: registry-credentials
+nameOverride: lb
+fullnameOverride: edge-lb
+envs:
+  ROBOTLB_LOG_LEVEL: debug
+existingSecrets:
+  - hcloud-token
+serviceAccount:
+  create: true
+  automount: false
+  annotations:
+    example.com/owner: platform
+  name: edge-lb-controller
+  permissions:
+    - apiGroups: [""]
+      resources: ["services"]
+      verbs: ["get", "list", "watch"]
+podAnnotations:
+  example.com/scrape: "true"
+podLabels:
+  example.com/team: platform
+podSecurityContext:
+  runAsUser: 1000
+securityContext:
+  runAsGroup: 1000
+resources:
+  limits:
+    memory: 128Mi
+nodeSelector:
+  example.com/pool: edge
+tolerations:
+  - key: example.com/edge
+    operator: Exists
+    effect: NoSchedule
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/os
+              operator: In
+              values: [linux]

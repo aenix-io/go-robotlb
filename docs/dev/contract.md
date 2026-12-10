@@ -523,6 +523,14 @@ Tests: `TestRequestsAreCountedInTheMetricsRegistry`, `TestE2EMetricsEndpointServ
 
 ## D. Deployment with the Helm chart
 
+### M-D1
+
+A values file written for robotlb's chart renders with this chart, and each of its keys lands where this chart puts it: `image.repository`, `image.tag`, `image.pullPolicy`, `imagePullSecrets`, `nameOverride`, `fullnameOverride`, `envs`, `existingSecrets`, `serviceAccount.create`, `.automount`, `.annotations`, `.name` and `.permissions`, `podAnnotations`, `podLabels`, `podSecurityContext`, `securityContext`, `resources`, `nodeSelector`, `tolerations` and `affinity`.
+
+Status: covered
+
+Tests: `charts/robotlb/tests/robotlb_values_test.yaml: renders a values file written for robotlb's chart`, `charts/robotlb/tests/robotlb_values_test.yaml: runs the image and pull settings the values name`, `charts/robotlb/tests/robotlb_values_test.yaml: names the objects after fullnameOverride and labels them with nameOverride`, `charts/robotlb/tests/robotlb_values_test.yaml: passes envs to the controller and existingSecrets as envFrom`, `charts/robotlb/tests/robotlb_values_test.yaml: creates the service account the values describe and runs the pod under it`, `charts/robotlb/tests/robotlb_values_test.yaml: grants the permissions as the rules of the cluster role`, `charts/robotlb/tests/robotlb_values_test.yaml: puts the pod settings on the pod and its container`, `charts/robotlb/tests/rbac_test.yaml: creates no ServiceAccount when serviceAccount.create is false`
+
 ### N-D1
 
 The chart renders no Secret: the Hetzner token stays in Secrets the operator owns.
