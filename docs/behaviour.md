@@ -22,7 +22,7 @@ The controller releases a Service that carries its finalizer when the Service is
 - `--lb-class` changes, and the Service's class is no longer served;
 - `--handle-unclassed` is turned off, for a Service without a class.
 
-A release deletes every balancer labelled with the Service's UID, with its addresses, and then removes the controller's finalizer, and only that one; finalizers of others stay as they are, in their order. A release completes even when the annotations do not parse or Hetzner Cloud has no balancer for the Service. Changing `--lb-class` or turning `--handle-unclassed` off therefore deletes the balancers of every Service the controller stops serving.
+A release deletes every balancer labelled with the Service's UID, with its addresses, then the Service's [managed certificates](#managed-certificates) that no other balancer uses, and then removes the controller's finalizer, and only that one; finalizers of others stay as they are, in their order. A release completes even when the annotations do not parse or Hetzner Cloud has no balancer for the Service. Changing `--lb-class` or turning `--handle-unclassed` off therefore deletes the balancers of every Service the controller stops serving.
 
 The status after a release:
 
@@ -30,7 +30,7 @@ The status after a release:
 - for a Service that stopped being a `LoadBalancer`, or whose class is no longer served after a change of `--lb-class`, the controller leaves the status alone, so after a class change it still names the address of the deleted balancer;
 - a Service without a class that is released because `--handle-unclassed` was turned off gets its `status.loadBalancer` cleared.
 
-A served Service is reconciled again when it changes, when a node or one of its EndpointSlices changes in a way that matters for its targets, and otherwise `--resync-interval` seconds after its last successful reconcile, sooner while Hetzner Cloud refuses some of its targets, as [target limit](#target-limit) describes. A failed reconcile is retried as [events](#events) describes.
+A served Service is reconciled again when it changes, when a node or one of its EndpointSlices changes in a way that matters for its targets, and otherwise `--resync-interval` seconds after its last successful reconcile, sooner while Hetzner Cloud refuses some of its targets, as [target limit](#target-limit) describes, or while its managed certificate is not issued, as [managed certificates](#managed-certificates) describes. A failed reconcile is retried as [events](#events) describes.
 
 ## Targets
 
@@ -58,7 +58,7 @@ Hetzner Cloud can refuse a single target for good, for example an address it doe
 
 ## Ports and health checks
 
-Each TCP port of the Service becomes a service of the balancer that listens on the port and forwards to the port's `nodePort` on every target.
+Each TCP port of the Service becomes a service of the balancer that listens on the port and forwards to the port's `nodePort` on every target. It speaks the protocol of `robotlb/lb-protocol`, `tcp` by default; port 80 next to a redirect to HTTPS is the exception, see [HTTPS](#https).
 
 A port the balancer cannot serve gets an error in the Service status, under `status.loadBalancer.ingress[].ports[]`, and the controller raises one `LoadBalancerPortsNotExposed` event:
 
@@ -74,13 +74,41 @@ Every balancer service has a health check. Its interval, timeout and retries com
 | `Cluster` | TCP connect to the `nodePort` | `--cluster-healthz`: HTTP `GET /healthz` on port 10256, kube-proxy's health endpoint |
 | `Local` | HTTP `GET /healthz` on the Service's `healthCheckNodePort`, which answers only on nodes with a ready endpoint | `--local-health-check=nodeport`: TCP connect to the `nodePort` |
 
-A `Local` Service without a `healthCheckNodePort` is checked over TCP at the `nodePort`.
+A `Local` Service without a `healthCheckNodePort` is checked over TCP at the `nodePort`. `robotlb/lb-check-protocol` replaces the automatic check with one of each port's `nodePort`; see [health check annotations](annotations.md#health-check-annotations).
 
 ### PROXY protocol and ipMode
 
 With `robotlb/lb-proxy-mode: "true"`, or `--default-lb-proxy-mode-enabled`, the balancer sends the PROXY protocol header to the targets.
 
 The Service status carries an `ipMode` for each address. It is `Proxy` when the balancer speaks the PROXY protocol and `--default-ip-mode`, `VIP` by default, otherwise. `robotlb/ip-mode` overrides both. With `Proxy`, kube-proxy does not short-cut traffic from inside the cluster to the address, so it goes through the balancer and gets the PROXY header like traffic from outside.
+
+## HTTPS
+
+With `robotlb/lb-protocol: https` every port of the balancer terminates TLS, with the certificates of `robotlb/http-certificates` or with the Service's managed certificate. [Annotations](annotations.md#http-and-https) lists what each HTTP annotation takes and needs.
+
+### Managed certificates
+
+`robotlb/http-managed-certificate-domains` asks for a certificate that Hetzner Cloud issues for the domains. The controller looks for a managed certificate labelled `robotlb/service-uid` with the Service's UID that has the same domains, in any order. When there is none, it creates one, labelled with the Service's UID and named after the balancer, followed by `-` and eight hexadecimal digits of a hash of the domains.
+
+The controller does not wait for the issuance. Until Hetzner Cloud has issued the certificate:
+
+- a port the balancer already serves over HTTPS keeps its certificates and takes its other settings;
+- any other port is left as it is, or is not added yet;
+- the reconcile does not fail. No reconcile of the Service is skipped, and it is reconciled again after 30 seconds, then after waits that double, never longer than `--resync-interval`.
+
+When the issuance fails, the controller asks Hetzner Cloud to retry it, once per reconcile and never while an issuance runs. When Hetzner Cloud refuses to create the certificate or to retry its issuance, the rest of the balancer still converges, and the next reconcile tries again.
+
+New domains get a new certificate: the controller creates it, moves the ports to it once it is issued, and then deletes the old one. Every reconcile deletes the Service's managed certificates for domains it no longer asks for, all of them when it asks for none, once no port of the balancer uses them.
+
+Only managed certificates labelled with the Service's UID are ever deleted. One that another balancer uses, or that Hetzner Cloud refuses to delete as `resource_in_use`, is kept without failing the reconcile or the release. A later reconcile deletes it once it is free; after a release nothing does, and it stays in the project. A release deletes the certificates only once every balancer labelled with the Service's UID is gone: when a balancer cannot be deleted, the release keeps them and fails, and the next release tries both again.
+
+### Port 80 and the redirect
+
+`robotlb/http-redirect-http: "true"` turns the redirect on at the balancer's port 443, and the redirect holds port 80. While a port redirects, the balancer's service on port 80 is never deleted as unwanted, and the Service's port 80 is not added there again.
+
+A port 80 of the Service next to the redirect serves plain HTTP on its own `nodePort` until the redirect can be turned on. A port 443 the balancer already serves over HTTPS turns it on with the certificates it has; one without certificates yet waits for the managed certificate. Then the service on port 80 is deleted and the redirect is turned on.
+
+Without a port 80 in the Service, the balancer's service on port 80 is deleted at once, even while the redirect waits: the `nodePort` it sends to is no longer the Service's, and Kubernetes may give it to another Service.
 
 ## Service status
 
@@ -142,11 +170,13 @@ A balancer labelled with another Service's UID is never taken, whatever its name
 A new balancer goes to the first of these that applies:
 
 1. the location in `robotlb/lb-location`, else in `--default-lb-location`, which is empty by default;
-2. the location of its Primary IP;
+2. the location of its Primary IP, from `robotlb/lb-primary-ipv4` or `robotlb/lb-primary-ipv6`;
 3. the network zone of its private network, when all subnets of the network are in one zone; Hetzner Cloud picks a location there;
 4. `hel1`.
 
-When the Service joins a private network, a balancer outside the network's zones could not join it. So before the create, the controller looks the location up and checks that its network zone holds a subnet of the network. When it does not, or the location does not exist, the create is refused before any change: the event names the network and its zones and says to set `robotlb/lb-location`, or names the location that does not exist. Without a network, Hetzner Cloud checks the location when it creates the balancer.
+When the Service joins a private network, a balancer outside the network's zones could not join it. So before the create, the controller checks that the network zone of the placement, whatever chose it, holds a subnet of the network, and looks the location up for that when the placement is a location. When the zone holds none, the create is refused before any change: the event names the network and its zones and says to set `robotlb/lb-location`. A location that does not exist is refused the same way, and the event names it. A network without any subnet is refused too, and needs a subnet first. Without a network, Hetzner Cloud checks the location when it creates the balancer.
+
+A Primary IP in a network zone where the network has no subnet is refused before the create as well, with an event that names the Primary IP and the network. `robotlb/lb-location` does not fix that; a Primary IP in a zone of the network does, or none. [Primary IPs](annotations.md#primary-ips-and-reverse-dns) lists the other checks of a Primary IP.
 
 A balancer that exists, created or [adopted](#adoption), is never moved and never refused for its zone.
 
@@ -160,7 +190,7 @@ A balancer is never left without an interface. Its public interface is turned of
 
 Hetzner Cloud limits the requests of a project per hour. The controller keeps its share small:
 
-- A reconcile of a Service whose relevant state has not changed makes no request until the wait after the last successful one has passed: `--resync-interval`, or the shorter wait while Hetzner Cloud refuses some of its targets. A failed reconcile is never skipped.
+- A reconcile of a Service whose relevant state has not changed makes no request until the wait after the last successful one has passed: `--resync-interval`, or the shorter wait while Hetzner Cloud refuses some of its targets. A failed reconcile is never skipped, and neither is one while the Service's managed certificate is not issued.
 - A node heartbeat, or an EndpointSlice rebuilt on the same nodes, does not cause a reconcile that makes requests.
 - A balancer that already matches gets no request that changes it.
 
