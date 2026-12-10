@@ -5,4 +5,14 @@ metadata:
   labels:
     {{- include "robotlb.labels" . | nindent 4 }}
 rules:
-  {{- toYaml .Values.serviceAccount.permissions | nindent 2 }}
+  {{- with .Values.serviceAccount.permissions }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+  {{- /* Every event of the controller is a core event, whatever the permissions above grant. */}}
+  - apiGroups:
+      - ""
+    resources:
+      - events
+    verbs:
+      - create
+      - patch

@@ -114,5 +114,5 @@ The pod runs as user 65534 with `runAsNonRoot` and the `RuntimeDefault` seccomp 
 | serviceAccount.automount | bool | `true` | Mount the ServiceAccount's API token; the controller needs it to reach the API server |
 | serviceAccount.create | bool | `true` | Create the ServiceAccount |
 | serviceAccount.name | string | `""` | ServiceAccount name; empty is the release fullname, or `default` when `create` is false |
-| serviceAccount.permissions | list | Services and their status, Nodes, EndpointSlices, Events | RBAC rules of the controller's ClusterRole, rendered as given. The leader lease is granted separately. |
+| serviceAccount.permissions | list | Services and their status, Nodes, EndpointSlices | RBAC rules of the controller's ClusterRole, rendered as given. Creating and patching core events, which the controller's events need, is always granted after them, and the leader lease is granted separately. |
 | tolerations | list | `[]` | Tolerations |

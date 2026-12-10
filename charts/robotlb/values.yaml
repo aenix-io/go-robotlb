@@ -36,8 +36,8 @@ serviceAccount:
   annotations: {}
   # -- ServiceAccount name; empty is the release fullname, or `default` when `create` is false
   name: ""
-  # -- RBAC rules of the controller's ClusterRole, rendered as given. The leader lease is granted separately.
-  # @default -- Services and their status, Nodes, EndpointSlices, Events
+  # -- RBAC rules of the controller's ClusterRole, rendered as given. Creating and patching core events, which the controller's events need, is always granted after them, and the leader lease is granted separately.
+  # @default -- Services and their status, Nodes, EndpointSlices
   permissions:
     - apiGroups:
         - ""
@@ -66,13 +66,6 @@ serviceAccount:
         - get
         - list
         - watch
-    - apiGroups:
-        - events.k8s.io
-      resources:
-        - events
-      verbs:
-        - create
-        - patch
 
 metrics:
   # -- Port of the metrics endpoint; sets `ROBOTLB_METRICS_BIND_ADDRESS` and the `metrics` container port
