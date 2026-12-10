@@ -82,6 +82,9 @@ tests:
             - apiGroups: [""]
               resources: ["services"]
               verbs: ["get", "list", "watch"]
+            - apiGroups: [""]
+              resources: ["events"]
+              verbs: ["create", "patch"]
 
   - it: puts the pod settings on the pod and its container
     template: deployment.yaml

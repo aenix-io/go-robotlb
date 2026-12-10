@@ -193,6 +193,19 @@ func TestBooleanFlagsWithoutAValueAreTrue(t *testing.T) {
 	assert.True(t, cfg.DefaultLBProxyModeEnabled)
 }
 
+func TestBooleanFlagsAreParsedStrictlyWithTheOtherSettings(t *testing.T) {
+	t.Parallel()
+
+	for _, flag := range []string{
+		"dynamic-node-selector", "default-lb-proxy-mode-enabled", "ipv6-ingress",
+		"handle-unclassed", "leader-elect", "cluster-healthz",
+	} {
+		_, err := loadWithToken(t, "--"+flag+"=yes", "--default-lb-retries=many")
+		requireRejected(t, err, flag, "ROBOTLB_"+strings.ToUpper(strings.ReplaceAll(flag, "-", "_")))
+		requireRejected(t, err, "default-lb-retries", "ROBOTLB_DEFAULT_LB_RETRIES")
+	}
+}
+
 func TestEmptyLogLevelFlagMeansInfo(t *testing.T) {
 	t.Parallel()
 

@@ -1,0 +1,355 @@
+package controller_test
+
+import (
+	"context"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/cockroachdb/errors"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/aenix-io/go-robotlb/internal/controller"
+	"github.com/aenix-io/go-robotlb/internal/hetzner"
+)
+
+func TestReconcileAndReleaseRunUnderAFiveMinuteDeadline(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(
+		lbService("web"),
+		lbService("gone", deleting, withFinalizers(controller.Finalizer)),
+	)))
+
+	for _, name := range []string{"web", "gone"} {
+		_, err := h.run(t, name)
+		require.NoError(t, err, name)
+	}
+
+	require.Len(t, h.balancers.deadlines, 2)
+
+	for i, left := range h.balancers.deadlines {
+		assert.Greater(t, left, 4*time.Minute+50*time.Second, "call %d has no five minute deadline: %s", i, left)
+		assert.LessOrEqual(t, left, 5*time.Minute, "call %d", i)
+	}
+}
+
+func TestReconcileThatRunsOutOfTimeStillPublishesTheBalancerItReached(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withInterceptor(interceptor.Funcs{
+		// The API client refuses a request whose context is done.
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+
+			return c.SubResource(sub).Patch(ctx, obj, p, opts...)
+		},
+	}))
+	h.reconcile.HetznerTimeout = 50 * time.Millisecond
+	h.balancers.hang = true
+
+	_, err := h.run(t, "web")
+	require.Error(t, err)
+
+	ingress := h.service(t, "web").Status.LoadBalancer.Ingress
+	require.Len(t, ingress, 1, "the deadline of the Hetzner calls kept the status from being written")
+	assert.Equal(t, balancer.IPv4, ingress[0].IP)
+}
+
+func TestShortTokenIsRedactedOnlyWhereItStandsAlone(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withArgs("--hcloud-token=abc"))
+	h.balancers.err = errors.New("abc abcdef x-abc _abc_ =abc/ xabc 0abc abc9 Aabc abcZ abcabc")
+
+	_, err := h.run(t, "web")
+	require.Error(t, err)
+
+	want := "[redacted] abcdef x-[redacted] _[redacted]_ =[redacted]/ xabc 0abc abc9 Aabc abcZ abcabc"
+	assert.Contains(t, err.Error(), want)
+	assert.Contains(t, requireEvents(t, h, controller.ReasonSyncFailed, 1)[0].Note, want)
+
+	// A token that ends in a sign: the copy inside a word does not hide the
+	// one that stands alone right after it.
+	h = reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withArgs("--hcloud-token=abc!"))
+	h.balancers.err = errors.New("abc!abc! x abc! y")
+
+	_, err = h.run(t, "web")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "abc![redacted] x [redacted] y")
+}
+
+func TestTokenOfSixteenCharactersOrMoreIsRedactedWhereverItOccurs(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		token, text, want string
+	}{
+		"a real token":  {token, `Bearer%20` + token + ` "\n` + token + `" ` + token + `x`, `Bearer%20[redacted] "\n[redacted]" [redacted]x`},
+		"16 characters": {"abcdefghijklmnop", "xabcdefghijklmnop0", "x[redacted]0"},
+		"15 characters": {"abcdefghijklmno", "xabcdefghijklmno0 abcdefghijklmno", "xabcdefghijklmno0 [redacted]"},
+	} {
+		h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withArgs("--hcloud-token="+c.token))
+		h.balancers.err = errors.New(c.text)
+
+		_, err := h.run(t, "web")
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), c.want, name)
+		assert.Contains(t, requireEvents(t, h, controller.ReasonSyncFailed, 1)[0].Note, c.want, name)
+	}
+}
+
+func TestWithoutATokenNothingIsRedacted(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	h.reconcile.Config.HCloudToken = ""
+	h.balancers.err = errors.New("refused: boom")
+
+	_, err := h.run(t, "web")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "refused: boom")
+}
+
+func TestReleaseRetriedAfterAFailedFinalizerPatchCountsTheServiceOnce(t *testing.T) {
+	t.Parallel()
+
+	failOnce := true
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"), lbService("api"))), withInterceptor(interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if obj.GetDeletionTimestamp() != nil && failOnce {
+				failOnce = false
+
+				return errors.New("patch refused")
+			}
+
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	}))
+	registry := prometheus.NewRegistry()
+	h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+
+	for _, name := range []string{"web", "api"} {
+		_, err := h.run(t, name)
+		require.NoError(t, err, name)
+	}
+
+	require.NoError(t, h.client.Delete(t.Context(), h.service(t, "web")))
+
+	_, err := h.run(t, "web")
+	require.Error(t, err, "the finalizer patch did not fail")
+
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, 1.0, gauges(t, registry)["robotlb_balancers_managed"])
+}
+
+// gauges reads the service gauges of registry.
+func gauges(t *testing.T, registry *prometheus.Registry) map[string]float64 {
+	t.Helper()
+
+	families, err := registry.Gather()
+	require.NoError(t, err)
+
+	values := map[string]float64{}
+	for _, family := range families {
+		values[family.GetName()] = family.GetMetric()[0].GetGauge().GetValue()
+	}
+
+	return values
+}
+
+func TestServiceGaugesFollowTheReconciledServices(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(
+		lbService("web"),
+		lbService("api"),
+		lbService("idle"),
+	)))
+	registry := prometheus.NewRegistry()
+	h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+
+	h.balancers.result = hetzner.Result{Balancer: balancer, TargetsRefused: 2, TargetsDropped: 3, CertificatePending: true}
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	h.balancers.result = hetzner.Result{Balancer: balancer, TargetsDropped: 1, CertificatePending: true, CertificateFailed: "DNS validation failed"}
+	_, err = h.run(t, "api")
+	require.NoError(t, err)
+
+	h.balancers.result, h.balancers.err = hetzner.Result{}, errors.New("failed to look up the network: boom")
+	_, err = h.run(t, "idle")
+	require.Error(t, err)
+
+	assert.Equal(t, map[string]float64{
+		"robotlb_balancers_managed":        2,
+		"robotlb_services_targets_missing": 1,
+		"robotlb_targets_dropped":          4,
+		"robotlb_certificates_pending":     1,
+		"robotlb_certificates_failed":      1,
+	}, gauges(t, registry))
+
+	// The same service reconciled again replaces what it counted.
+	h.balancers.result, h.balancers.err = hetzner.Result{Balancer: balancer}, nil
+	h.now = h.now.Add(time.Hour)
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]float64{
+		"robotlb_balancers_managed":        2,
+		"robotlb_services_targets_missing": 0,
+		"robotlb_targets_dropped":          1,
+		"robotlb_certificates_pending":     0,
+		"robotlb_certificates_failed":      1,
+	}, gauges(t, registry))
+
+	api := h.service(t, "api")
+	require.NoError(t, h.client.Delete(t.Context(), api))
+
+	_, err = h.run(t, "api")
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]float64{
+		"robotlb_balancers_managed":        1,
+		"robotlb_services_targets_missing": 0,
+		"robotlb_targets_dropped":          0,
+		"robotlb_certificates_pending":     0,
+		"robotlb_certificates_failed":      0,
+	}, gauges(t, registry), "a released service still counts")
+}
+
+func TestServiceCountsAsFailedFromARefusalUntilItsCertificateIsIssuedOrItsDomainsChange(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", managedDomains("a.example.com")))))
+	registry := prometheus.NewRegistry()
+	h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+
+	certificates := func() [2]float64 {
+		values := gauges(t, registry)
+
+		return [2]float64{values["robotlb_certificates_pending"], values["robotlb_certificates_failed"]}
+	}
+	pending, failed := [2]float64{1, 0}, [2]float64{0, 1}
+
+	h.balancers.result.CertificatePending = true
+	requeues(t, h, 1)
+	assert.Equal(t, pending, certificates())
+
+	h.balancers.result.CertificateFailed = "dns_zone_not_found"
+	requeues(t, h, 1)
+	assert.Equal(t, failed, certificates())
+
+	// The retry after the refusal is pending: still failed.
+	h.balancers.result.CertificateFailed = ""
+	requeues(t, h, 2)
+	assert.Equal(t, failed, certificates(), "a pending retry after a refusal counts as pending")
+
+	setManagedDomains(t, h, "b.example.com")
+	requeues(t, h, 1)
+	assert.Equal(t, pending, certificates(), "the refusal for other domains still counts")
+
+	h.balancers.result.CertificateFailed = "dns_zone_not_found"
+	requeues(t, h, 1)
+	h.balancers.result.CertificatePending, h.balancers.result.CertificateFailed = false, ""
+	requeues(t, h, 1)
+	assert.Equal(t, [2]float64{0, 0}, certificates(), "an issued certificate still counts")
+
+	h.balancers.result.CertificatePending = true
+	requeues(t, h, 1)
+	assert.Equal(t, pending, certificates(), "the refusal before the issue still counts")
+}
+
+func TestTwoReconcilersShareTheServiceGaugesOfARegistry(t *testing.T) {
+	t.Parallel()
+
+	registry := prometheus.NewRegistry()
+
+	for _, name := range []string{"web", "api"} {
+		h := reconciledHarness(t, objects(threeNodes(), objs(lbService(name))))
+		h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+
+		_, err := h.run(t, name)
+		require.NoError(t, err, name)
+	}
+
+	assert.Equal(t, 2.0, gauges(t, registry)["robotlb_balancers_managed"])
+}
+
+// eventSink keeps the events the broadcaster writes.
+type eventSink struct {
+	mu     sync.Mutex
+	events []corev1.Event
+}
+
+func (s *eventSink) Create(event *corev1.Event) (*corev1.Event, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.events = append(s.events, *event)
+
+	return event, nil
+}
+
+func (s *eventSink) Update(event *corev1.Event) (*corev1.Event, error) { return event, nil }
+
+func (s *eventSink) Patch(event *corev1.Event, _ []byte) (*corev1.Event, error) { return event, nil }
+
+func (s *eventSink) reasons() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	reasons := make([]string, 0, len(s.events))
+	for _, event := range s.events {
+		reasons = append(reasons, event.Reason)
+	}
+
+	return reasons
+}
+
+func TestEveryReasonOfAServiceHasItsOwnShareOfTheEventRateLimit(t *testing.T) {
+	t.Parallel()
+
+	sink := &eventSink{}
+	broadcaster := controller.NewBroadcaster()
+	t.Cleanup(broadcaster.Shutdown)
+	broadcaster.StartRecordingToSink(sink)
+
+	recorder := broadcaster.NewRecorder(scheme.Scheme, corev1.EventSource{Component: controller.RecorderName})
+	svc := lbService("web")
+
+	for refused := range 30 {
+		recorder.Eventf(svc, corev1.EventTypeWarning, controller.ReasonTargetsMissing, "targets the load balancer refused: %d", refused+1)
+	}
+
+	recorder.Event(svc, corev1.EventTypeWarning, controller.ReasonCertificateFailed, "the managed certificate cannot be issued")
+
+	assert.Eventually(t, func() bool { return slices.Contains(sink.reasons(), controller.ReasonCertificateFailed) },
+		5*time.Second, 10*time.Millisecond, "the warnings of one reason used up the allowance of another")
+}
+
+func TestEventRecorderWritesNothingOnceStopped(t *testing.T) {
+	t.Parallel()
+
+	sink := &eventSink{}
+	recorder, stop := controller.NewRecorder(sink, scheme.Scheme)
+
+	recorder.Event(lbService("web"), corev1.EventTypeWarning, controller.ReasonTargetsMissing, "before the stop")
+	require.Eventually(t, func() bool { return slices.Contains(sink.reasons(), controller.ReasonTargetsMissing) }, 5*time.Second, 10*time.Millisecond)
+
+	stop()
+
+	recorder.Event(lbService("web"), corev1.EventTypeWarning, controller.ReasonCertificateFailed, "after the stop")
+	assert.Never(t, func() bool { return slices.Contains(sink.reasons(), controller.ReasonCertificateFailed) }, 300*time.Millisecond, 10*time.Millisecond,
+		"the recorder still writes after it was stopped")
+}

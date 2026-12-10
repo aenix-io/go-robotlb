@@ -312,6 +312,22 @@ func summary(balancer *hcloud.LoadBalancer, network *hcloud.Network) Balancer {
 	return result
 }
 
+// addresses lists every address of balancers: the public ones and the
+// private one in each network.
+func addresses(balancers []*hcloud.LoadBalancer) []string {
+	var all []string
+
+	for _, balancer := range balancers {
+		all = append(all, ipString(balancer.PublicNet.IPv4.IP), ipString(balancer.PublicNet.IPv6.IP))
+
+		for _, private := range balancer.PrivateNet {
+			all = append(all, ipString(private.IP))
+		}
+	}
+
+	return slices.DeleteFunc(all, func(address string) bool { return address == "" })
+}
+
 func ipString(ip net.IP) string {
 	if ip == nil {
 		return ""

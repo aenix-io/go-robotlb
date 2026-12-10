@@ -134,27 +134,27 @@ func Bind(flags *pflag.FlagSet) (*viper.Viper, error) {
 	flags.String(keyHCloudEndpoint, "", "Hetzner Cloud API base URL for tests and API mirrors: http or https, without credentials, query or fragment; http sends the API token unencrypted; empty is the public API")
 	flags.String(keyClusterName, "", "DNS label put in front of default balancer names, for clusters that share a Hetzner project")
 	flags.String(keyDefaultNetwork, "", "private network to attach balancers to when the service names none")
-	flags.Bool(keyDynamicNodeSelector, true, "pick target nodes by the service's external traffic policy; false picks them by the robotlb/node-selector annotation alone")
+	boolFlag(flags, keyDynamicNodeSelector, true, "pick target nodes by the service's external traffic policy; false picks them by the robotlb/node-selector annotation alone")
 	flags.String(keyDefaultLBRetries, "3", "health check retries, 1 to 5")
 	flags.String(keyDefaultLBTimeout, "10", "health check timeout in seconds, 1 to 60")
 	flags.String(keyDefaultLBInterval, "15", "health check interval in seconds, 3 to 60")
 	flags.String(keyDefaultLBLocation, "", "Hetzner location of new balancers; empty puts one in the location of its Primary IP, else the zone of its network, else hel1")
 	flags.String(keyDefaultLBType, "lb11", "Hetzner balancer type")
 	flags.String(keyDefaultLBAlgorithm, string(hetzner.AlgorithmLeastConnections), "balancer algorithm: round-robin or least-connections")
-	flags.Bool(keyDefaultLBProxyMode, false, "speak the PROXY protocol to targets")
+	boolFlag(flags, keyDefaultLBProxyMode, false, "speak the PROXY protocol to targets")
 	flags.String(keyDefaultIPMode, string(corev1.LoadBalancerIPModeVIP), "ipMode in the service status: VIP or Proxy")
-	flags.Bool(keyIPv6Ingress, false, "put the balancer's IPv6 address in the service status too")
-	flags.String(keyResyncInterval, "300", "seconds between reconciles of a service nothing changed, 1 to 31536000")
+	boolFlag(flags, keyIPv6Ingress, false, "put the balancer's IPv6 address in the service status too")
+	flags.String(keyResyncInterval, "300", "longest wait in seconds before a service is reconciled again, 1 to 31536000; missing targets and a pending certificate shorten it")
 	flags.String(keyLogLevel, "INFO", "off, error, warn, info, debug or trace, or 0 to 5; empty is info")
 	flags.String(keyLogFormat, string(logging.FormatJSON), "json or text")
 	flags.String(keyLBClass, "robotlb.aenix.io/hetzner", "spec.loadBalancerClass served besides robotlb")
-	flags.Bool(keyHandleUnclassed, true, "serve LoadBalancer services without a class")
-	flags.Bool(keyLeaderElect, false, "reconcile only while holding the leader lease")
+	boolFlag(flags, keyHandleUnclassed, true, "serve LoadBalancer services without a class")
+	boolFlag(flags, keyLeaderElect, false, "reconcile only while holding the leader lease")
 	flags.String(keyLeaderElectionNamespace, "", "namespace of the leader lease; empty is the controller's own")
 	flags.String(keyLeaderElectionID, "robotlb-leader", "name of the leader lease, a DNS-1123 subdomain")
 	flags.String(keyMetricsBindAddress, ":8080", "address of the metrics endpoint; 0 disables it")
 	flags.String(keyHealthProbeBindAddress, ":8081", "address of the health and readiness probes; 0 disables them")
-	flags.Bool(keyClusterHealthz, false, "check targets of externalTrafficPolicy Cluster services over HTTP at :10256/healthz")
+	boolFlag(flags, keyClusterHealthz, false, "check targets of externalTrafficPolicy Cluster services over HTTP at :10256/healthz")
 	flags.String(keyLocalHealthCheck, string(LocalHealthCheckHealthCheckNodePort), "check for externalTrafficPolicy Local services: healthcheck-nodeport or nodeport")
 	flags.String(keyMaxConcurrentReconciles, "4", "services reconciled at the same time")
 
@@ -169,6 +169,13 @@ func Bind(flags *pflag.FlagSet) (*viper.Viper, error) {
 	}
 
 	return settings, nil
+}
+
+// boolFlag defines a boolean setting as a string flag, so that Load parses
+// it as strictly as its variable; the flag alone means true.
+func boolFlag(flags *pflag.FlagSet, key string, value bool, usage string) {
+	flags.String(key, strconv.FormatBool(value), usage)
+	flags.Lookup(key).NoOptDefVal = "true"
 }
 
 // Load reads and validates every setting. Each rejected setting is

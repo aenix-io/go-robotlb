@@ -102,14 +102,14 @@ tests:
                 - list
                 - watch
             - apiGroups:
-                - events.k8s.io
+                - ""
               resources:
                 - events
               verbs:
                 - create
                 - patch
 
-  - it: grants exactly serviceAccount.permissions cluster-wide
+  - it: grants serviceAccount.permissions and core events cluster-wide
     set:
       serviceAccount:
         permissions:
@@ -130,6 +130,67 @@ tests:
                 - services
               verbs:
                 - get
+            - apiGroups:
+                - ""
+              resources:
+                - events
+              verbs:
+                - create
+                - patch
+
+  # A permissions list that grants events only in events.k8s.io, as older
+  # values do, still lets the controller raise its core events.
+  - it: grants core events when serviceAccount.permissions grants only events.k8s.io events
+    set:
+      serviceAccount:
+        permissions:
+          - apiGroups:
+              - ""
+            resources:
+              - services
+              - services/status
+            verbs:
+              - get
+              - list
+              - watch
+              - patch
+              - update
+          - apiGroups:
+              - events.k8s.io
+            resources:
+              - events
+            verbs:
+              - create
+              - patch
+    asserts:
+      - template: clusterrole.yaml
+        contains:
+          path: rules
+          content:
+            apiGroups:
+              - ""
+            resources:
+              - events
+            verbs:
+              - create
+              - patch
+
+  - it: grants core events with an empty serviceAccount.permissions
+    set:
+      serviceAccount:
+        permissions: []
+    asserts:
+      - template: clusterrole.yaml
+        equal:
+          path: rules
+          value:
+            - apiGroups:
+                - ""
+              resources:
+                - events
+              verbs:
+                - create
+                - patch
 
   # The lease grant lives in a namespaced Role; it never widens to the
   # whole cluster.

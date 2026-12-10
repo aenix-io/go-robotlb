@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -157,13 +158,42 @@ func (c control) do(ctx context.Context, t tester, method, path string, body, ou
 func (c control) seedBalancer(t *testing.T, seed *schema.LoadBalancer) int64 {
 	t.Helper()
 
+	return c.seed(t, "/_fake/balancers", seed)
+}
+
+// seed posts item to the control endpoint path and returns its ID.
+func (c control) seed(t *testing.T, path string, item any) int64 {
+	t.Helper()
+
 	var seeded struct {
 		ID int64 `json:"id"`
 	}
 
-	require.Equal(t, http.StatusCreated, c.do(t.Context(), t, http.MethodPost, "/_fake/balancers", seed, &seeded))
+	require.Equal(t, http.StatusCreated, c.do(t.Context(), t, http.MethodPost, path, item, &seeded))
 
 	return seeded.ID
+}
+
+// certificateOf returns the managed certificate labelled with uid.
+func (c control) certificateOf(ctx context.Context, t tester, uid string) schema.Certificate {
+	t.Helper()
+
+	var all []schema.Certificate
+
+	require.Equal(t, http.StatusOK, c.do(ctx, t, http.MethodGet, "/_fake/certificates", nil, &all))
+
+	all = slices.DeleteFunc(all, func(certificate schema.Certificate) bool { return certificate.Labels[uidLabel] != uid })
+	require.Len(t, all, 1, "the managed certificates labelled %s", uid)
+
+	return all[0]
+}
+
+// issue sets the issuance of the managed certificate with id to status.
+func (c control) issue(t *testing.T, id int64, status string) {
+	t.Helper()
+
+	require.Equal(t, http.StatusNoContent, c.do(t.Context(), t, http.MethodPost, "/_fake/certificates/"+itoa(id)+"/issuance",
+		map[string]string{"status": status}, nil))
 }
 
 // owned returns the balancers labelled with uid.
@@ -328,8 +358,8 @@ func tokenInSecret(t *testing.T) {
 
 	_, err = kube.CoreV1().Secrets(releaseNamespace).Create(t.Context(), &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: tokenSecret},
-		// 64 characters like a real token: the controller redacts the
-		// token wherever it shows up, so it must not occur in a name.
+		// 64 characters like a real token, which no name or address the
+		// tests read contains, so its redaction changes nothing they check.
 		StringData: map[string]string{"ROBOTLB_HCLOUD_TOKEN": strings.Repeat("0123456789abcdef", 4)},
 	}, metav1.CreateOptions{})
 	if !apierrors.IsAlreadyExists(err) {
@@ -361,9 +391,9 @@ func namespace(t *testing.T) string {
 	return created.Name
 }
 
-// service creates a LoadBalancer service with one TCP port 80. An empty
-// class leaves spec.loadBalancerClass unset.
-func service(t *testing.T, namespace, name, class string, annotations map[string]string) *corev1.Service {
+// service creates a LoadBalancer service with one TCP port 80, changed by
+// mutate. An empty class leaves spec.loadBalancerClass unset.
+func service(t *testing.T, namespace, name, class string, annotations map[string]string, mutate ...func(*corev1.Service)) *corev1.Service {
 	t.Helper()
 
 	svc := &corev1.Service{
@@ -376,6 +406,10 @@ func service(t *testing.T, namespace, name, class string, annotations map[string
 	}
 	if class != "" {
 		svc.Spec.LoadBalancerClass = &class
+	}
+
+	for _, change := range mutate {
+		change(svc)
 	}
 
 	created, err := kube.CoreV1().Services(namespace).Create(t.Context(), svc, metav1.CreateOptions{})
@@ -501,4 +535,51 @@ func ipTargets(ips []string) []schema.LoadBalancerTarget {
 
 func itoa(id int64) string {
 	return strconv.FormatInt(id, 10)
+}
+
+// events returns the events about svc with reason.
+func events(ctx context.Context, t tester, svc *corev1.Service, reason string) []corev1.Event {
+	t.Helper()
+
+	listed, err := kube.CoreV1().Events(svc.Namespace).List(ctx, metav1.ListOptions{
+		FieldSelector: fields.AndSelectors(
+			fields.OneTermEqualSelector("involvedObject.uid", string(svc.UID)),
+			fields.OneTermEqualSelector("reason", reason),
+		).String(),
+	})
+	require.NoError(t, err)
+
+	return listed.Items
+}
+
+// untouched asserts that nothing in journal concerns svc, which has no
+// finalizer, no address and no event.
+func untouched(t *testing.T, journal []fakehcloud.Request, svc *corev1.Service) {
+	t.Helper()
+
+	for _, request := range journal {
+		assert.NotContains(t, request.Path+"?"+request.Query.Encode()+" "+request.Body, string(svc.UID))
+		assert.NotContains(t, []string{svc.Name, svc.Name + "." + svc.Namespace}, request.Query.Get("name"))
+	}
+
+	got := get(t.Context(), t, svc)
+	assert.Empty(t, got.Finalizers)
+	assert.Empty(t, got.Status.LoadBalancer.Ingress)
+
+	listed, err := kube.CoreV1().Events(svc.Namespace).List(t.Context(), metav1.ListOptions{
+		FieldSelector: fields.OneTermEqualSelector("involvedObject.uid", string(svc.UID)).String(),
+	})
+	require.NoError(t, err)
+	assert.Empty(t, listed.Items)
+}
+
+// served asserts that journal holds requests for svc, the proof that the
+// controller has seen every service created before it and that the
+// journal is the controller's.
+func served(t *testing.T, journal []fakehcloud.Request, svc *corev1.Service) {
+	t.Helper()
+
+	require.True(t, slices.ContainsFunc(journal, func(r fakehcloud.Request) bool {
+		return strings.Contains(r.Query.Encode()+" "+r.Body, string(svc.UID))
+	}), "the journal holds the requests for %s", svc.Name)
 }

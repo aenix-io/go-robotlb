@@ -4,7 +4,6 @@ package annotations
 
 import (
 	"cmp"
-	"math"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -372,8 +371,8 @@ func parseHTTP(r *reader) HTTP {
 		ManagedCertificateDomains: parse(r, HTTPManagedCertificateDomains, nil, list(domainName)),
 		RedirectHTTP:              parse(r, HTTPRedirectHTTP, false, parseBool),
 		StickySessions:            parse(r, HTTPStickySessions, false, parseBool),
-		CookieName:                parse(r, HTTPCookieName, "", token),
-		CookieLifetime:            parse(r, HTTPCookieLifetime, 0, seconds(time.Second, math.MaxInt64)),
+		CookieName:                parse(r, HTTPCookieName, "", atMost(hetzner.MaxCookieName, "characters", token)),
+		CookieLifetime:            parse(r, HTTPCookieLifetime, 0, seconds(hetzner.MinCookieLifetime, hetzner.MaxCookieLifetime)),
 	}
 
 	https := settings.Protocol == ProtocolHTTPS
@@ -402,9 +401,9 @@ func parseHTTP(r *reader) HTTP {
 func parseHealthCheck(r *reader) HealthCheckOverride {
 	override := HealthCheckOverride{
 		Protocol:    parse(r, CheckProtocol, "", parseProtocol),
-		Path:        parse(r, CheckPath, "", absolutePath),
-		Domain:      parse(r, CheckDomain, "", dnsName),
-		StatusCodes: parse(r, CheckStatusCodes, nil, list(statusCode)),
+		Path:        parse(r, CheckPath, "", atMost(hetzner.MaxCheckPath, "characters", absolutePath)),
+		Domain:      parse(r, CheckDomain, "", atMost(hetzner.MaxCheckDomain, "characters", dnsName)),
+		StatusCodes: parse(r, CheckStatusCodes, nil, atMost(hetzner.MaxStatusCodes, "codes", list(statusCode))),
 	}
 
 	httpCheck := override.Protocol == ProtocolHTTP || override.Protocol == ProtocolHTTPS
@@ -648,6 +647,21 @@ func integer(low, high int) func(string) (int, error) {
 		}
 
 		return int(parsed), nil
+	}
+}
+
+// atMost refuses what parseValue reads into more than limit characters or
+// entries, which unit names.
+func atMost[T string | []string](limit int, unit string, parseValue func(string) (T, error)) func(string) (T, error) {
+	return func(value string) (T, error) {
+		parsed, err := parseValue(value)
+		if err == nil && len(parsed) > limit {
+			var none T
+
+			return none, errors.Wrapf(errOutOfRange, "%q, want at most %d %s", value, limit, unit)
+		}
+
+		return parsed, err
 	}
 }
 

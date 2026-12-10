@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,7 +47,11 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 		return ctrl.Result{RequeueAfter: remaining}, nil
 	}
 
-	result, err := r.Balancers.Reconcile(ctx, r.spec(svc, settings, ips))
+	hetznerCtx, cancel := r.hetznerContext(ctx)
+	result, err := r.Balancers.Reconcile(hetznerCtx, r.spec(svc, settings, ips))
+
+	cancel()
+
 	if err != nil {
 		var statusErr error
 
@@ -64,7 +69,8 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 		return ctrl.Result{}, err
 	}
 
-	requeue := r.report(svc, settings, &result)
+	requeue, failed := r.report(svc, settings, &result, now)
+	r.Metrics.observe(svc.UID, &result, failed)
 
 	// Nothing in the cluster changes when Hetzner issues the certificate, so
 	// no reconcile may be skipped until it has; an earlier record would skip
@@ -80,39 +86,89 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 	return ctrl.Result{RequeueAfter: requeue}, nil
 }
 
-// report raises the events for what the balancer of svc could not do and
-// returns how soon to reconcile svc again: after the resync interval, or
-// sooner while targets are missing or the managed certificate is not issued.
-func (r *ServiceReconciler) report(svc *corev1.Service, settings *annotations.Settings, result *hetzner.Result) time.Duration {
-	for _, warning := range settings.Warnings {
-		r.warn(svc, ReasonSettingIgnored, warning)
+// report raises the events for what the balancer of svc could not do. It
+// returns how soon to reconcile svc again, after the resync interval or
+// sooner while targets are missing or the managed certificate is not
+// issued, and whether that certificate counts as refused.
+func (r *ServiceReconciler) report(svc *corev1.Service, settings *annotations.Settings, result *hetzner.Result, now time.Time) (time.Duration, bool) {
+	// The same domains in any order are one certificate (M-L9).
+	domains := strings.Join(slices.Compact(slices.Sorted(slices.Values(settings.HTTP.ManagedCertificateDomains))), ", ")
+
+	r.mu.Lock()
+	seen := r.historyOf(svc.UID)
+	wait := r.retry(seen, result)
+	announce := seen.announce(result, domains)
+	failed := seen.refused(result, domains)
+	r.mu.Unlock()
+
+	r.warnDue(svc, r.conditions(settings, result, domains), now)
+
+	if announce {
+		r.event(svc, corev1.EventTypeNormal, ReasonCertificatePending,
+			"the managed certificate for "+domains+" is pending; the https listeners that need it wait until Hetzner issues it")
+	}
+
+	return wait, failed
+}
+
+// conditions returns, by reason, the note of each Warning about a
+// condition that lasts, empty for one that does not hold. A managed
+// certificate that is pending again after a failure is left out: that
+// failure still holds.
+func (r *ServiceReconciler) conditions(settings *annotations.Settings, result *hetzner.Result, domains string) map[string]string {
+	notes := map[string]string{
+		ReasonSettingIgnored:       strings.Join(settings.Warnings, "; "),
+		ReasonPrimaryIPsNotApplied: "",
+		ReasonTargetsDropped:       "",
+		ReasonTargetsMissing:       "",
+		ReasonCertificateInUse:     "",
+		ReasonCertificateFailed:    "",
 	}
 
 	if len(result.PrimaryIPsNotApplied) > 0 {
-		r.warn(svc, ReasonPrimaryIPsNotApplied, "Primary IPs the load balancer does not have: "+strings.Join(result.PrimaryIPsNotApplied, ", ")+
-			"; a load balancer takes Primary IPs only when it is created")
+		notes[ReasonPrimaryIPsNotApplied] = "Primary IPs the load balancer does not have: " + strings.Join(result.PrimaryIPsNotApplied, ", ") +
+			"; a load balancer takes Primary IPs only when it is created"
 	}
 
 	if result.TargetsDropped > 0 {
-		r.warn(svc, ReasonTargetsDropped, fmt.Sprintf("targets left out: %d, a balancer of type %s takes no more", result.TargetsDropped, settings.Type))
+		notes[ReasonTargetsDropped] = fmt.Sprintf("targets left out: %d, a balancer of type %s takes no more", result.TargetsDropped, settings.Type)
 	}
 
-	if result.TargetsRefused == 0 && !result.CertificatePending {
-		r.forgetMisses(svc.UID)
-
-		return r.Config.ResyncInterval
+	if result.TargetsRefused > 0 {
+		notes[ReasonTargetsMissing] = fmt.Sprintf("targets the load balancer refused: %d; they are retried until it takes them, and the controller log says why", result.TargetsRefused)
 	}
 
-	requeue, refusedChanged, failureChanged := r.retry(svc.UID, result)
-	if refusedChanged {
-		r.warn(svc, ReasonTargetsMissing, fmt.Sprintf("targets the load balancer refused: %d; they are retried until it takes them, and the controller log says why", result.TargetsRefused))
+	if len(result.CertificatesInUse) > 0 {
+		notes[ReasonCertificateInUse] = "managed certificates kept while something else uses them: " + describeInUse(result.CertificatesInUse) +
+			"; they are deleted once they are free"
 	}
 
-	if failureChanged {
-		r.warn(svc, ReasonCertificateFailed, "the managed certificate cannot be issued: "+r.redact(result.CertificateFailed)+"; it is retried until it is")
+	switch {
+	case result.CertificateFailed != "":
+		notes[ReasonCertificateFailed] = "the managed certificate for " + domains + " cannot be issued: " + r.redact(result.CertificateFailed) +
+			"; it is retried until it is"
+	case result.CertificatePending:
+		delete(notes, ReasonCertificateFailed)
 	}
 
-	return requeue
+	return notes
+}
+
+// describeInUse names each certificate with the users Hetzner lists.
+func describeInUse(certificates []hetzner.CertificateInUse) string {
+	described := make([]string, 0, len(certificates))
+
+	for _, certificate := range certificates {
+		if len(certificate.UsedBy) == 0 {
+			described = append(described, certificate.Name)
+
+			continue
+		}
+
+		described = append(described, certificate.Name+" (used by "+strings.Join(certificate.UsedBy, ", ")+")")
+	}
+
+	return strings.Join(described, ", ")
 }
 
 // settings parses the annotations of svc and adds the finalizer, unless
@@ -138,7 +194,7 @@ func (r *ServiceReconciler) settings(ctx context.Context, svc *corev1.Service) (
 	// A published address is what tells a service that has a balancer from
 	// one the finalizer went on before its balancer was created.
 	if len(svc.Status.LoadBalancer.Ingress) > 0 && errors.Is(err, annotations.ErrSourceRangesUnsupported) {
-		err = errors.Mark(err, errBalancerStaysOpen)
+		err = errors.Mark(err, errBalancerIgnoresRanges)
 	}
 
 	return settings, false, errors.Wrap(err, "failed to read the service settings")
@@ -180,17 +236,17 @@ func (r *ServiceReconciler) targetIPs(ctx context.Context, svc *corev1.Service, 
 	var endpointNodes sets.Set[string]
 
 	if settings.Mode == targets.ModeLocal {
-		var slices discoveryv1.EndpointSliceList
+		var endpointSlices discoveryv1.EndpointSliceList
 
-		err = r.Client.List(ctx, &slices, client.InNamespace(svc.Namespace),
+		err = r.Client.List(ctx, &endpointSlices, client.InNamespace(svc.Namespace),
 			client.MatchingLabels{discoveryv1.LabelServiceName: svc.Name})
 		if err != nil {
 			return nil, errors.Wrap(err, "failed to list the endpoint slices")
 		}
 
 		endpointNodes = sets.New[string]()
-		for i := range slices.Items {
-			endpointNodes = endpointNodes.Union(targets.SliceNodes(&slices.Items[i]))
+		for i := range endpointSlices.Items {
+			endpointNodes = endpointNodes.Union(targets.SliceNodes(&endpointSlices.Items[i]))
 		}
 	}
 
@@ -291,25 +347,23 @@ func describePorts(ports []corev1.PortStatus) string {
 
 // release deletes the balancers of svc and gives the service up.
 func (r *ServiceReconciler) release(ctx context.Context, svc *corev1.Service) error {
-	_, err := r.Balancers.Release(ctx, string(svc.UID))
+	hetznerCtx, cancel := r.hetznerContext(ctx)
+	result, err := r.Balancers.Release(hetznerCtx, string(svc.UID), func(addresses []string) error {
+		return r.clearIngress(ctx, svc, addresses)
+	})
+
+	cancel()
+
 	if err != nil {
 		return errors.Wrap(err, "failed to release the load balancer")
 	}
 
 	r.Memo.Forget(svc.UID)
-	r.forgetMisses(svc.UID)
+	r.Metrics.forget(svc.UID)
 
-	// Only a service that lost its class to handle-unclassed being turned
-	// off still has a status no other controller writes.
-	if svc.DeletionTimestamp.IsZero() && svc.Spec.Type == corev1.ServiceTypeLoadBalancer &&
-		svc.Spec.LoadBalancerClass == nil && len(svc.Status.LoadBalancer.Ingress) > 0 {
-		base := svc.DeepCopy()
-		svc.Status.LoadBalancer = corev1.LoadBalancerStatus{}
-
-		err = r.Client.Status().Patch(ctx, svc, client.MergeFrom(base))
-		if err != nil {
-			return errors.Wrap(err, "failed to clear the service status")
-		}
+	if len(result.CertificatesInUse) > 0 {
+		r.warnDue(svc, map[string]string{ReasonCertificateInUse: "managed certificates left in the project because something else uses them: " +
+			describeInUse(result.CertificatesInUse) + "; nothing deletes them once they are free"}, r.now())
 	}
 
 	err = r.patchFinalizers(ctx, svc, func() { controllerutil.RemoveFinalizer(svc, Finalizer) })
@@ -317,9 +371,34 @@ func (r *ServiceReconciler) release(ctx context.Context, svc *corev1.Service) er
 		return err
 	}
 
+	// The history goes only now: a retry of the patch must not warn again.
+	r.forget(svc.UID)
+
 	log.FromContext(ctx).Info("load balancer released")
 
 	return nil
+}
+
+// clearIngress removes from the status of svc the entries that hold one of
+// addresses, unless svc is being deleted: its status goes with it. Entries
+// of another controller stay, and the optimistic lock keeps one it writes
+// meanwhile.
+func (r *ServiceReconciler) clearIngress(ctx context.Context, svc *corev1.Service, addresses []string) error {
+	ingress := svc.Status.LoadBalancer.Ingress
+	kept := slices.DeleteFunc(slices.Clone(ingress), func(entry corev1.LoadBalancerIngress) bool {
+		return slices.Contains(addresses, entry.IP)
+	})
+
+	if !svc.DeletionTimestamp.IsZero() || len(kept) == len(ingress) {
+		return nil
+	}
+
+	base := svc.DeepCopy()
+	svc.Status.LoadBalancer.Ingress = kept
+
+	err := r.Client.Status().Patch(ctx, svc, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
+
+	return errors.Wrap(err, "failed to clear the service status")
 }
 
 // patchFinalizers applies change to the finalizers of svc under an

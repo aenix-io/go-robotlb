@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -88,7 +89,9 @@ func startController(t *testing.T, namespace string, args ...string) *fakehcloud
 	require.NoError(t, err)
 
 	balancers := controller.NewBalancers(cfg, hetzner.WithClock(fakehcloud.NewClock(time.Now())))
-	require.NoError(t, controller.Setup(mgr, cfg, balancers))
+	recorder, stopEvents, err := controller.NewEventRecorder(apiServer, mgr.GetScheme())
+	require.NoError(t, err)
+	require.NoError(t, controller.Setup(mgr, cfg, balancers, recorder))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -98,6 +101,7 @@ func startController(t *testing.T, namespace string, args ...string) *fakehcloud
 	t.Cleanup(func() {
 		cancel()
 		assert.NoError(t, <-done)
+		stopEvents()
 	})
 
 	return fake
@@ -445,6 +449,10 @@ func TestE2EServiceThatStopsBeingALoadBalancerIsReleased(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return len(c.fake.Balancers()) == 0 && !slices.Contains(c.service(t, "web").Finalizers, controller.Finalizer)
 	}, timeout, tick)
+
+	// The API server emptied the status with the type change and refuses
+	// ingress entries on a ClusterIP service, so the release left none.
+	assert.Empty(t, c.service(t, "web").Status.LoadBalancer.Ingress)
 }
 
 func TestE2EDeletingTheServiceRemovesTheBalancerThenTheFinalizer(t *testing.T) {
@@ -500,6 +508,44 @@ func TestE2EOnlyTheLeaderReconciles(t *testing.T) {
 	assert.Empty(t, replicas[1-leader].Journal(), "the replica that is not the leader called Hetzner")
 }
 
+// warned waits until the API holds an event about the service name with
+// reason and a message that contains note.
+func (c *cluster) warned(t *testing.T, name, reason, note string) {
+	t.Helper()
+
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		var events corev1.EventList
+
+		require.NoError(collect, c.client.List(t.Context(), &events, client.InNamespace(c.namespace)))
+		assert.True(collect, slices.ContainsFunc(events.Items, func(e corev1.Event) bool {
+			return e.InvolvedObject.Name == name && e.Reason == reason && strings.Contains(e.Message, note)
+		}), "no %s event with %q among %d events", reason, note, len(events.Items))
+	}, timeout, tick)
+}
+
+func TestE2EChangedNoteOfALastingWarningReachesTheAPI(t *testing.T) {
+	c := newCluster(t)
+
+	for _, refused := range []string{"203.0.113.2", "203.0.113.3"} {
+		c.fake.Fail(fakehcloud.Fault{
+			Match: func(r fakehcloud.Request) bool {
+				return strings.HasSuffix(r.Path, "/actions/add_target") && strings.Contains(r.Body, `"`+refused+`"`)
+			},
+			Status: http.StatusForbidden,
+			Code:   "ip_not_owned",
+		})
+	}
+
+	c.addNode(t, "e2e-note-a", "203.0.113.1")
+	c.addNode(t, "e2e-note-b", "203.0.113.2")
+	c.addService(t, "web")
+	c.warned(t, "web", controller.ReasonTargetsMissing, "refused: 1;")
+
+	// A node joins: the service itself is untouched, and the count changes.
+	c.addNode(t, "e2e-note-c", "203.0.113.3")
+	c.warned(t, "web", controller.ReasonTargetsMissing, "refused: 2;")
+}
+
 func TestE2EServiceWithoutAPublicInterfaceGetsTheBalancersPrivateAddressInItsStatus(t *testing.T) {
 	c := newCluster(t)
 	c.fake.AddNetwork("vswitch")
@@ -543,4 +589,81 @@ func TestE2EMetricsEndpointServesHetznerRequestAndReconcileMetrics(t *testing.T)
 	require.NoError(t, err)
 	assert.Contains(t, string(body), "hcloud_api_requests_total")
 	assert.Contains(t, string(body), `controller_runtime_reconcile_total{controller="service"`)
+}
+
+// scrape returns the value of the gauge name at the metrics endpoint of
+// address, and whether the endpoint served it.
+func scrape(ctx context.Context, address, name string) (float64, bool) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/metrics", http.NoBody)
+	if err != nil {
+		return 0, false
+	}
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return 0, false
+	}
+
+	defer response.Body.Close()
+
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return 0, false
+	}
+
+	for line := range strings.Lines(string(body)) {
+		if value, found := strings.CutPrefix(strings.TrimSpace(line), name+" "); found {
+			parsed, err := strconv.ParseFloat(value, 64)
+
+			return parsed, err == nil
+		}
+	}
+
+	return 0, false
+}
+
+// gaugeAt waits until address serves the gauge name and returns its value;
+// the endpoint starts with the manager, a moment after newCluster returns.
+func gaugeAt(t *testing.T, address, name string) float64 {
+	t.Helper()
+
+	var value float64
+
+	require.Eventually(t, func() bool {
+		var served bool
+
+		value, served = scrape(t.Context(), address, name)
+
+		return served
+	}, timeout, tick, "%s is not served", name)
+
+	return value
+}
+
+func TestE2EMetricsEndpointServesTheServiceGauges(t *testing.T) {
+	address := freeAddress(t)
+	c := newCluster(t, "--metrics-bind-address="+address)
+	require.NoError(t, c.fake.AddType("lb-one", 1))
+	c.addNode(t, "e2e-gauges-a", "203.0.113.1")
+	c.addNode(t, "e2e-gauges-b", "203.0.113.2")
+
+	// The registry is the process's, shared with every cluster of the
+	// suite, so the gauges are read as changes.
+	managed, dropped := gaugeAt(t, address, "robotlb_balancers_managed"), gaugeAt(t, address, "robotlb_targets_dropped")
+	counted := func(wantManaged, wantDropped float64) bool {
+		gotManaged, servedManaged := scrape(t.Context(), address, "robotlb_balancers_managed")
+		gotDropped, servedDropped := scrape(t.Context(), address, "robotlb_targets_dropped")
+
+		return servedManaged && servedDropped && gotManaged == wantManaged && gotDropped == wantDropped
+	}
+
+	c.addService(t, "web", withAnnotations(annotations.BalancerType, "lb-one"))
+	require.Eventually(t, func() bool { return counted(managed+1, dropped+1) }, timeout, tick)
+
+	for _, name := range []string{"robotlb_services_targets_missing", "robotlb_certificates_pending", "robotlb_certificates_failed"} {
+		gaugeAt(t, address, name)
+	}
+
+	require.NoError(t, c.client.Delete(t.Context(), c.service(t, "web")))
+	require.Eventually(t, func() bool { return counted(managed, dropped) }, timeout, tick)
 }

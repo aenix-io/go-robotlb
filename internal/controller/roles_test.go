@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/cockroachdb/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -136,6 +137,10 @@ func TestDeletedServiceIsReleasedAndLosesOnlyOurFinalizer(t *testing.T) {
 	requireReleased(t, h, svc)
 }
 
+// ours are the addresses of the service's balancers that Release hands
+// the hook.
+var ours = []string{balancer.IPv4, balancer.IPv6, balancer.PrivateIP, "10.1.0.2"}
+
 func TestServiceThatStopsBeingALoadBalancerIsReleasedAndItsStatusLeftAlone(t *testing.T) {
 	t.Parallel()
 
@@ -146,19 +151,41 @@ func TestServiceThatStopsBeingALoadBalancerIsReleasedAndItsStatusLeftAlone(t *te
 			svc.Spec.LoadBalancerClass = nil
 		})
 	h := newHarness(t, objects(threeNodes(), objs(svc)))
+	h.balancers.addresses = ours
 	requireReleased(t, h, svc)
 	assert.NotContains(t, h.writes, "status")
 }
 
-func TestServiceThatTakesAnotherClassIsReleasedAndItsStatusLeftAlone(t *testing.T) {
+func TestReleaseOfAServiceOfAnotherClassKeepsOtherControllersIngress(t *testing.T) {
 	t.Parallel()
 
-	svc := lbService("web", withFinalizers(otherFin, controller.Finalizer), withIngress("192.0.2.1"),
+	svc := lbService("web", withFinalizers(otherFin, controller.Finalizer), withIngress("203.0.113.50"),
 		withClass("example.com/other"))
 	h := newHarness(t, objects(threeNodes(), objs(svc)))
+	h.balancers.addresses = ours
 	after := requireReleased(t, h, svc)
 	assert.Equal(t, svc.Status, after.Status)
 	assert.NotContains(t, h.writes, "status")
+}
+
+func TestReleaseClearsOnlyTheIngressEntriesOfTheServicesBalancers(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		change func(*corev1.Service)
+		args   []string
+	}{
+		"another class":                         {withClass("example.com/other"), nil},
+		"no class, unclassed no longer handled": {withoutClass, []string{"--handle-unclassed=false"}},
+	} {
+		svc := lbService("web", withFinalizers(otherFin, controller.Finalizer), c.change,
+			withIngress(balancer.IPv4, "203.0.113.50", balancer.IPv6, "10.1.0.2"))
+		h := newHarness(t, objects(threeNodes(), objs(svc)), withArgs(c.args...))
+		h.balancers.addresses = ours
+
+		after := requireReleased(t, h, svc)
+		assert.Equal(t, []corev1.LoadBalancerIngress{{IP: "203.0.113.50"}}, after.Status.LoadBalancer.Ingress, name)
+	}
 }
 
 func TestDeletedServiceIsReleasedAndItsStatusLeftAlone(t *testing.T) {
@@ -168,20 +195,98 @@ func TestDeletedServiceIsReleasedAndItsStatusLeftAlone(t *testing.T) {
 		"configured class":                      withClass(ownClass),
 		"no class, unclassed no longer handled": withoutClass,
 	} {
-		svc := lbService("web", deleting, withFinalizers(otherFin, controller.Finalizer), withIngress("192.0.2.1"), class)
+		svc := lbService("web", deleting, withFinalizers(otherFin, controller.Finalizer), withIngress(balancer.IPv4), class)
 		h := newHarness(t, objects(threeNodes(), objs(svc)), withArgs("--handle-unclassed=false"))
+		h.balancers.addresses = ours
 		after := requireReleased(t, h, svc)
 		assert.Equal(t, svc.Status, after.Status, name)
+		assert.NotContains(t, h.writes, "status", name)
 	}
 }
 
 func TestServiceWithoutClassIsReleasedAndItsStatusClearedWhenUnclassedServicesStopBeingHandled(t *testing.T) {
 	t.Parallel()
 
-	svc := lbService("web", withFinalizers(otherFin, controller.Finalizer), withIngress("192.0.2.1"), withoutClass)
+	svc := lbService("web", withFinalizers(otherFin, controller.Finalizer), withIngress(balancer.IPv4), withoutClass)
 	h := newHarness(t, objects(threeNodes(), objs(svc)), withArgs("--handle-unclassed=false"))
+	h.balancers.addresses = ours
 	after := requireReleased(t, h, svc)
 	assert.Empty(t, after.Status.LoadBalancer.Ingress)
+}
+
+func TestFailedStatusClearDeletesNothingAndTheRetryClearsIt(t *testing.T) {
+	t.Parallel()
+
+	failOnce := true
+	svc := lbService("web", withFinalizers(otherFin, controller.Finalizer), withIngress(balancer.IPv4), withoutClass)
+	h := newHarness(t, objects(threeNodes(), objs(svc)), withArgs("--handle-unclassed=false"), withInterceptor(interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
+			if failOnce {
+				failOnce = false
+
+				return errors.New("status patch refused")
+			}
+
+			return c.SubResource(sub).Patch(ctx, obj, p, opts...)
+		},
+	}))
+	h.balancers.addresses = ours
+
+	_, err := h.run(t, "web")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "status patch refused")
+	assert.Empty(t, h.balancers.releases, "the balancers were deleted while the status still names them")
+	assert.Contains(t, h.service(t, "web").Finalizers, controller.Finalizer)
+	assert.Contains(t, requireEvents(t, h, controller.ReasonSyncFailed, 1)[0].Note, "status patch refused")
+
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, []string{string(svc.UID)}, h.balancers.releases)
+	assert.Empty(t, h.service(t, "web").Status.LoadBalancer.Ingress)
+	assert.Equal(t, []string{otherFin}, h.service(t, "web").Finalizers)
+}
+
+func TestReleaseThatFindsNoBalancerLeavesTheStatusAsItIs(t *testing.T) {
+	t.Parallel()
+
+	// The balancer was deleted or unlabelled by hand, so nothing tells its
+	// address from one another controller wrote.
+	svc := lbService("web", withFinalizers(otherFin, controller.Finalizer), withIngress(balancer.IPv4), withoutClass)
+	h := newHarness(t, objects(threeNodes(), objs(svc)), withArgs("--handle-unclassed=false"))
+
+	after := requireReleased(t, h, svc)
+	assert.Equal(t, svc.Status, after.Status)
+	assert.NotContains(t, h.writes, "status")
+}
+
+func TestReleaseKeepsAnIngressEntryWrittenMeanwhile(t *testing.T) {
+	t.Parallel()
+
+	svc := lbService("web", withFinalizers(otherFin, controller.Finalizer), withIngress(balancer.IPv4), withClass("example.com/other"))
+	h := newHarness(t, objects(threeNodes(), objs(svc)))
+	h.balancers.addresses = ours
+
+	// The other controller publishes its address while the release lists
+	// the balancers.
+	h.balancers.beforeCall = func() {
+		h.balancers.beforeCall = nil
+		written := h.service(t, "web")
+		written.Status.LoadBalancer.Ingress = append(written.Status.LoadBalancer.Ingress, corev1.LoadBalancerIngress{IP: "203.0.113.50"})
+		require.NoError(t, h.client.Status().Update(t.Context(), written))
+	}
+
+	result, err := h.run(t, "web")
+	require.NoError(t, err)
+	assert.Positive(t, result.RequeueAfter, "the conflict was not retried")
+	assert.Empty(t, h.balancers.releases)
+
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, []string{string(svc.UID)}, h.balancers.releases)
+
+	after := h.service(t, "web")
+	assert.Equal(t, []corev1.LoadBalancerIngress{{IP: "203.0.113.50"}}, after.Status.LoadBalancer.Ingress)
+	assert.Equal(t, []string{otherFin}, after.Finalizers)
 }
 
 func TestReleaseIgnoresAnnotationsThatDoNotParse(t *testing.T) {

@@ -14,7 +14,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/fields"
 
 	"github.com/aenix-io/go-robotlb/test/fakehcloud"
 )
@@ -123,24 +122,8 @@ func TestServiceOfAnotherClassIsUntouched(t *testing.T) {
 	web := published(t, service(t, ns, "web", defaultClass, nil))
 
 	journal := fake.journal(t)
-	require.True(t, slices.ContainsFunc(journal, func(r fakehcloud.Request) bool {
-		return strings.Contains(r.Query.Encode()+" "+r.Body, string(web.UID))
-	}), "the journal holds the requests for the service of the controller's class")
-
-	for _, request := range journal {
-		assert.NotContains(t, request.Path+"?"+request.Query.Encode()+" "+request.Body, string(other.UID))
-		assert.NotContains(t, []string{"other", "other." + ns}, request.Query.Get("name"))
-	}
-
-	got := get(t.Context(), t, other)
-	assert.Empty(t, got.Finalizers)
-	assert.Empty(t, got.Status.LoadBalancer.Ingress)
-
-	events, err := kube.CoreV1().Events(ns).List(t.Context(), metav1.ListOptions{
-		FieldSelector: fields.OneTermEqualSelector("involvedObject.uid", string(other.UID)).String(),
-	})
-	require.NoError(t, err)
-	assert.Empty(t, events.Items)
+	served(t, journal, web)
+	untouched(t, journal, other)
 }
 
 func TestPrivateOnlyServicePublishesThePrivateAddress(t *testing.T) {

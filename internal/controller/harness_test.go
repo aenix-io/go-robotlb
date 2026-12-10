@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/errors"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -58,13 +59,33 @@ type fakeBalancers struct {
 	result     hetzner.Result
 	err        error
 	releaseErr error
+	// addresses are what Release hands beforeDelete; releaseResult is what it
+	// answers.
+	addresses     []string
+	releaseResult hetzner.ReleaseResult
 	// beforeCall runs at the start of every mutating call.
 	beforeCall func()
+	// deadlines are how long each Reconcile and Release had left to run.
+	deadlines []time.Duration
+	// hang makes Reconcile wait for its deadline, then fail with the
+	// balancer it reached.
+	hang bool
+}
+
+func (f *fakeBalancers) deadline(ctx context.Context) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		f.deadlines = append(f.deadlines, -1)
+
+		return
+	}
+
+	f.deadlines = append(f.deadlines, time.Until(deadline))
 }
 
 var _ hetzner.Balancers = (*fakeBalancers)(nil)
 
-func (f *fakeBalancers) Reconcile(_ context.Context, spec *hetzner.Spec) (hetzner.Result, error) {
+func (f *fakeBalancers) Reconcile(ctx context.Context, spec *hetzner.Spec) (hetzner.Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -72,13 +93,22 @@ func (f *fakeBalancers) Reconcile(_ context.Context, spec *hetzner.Spec) (hetzne
 		f.beforeCall()
 	}
 
+	f.deadline(ctx)
 	f.calls = append(f.calls, "reconcile")
 	f.specs = append(f.specs, *spec)
+
+	if f.hang {
+		<-ctx.Done()
+
+		return f.result, errors.Wrap(ctx.Err(), "failed to add a target")
+	}
 
 	return f.result, f.err
 }
 
-func (f *fakeBalancers) Release(_ context.Context, serviceUID string) (hetzner.ReleaseResult, error) {
+// Release hands beforeDelete the addresses of the service's balancers, as
+// the client does, and records the delete once beforeDelete succeeds.
+func (f *fakeBalancers) Release(ctx context.Context, serviceUID string, beforeDelete func(addresses []string) error) (hetzner.ReleaseResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -86,10 +116,19 @@ func (f *fakeBalancers) Release(_ context.Context, serviceUID string) (hetzner.R
 		f.beforeCall()
 	}
 
+	f.deadline(ctx)
 	f.calls = append(f.calls, "release")
+
+	if beforeDelete != nil {
+		err := beforeDelete(f.addresses)
+		if err != nil {
+			return hetzner.ReleaseResult{}, err
+		}
+	}
+
 	f.releases = append(f.releases, serviceUID)
 
-	return hetzner.ReleaseResult{}, f.releaseErr
+	return f.releaseResult, f.releaseErr
 }
 
 func (f *fakeBalancers) MaxTargets(context.Context, string) (int, error) {
@@ -123,7 +162,6 @@ type recorded struct {
 	Regarding string
 	Type      string
 	Reason    string
-	Action    string
 	Note      string
 }
 
@@ -133,7 +171,7 @@ type fakeRecorder struct {
 	events []recorded
 }
 
-func (f *fakeRecorder) Eventf(regarding, _ runtime.Object, eventtype, reason, action, note string, args ...any) {
+func (f *fakeRecorder) Event(regarding runtime.Object, eventtype, reason, message string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -142,9 +180,15 @@ func (f *fakeRecorder) Eventf(regarding, _ runtime.Object, eventtype, reason, ac
 		name = object.GetNamespace() + "/" + object.GetName()
 	}
 
-	f.events = append(f.events, recorded{
-		Regarding: name, Type: eventtype, Reason: reason, Action: action, Note: fmt.Sprintf(note, args...),
-	})
+	f.events = append(f.events, recorded{Regarding: name, Type: eventtype, Reason: reason, Note: message})
+}
+
+func (f *fakeRecorder) Eventf(regarding runtime.Object, eventtype, reason, messageFmt string, args ...any) {
+	f.Event(regarding, eventtype, reason, fmt.Sprintf(messageFmt, args...))
+}
+
+func (f *fakeRecorder) AnnotatedEventf(regarding runtime.Object, _ map[string]string, eventtype, reason, messageFmt string, args ...any) {
+	f.Eventf(regarding, eventtype, reason, messageFmt, args...)
 }
 
 func (f *fakeRecorder) Events() []recorded {
