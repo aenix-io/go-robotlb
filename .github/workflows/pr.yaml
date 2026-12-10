@@ -129,8 +129,8 @@ jobs:
           done
           exit "${missing}"
 
-      - name: Unit-test the PR labeller
-        run: node --test .github/scripts/pr-labels.test.js
+      - name: Unit-test the workflow scripts and the Renovate managers
+        run: node --test .github/scripts/*.test.js
 
   test:
     name: Unit Tests

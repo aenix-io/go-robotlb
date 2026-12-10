@@ -53,7 +53,7 @@ Before pushing, run the checks for the files you changed. Each command, or the w
 | `charts/robotlb/**` | `README.md` is what helm-docs generates | `make helm-docs && git diff --exit-code charts/robotlb/README.md` |
 | `.github/workflows/**` | actionlint | `actionlint` |
 | `.github/workflows/**` | every job that runs steps carries `timeout-minutes` | the "Every workflow job carries a timeout" step of `.github/workflows/pr.yaml` |
-| `.github/scripts/**` | the PR labeller tests | `node --test .github/scripts/pr-labels.test.js` |
+| `.github/scripts/**`, `.github/workflows/**`, `renovate.json` | the PR labeller tests, and that Renovate tracks every pinned toolchain version in the workflows | `node --test .github/scripts/*.test.js` |
 | `**/*.md` | markdownlint | `make lint-md` |
 | `Containerfile`, `.containerignore`, `go.mod`, `go.sum` | the image builds for the local architecture; CI builds amd64 and arm64 | `make container` |
 | `renovate.json` | the Renovate config validator in strict mode | the "Run renovate-config-validator" step of `.github/workflows/renovate-config.yaml` |
