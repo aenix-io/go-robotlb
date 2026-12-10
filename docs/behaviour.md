@@ -1,0 +1,171 @@
+# Behaviour
+
+This page describes what the controller does with Services, Hetzner Cloud balancers and the Kubernetes objects it writes. Settings are in [configuration.md](configuration.md) and the per-Service annotations in [annotations.md](annotations.md).
+
+## Which Services are served
+
+The controller serves a Service of `type: LoadBalancer` when its `spec.loadBalancerClass` is:
+
+- the class set by `--lb-class`, `robotlb.aenix.io/hetzner` by default;
+- `robotlb`;
+- unset, while `--handle-unclassed` is on, which it is by default.
+
+Any other Service that does not carry the controller's finalizer gets no Hetzner Cloud request, no finalizer, no status write and no event from the controller.
+
+## Lifecycle of a Service
+
+The controller adds the `robotlb/finalizer` finalizer to a Service it serves before it makes any change in Hetzner Cloud, so no balancer outlives its Service. It then reads the annotations, picks the target nodes, finds or creates the balancer, brings it in line with the Service, and writes the balancer's address to the Service status.
+
+The controller releases a Service that carries its finalizer when the Service is deleted or stops being one it serves:
+
+- its type changes from `LoadBalancer` to another;
+- `--lb-class` changes, and the Service's class is no longer served;
+- `--handle-unclassed` is turned off, for a Service without a class.
+
+A release deletes every balancer labelled with the Service's UID, with its addresses, and then removes the controller's finalizer, and only that one; finalizers of others stay as they are, in their order. A release completes even when the annotations do not parse or Hetzner Cloud has no balancer for the Service. Changing `--lb-class` or turning `--handle-unclassed` off therefore deletes the balancers of every Service the controller stops serving.
+
+The status after a release:
+
+- a deleted Service goes away with its status;
+- for a Service that stopped being a `LoadBalancer`, or whose class is no longer served after a change of `--lb-class`, the controller leaves the status alone, so after a class change it still names the address of the deleted balancer;
+- a Service without a class that is released because `--handle-unclassed` was turned off gets its `status.loadBalancer` cleared.
+
+A served Service is reconciled again when it changes, when a node or one of its EndpointSlices changes in a way that matters for its targets, and otherwise at least every `--resync-interval` seconds; sooner while Hetzner Cloud refuses some of its targets, as [target limit](#target-limit) describes.
+
+## Targets
+
+The targets of a balancer are IP addresses of nodes. Which nodes depends on the Service's `externalTrafficPolicy`:
+
+- `Cluster`: every admitted node.
+- `Local`: the admitted nodes that host an endpoint of the Service which is ready, or serving and terminating. An endpoint with no ready or serving condition counts as ready and serving, and one with no terminating condition as not terminating.
+
+A node is admitted unless it has the `node.kubernetes.io/exclude-from-external-load-balancers` label, is being deleted, or carries the `ToBeDeletedByClusterAutoscaler` taint. Cordoned and `NotReady` nodes stay targets: the balancer's health check takes a node that does not answer out of rotation.
+
+`robotlb/node-selector` filters the nodes of either policy. With `--dynamic-node-selector=false` the policy does not choose the targets: they are every admitted node the selector selects, or every admitted node without a selector. The policy still decides the [health check](#ports-and-health-checks).
+
+The address of a node depends on the balancer's network:
+
+- with a network, from `robotlb/lb-network` or `--default-network`, the node's `InternalIP` addresses, IPv4 only;
+- without one, the node's `ExternalIP` addresses, IPv4 and IPv6.
+
+The controller manages only IP targets. Server and label selector targets added to the balancer in Hetzner Cloud are never removed, and they count against the balancer's target limit.
+
+### Target limit
+
+Each balancer type holds a limited number of targets. The controller sorts and deduplicates the addresses and keeps as many as the type holds, less the server and label selector targets the balancer already has. The cut is the same from one reconcile to the next. When addresses are left out, the controller raises a `LoadBalancerTargetsDropped` event that says how many. A larger type in `robotlb/balancer-type` makes room.
+
+Hetzner Cloud can refuse a single target for good, for example an address it does not accept. The controller logs why, adds the other targets, and raises a `LoadBalancerTargetsMissing` event with the number of refused targets when targets first go missing and whenever that number changes. It tries again after 30 seconds, then after waits that double while targets stay missing, never longer than `--resync-interval`; a reconcile without missing targets, or a release, starts the wait over. When the balancer ends up with none of the wanted targets, the reconcile fails.
+
+## Ports and health checks
+
+Each TCP port of the Service becomes a service of the balancer that listens on the port and forwards to the port's `nodePort` on every target.
+
+A port the balancer cannot serve gets an error in the Service status, under `status.loadBalancer.ingress[].ports[]`, and the controller raises one `LoadBalancerPortsNotExposed` event:
+
+- `robotlb.aenix.io/ProtocolNotSupported` for a UDP or SCTP port;
+- `robotlb.aenix.io/NodePortNotAllocated` for a port without a `nodePort`, as with `allocateLoadBalancerNodePorts: false`.
+
+A Service with no port the balancer can serve gets no new balancer; an existing balancer and the status stay as they are, and the reconcile fails with an event.
+
+Every balancer service has a health check. Its interval, timeout and retries come from the `robotlb/lb-check-interval`, `robotlb/lb-timeout` and `robotlb/lb-retries` annotations or the matching defaults, and must stay within what the Hetzner Cloud API takes: 3 to 60 seconds, 1 to 60 seconds and 1 to 5. What is checked depends on the traffic policy:
+
+| Policy | Default check | With the setting |
+| --- | --- | --- |
+| `Cluster` | TCP connect to the `nodePort` | `--cluster-healthz`: HTTP `GET /healthz` on port 10256, kube-proxy's health endpoint |
+| `Local` | HTTP `GET /healthz` on the Service's `healthCheckNodePort`, which answers only on nodes with a ready endpoint | `--local-health-check=nodeport`: TCP connect to the `nodePort` |
+
+A `Local` Service without a `healthCheckNodePort` is checked over TCP at the `nodePort`.
+
+### PROXY protocol and ipMode
+
+With `robotlb/lb-proxy-mode: "true"`, or `--default-lb-proxy-mode-enabled`, the balancer sends the PROXY protocol header to the targets.
+
+The Service status carries an `ipMode` for each address. It is `Proxy` when the balancer speaks the PROXY protocol and `--default-ip-mode`, `VIP` by default, otherwise. `robotlb/ip-mode` overrides both. With `Proxy`, kube-proxy does not short-cut traffic from inside the cluster to the address, so it goes through the balancer and gets the PROXY header like traffic from outside.
+
+## Service status
+
+The controller writes `status.loadBalancer.ingress` with:
+
+- the balancer's public IPv4 address;
+- its public IPv6 address as well, with `--ipv6-ingress`;
+- only its private address for a balancer without a public interface.
+
+Each entry carries the `ipMode` and every port of the Service, with the error of a port the balancer does not serve. The status holds no private address of a balancer that has a public interface. An unchanged status is not written again.
+
+## Events
+
+The controller raises Warning events on the Service, with the action `Reconcile`:
+
+| Reason | When |
+| --- | --- |
+| `SyncLoadBalancerFailed` | A reconcile or a release failed. The note says why, with a hint where the fix is in the Service, for example for a balancer that belongs to another Service. |
+| `LoadBalancerTargetsDropped` | The balancer type holds fewer targets than the Service has target addresses, counting the balancer's server and label selector targets; the note says how many addresses were left out. |
+| `LoadBalancerTargetsMissing` | Hetzner Cloud refused some targets; the note gives their number, and the controller log says why. |
+| `LoadBalancerPortsNotExposed` | Some ports have no balancer service; the note lists them with the reason. |
+
+An event note is at most 1024 bytes. The Hetzner Cloud token never appears in an event, a log line or an error. A failing Service gets no more events than reconcile attempts. After an error the attempts back off from 5 seconds to 5 minutes; after the Hetzner Cloud rate limit they wait for the [pause](#hetzner-cloud-api-budget) instead.
+
+## Balancer names and ownership
+
+Every balancer the controller manages carries the Hetzner Cloud label `robotlb/service-uid` with the UID of its Service. The controller looks a Service's balancer up by that label first; only [adoption](#adoption) looks balancers up by name, and a release never does. More than one balancer with the label is an error, and none of them is changed.
+
+A new balancer is named:
+
+- the value of `robotlb/balancer`, as it is;
+- otherwise `<service>.<namespace>`, or `<cluster>.<service>.<namespace>` with `--cluster-name`.
+
+A default name longer than 128 characters is cut to 111 and ends in `-` and the 16 hexadecimal digits of the FNV-1a 64-bit hash of the whole name, so two long names stay distinct.
+
+A balancer is never renamed and never moved to another location, even when the annotations change. Two Services never share a balancer.
+
+### Adoption
+
+When no balancer carries the Service's label, the controller looks for an unlabelled balancer before it creates one. Without `robotlb/balancer` it tries two names, in this order:
+
+1. the legacy name, which is the bare Service name;
+2. the default name, `<service>.<namespace>` with the cluster name in front when one is set.
+
+With `robotlb/balancer` it tries only that name. An unlabelled balancer under one of these names is adopted when all its targets are IP targets and at least one of them is an address of the Service's target nodes. Adoption adds the `robotlb/service-uid` label and keeps the balancer's name, its other labels, its ID and its addresses. From then on the balancer is reconciled like one the controller created.
+
+A balancer is not adopted:
+
+- when it has server or label selector targets;
+- when none of its targets is a target node of the Service;
+- while the Service has no target nodes at all.
+
+Under the legacy name such a balancer, or one labelled for another Service, is passed over without an event, and the next name is tried; when no name gives a balancer, a new one is created under the default name, with new addresses. Under the default name, or the `robotlb/balancer` name, it is an error, since a new balancer cannot take a name that is in use. For an unlabelled balancer the event note says what to do: label it with the Service's UID if it is the Service's, or set `robotlb/balancer` to give the Service another name. While the Service has no target nodes, an unlabelled balancer with only IP targets is neither adopted nor passed over; the reconcile fails with a note that it waits for the nodes.
+
+A balancer labelled with another Service's UID is never taken, whatever its name; under the default or `robotlb/balancer` name the event gives that UID and suggests setting `robotlb/balancer`. A balancer without the Service's label is never changed or deleted, except for the label that adoption adds. After adoption the balancer's IP targets become the Service's target addresses, so IP targets that are not among them are removed.
+
+## Private-only balancers
+
+`robotlb/lb-public-interface: "false"` asks for a balancer without a public interface. It needs a network, from `robotlb/lb-network` or `--default-network`; without one the Service is rejected with an event. The balancer is created in its network from the start, and the Service status carries its private address.
+
+A balancer is never left without an interface. Its public interface is turned off only while it is attached to a network, and turned on before its last network is detached. A private-only balancer therefore gets a public interface for the time it moves to another private IP, or to another network when Hetzner Cloud keeps it in one network at a time: the public interface is turned on, the balancer is detached and attached again, and the public interface is turned off. A private-only balancer that stays attached never gets its public interface turned on.
+
+## Hetzner Cloud API budget
+
+Hetzner Cloud limits the requests of a project per hour. The controller keeps its share small:
+
+- A reconcile of a Service whose relevant state has not changed makes no request until the wait after the last successful one has passed: `--resync-interval`, or the shorter wait while Hetzner Cloud refuses some of its targets. A failed reconcile is never skipped.
+- A node heartbeat, or an EndpointSlice rebuilt on the same nodes, does not cause a reconcile that makes requests.
+- A balancer that already matches gets no request that changes it.
+
+Every request names go-robotlb and its version in the User-Agent. `locked`, `conflict` and `robot_unavailable` answers and 5xx errors are retried at most twice, after 1 and 2 seconds. Other errors, such as `invalid_input` or a 404, are not retried within the reconcile.
+
+When Hetzner Cloud answers 429, the controller stops sending requests for every Service until a pause ends. The pause lasts as long as Hetzner Cloud needs, by its rate limit headers, to give 60 requests back, and at least 10 seconds and at most 16 minutes. Without usable headers it starts at one minute and doubles for each 429 in a row, up to 16 minutes. Services resume spread over a quarter of the pause, so they do not all start at once.
+
+## Leader election
+
+With `--leader-elect`, which the chart sets from `leaderElection.enabled`, only the replica that holds the lease reconciles. The other replicas make no Hetzner Cloud request. The lease is named by `--leader-election-id`; the chart sets it to the release's full name, in the release namespace. A replica that shuts down gives the lease up, so another one takes over without waiting for it to expire. Running more than one replica needs leader election; the chart refuses `replicas` above 1 without it.
+
+## Probes and metrics
+
+`/healthz` and `/readyz` on `--health-probe-bind-address`, `:8081` by default, answer on every replica.
+
+`/metrics` on `--metrics-bind-address`, `:8080` by default, serves Prometheus metrics:
+
+- controller-runtime's metrics of the `service` controller, such as `controller_runtime_reconcile_total` and `controller_runtime_reconcile_errors_total`, and of its work queue;
+- `hcloud_api_requests_total` by `code`, `method` and `api_endpoint`, `hcloud_api_request_duration_seconds` by `method`, and `hcloud_api_in_flight_requests`, for the requests to Hetzner Cloud.
+
+The chart can expose the port with a Service and a Prometheus Operator ServiceMonitor; see the `metrics` values in the [chart README](../charts/robotlb/README.md).
