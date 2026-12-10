@@ -58,6 +58,7 @@ test-envtest: ## Run every test, envtest suites included, against a local contro
 test-scripts: ## Run the tests of the hack/ scripts
 	./hack/check-contract_test.sh
 	./hack/package-chart_test.sh
+	./hack/check-kubeconfig_test.sh
 
 ##@ End-to-end
 
