@@ -41,7 +41,7 @@ With `leaderElection.enabled` false, the default, the chart refuses `replicas` a
 
 With `leaderElection.enabled` true, the controller holds a lease in the release namespace before it reconciles. The chart grants the lease verbs, and the event verbs leader election uses, through a Role and RoleBinding in that namespace, whatever `serviceAccount.permissions` holds. It rolls the pods with `RollingUpdate` and accepts any number of replicas.
 
-Either way the chart sets `ROBOTLB_LEADER_ELECTION_ID` to the release's full name. The controller does not read this variable and uses one fixed lease name, so two releases with leader election need separate namespaces.
+Either way the chart sets `ROBOTLB_LEADER_ELECTION_ID` to the release's full name, which the controller takes as the name of its lease.
 
 A release installed with Helm 4 is upgraded with server-side apply, which keeps the rolling update values the API server filled in. If its Deployment used `RollingUpdate` without its own `maxSurge` and `maxUnavailable`, for example in a release of another chart, the first upgrade to this chart with leader election off fails with `spec.strategy.rollingUpdate: Forbidden`. Run that upgrade with `--server-side=false`; Helm applies later upgrades of the release the same way.
 
