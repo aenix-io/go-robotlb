@@ -22,13 +22,9 @@ The controller releases a Service that carries its finalizer when the Service is
 - `--lb-class` changes, and the Service's class is no longer served;
 - `--handle-unclassed` is turned off, for a Service without a class.
 
-A release deletes every balancer labelled with the Service's UID, with its addresses, then the Service's [managed certificates](#managed-certificates) that no other balancer uses, and then removes the controller's finalizer, and only that one; finalizers of others stay as they are, in their order. A release completes even when the annotations do not parse or Hetzner Cloud has no balancer for the Service. Changing `--lb-class` or turning `--handle-unclassed` off therefore deletes the balancers of every Service the controller stops serving.
+A release first removes the balancer's addresses from the status of a Service that still exists, whatever its type and class: every entry of `status.loadBalancer.ingress` that holds a public or private address of a balancer about to be deleted. Entries that another controller wrote stay. When that status write fails, nothing is deleted and the release is retried. The release then deletes every balancer labelled with the Service's UID, with its addresses, then the Service's [managed certificates](#managed-certificates) that no other balancer uses, and then removes the controller's finalizer, and only that one; finalizers of others stay as they are, in their order. A release completes even when the annotations do not parse or Hetzner Cloud has no balancer for the Service. Changing `--lb-class` or turning `--handle-unclassed` off therefore deletes the balancers of every Service the controller stops serving.
 
-The status after a release:
-
-- a deleted Service goes away with its status;
-- for a Service that stopped being a `LoadBalancer`, or whose class is no longer served after a change of `--lb-class`, the controller leaves the status alone, so after a class change it still names the address of the deleted balancer;
-- a Service without a class that is released because `--handle-unclassed` was turned off gets its `status.loadBalancer` cleared.
+A deleted Service goes away with its status. A balancer deleted or unlabelled by hand is not found by the release, so its addresses stay in the status.
 
 A served Service is reconciled again when it changes, when a node or one of its EndpointSlices changes in a way that matters for its targets, and otherwise `--resync-interval` seconds after its last successful reconcile, sooner while Hetzner Cloud refuses some of its targets, as [target limit](#target-limit) describes, or while its managed certificate is not issued, as [managed certificates](#managed-certificates) describes. A failed reconcile is retried as [events](#events) describes.
 
