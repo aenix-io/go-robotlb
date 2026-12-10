@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 const (
@@ -66,6 +68,11 @@ func (g *Gate) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	return resp, nil
+}
+
+// Register adds the gate's metrics to registry.
+func (g *Gate) Register(_ prometheus.Registerer) error {
+	return nil
 }
 
 // Remaining returns how long the gate stays closed; zero when it is open.

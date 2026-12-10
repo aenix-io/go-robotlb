@@ -1,0 +1,67 @@
+package hetzner_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/aenix-io/go-robotlb/internal/hetzner"
+	"github.com/aenix-io/go-robotlb/test/fakehcloud"
+)
+
+// The rate limit metrics go to the registry the client's other metrics go
+// to, and follow the headers of Hetzner's answers.
+func TestClientExportsTheRateLimitMetricsInItsMetricsRegistry(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+
+	clock := fakehcloud.NewClock(start)
+	registry := prometheus.NewRegistry()
+	client := hetzner.New(token, hetzner.WithEndpoint(server.URL), hetzner.WithClock(clock), hetzner.WithMetrics(registry))
+	fake.Fail(fakehcloud.Fault{
+		Match:  fakehcloud.Call(http.MethodGet, "/load_balancer_types"),
+		Times:  1,
+		Status: http.StatusTooManyRequests,
+		Code:   "rate_limit_exceeded",
+		Header: http.Header{
+			"Ratelimit-Limit":     {"3600"},
+			"Ratelimit-Remaining": {"0"},
+			"Ratelimit-Reset":     {strconv.FormatInt(start.Unix()+3600, 10)},
+		},
+	})
+
+	_, err := client.MaxTargets(t.Context(), "lb11")
+	requireClass(t, err, hetzner.ErrRateLimited)
+
+	families, err := registry.Gather()
+	require.NoError(t, err)
+
+	values := map[string]float64{}
+
+	for _, family := range families {
+		for _, metric := range family.GetMetric() {
+			switch {
+			case metric.GetGauge() != nil:
+				values[family.GetName()] = metric.GetGauge().GetValue()
+			case metric.GetCounter() != nil:
+				values[family.GetName()] = metric.GetCounter().GetValue()
+			}
+		}
+	}
+
+	assert.Contains(t, values, "hcloud_api_requests_total")
+	assert.InDelta(t, 3600, values["robotlb_hetzner_ratelimit_limit"], 0)
+	require.Contains(t, values, "robotlb_hetzner_ratelimit_remaining")
+	assert.Zero(t, values["robotlb_hetzner_ratelimit_remaining"])
+	assert.InDelta(t, 1, values["robotlb_hetzner_ratelimit_gate_closed"], 0)
+	assert.InDelta(t, 60, values["robotlb_hetzner_ratelimit_pause_seconds"], 0)
+	assert.InDelta(t, 1, values["robotlb_hetzner_ratelimited_total"], 0)
+}

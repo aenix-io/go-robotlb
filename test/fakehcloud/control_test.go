@@ -452,3 +452,99 @@ func TestControlRefusesANetworkWithoutAName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, networks)
 }
+
+func TestControlSeedsAPrimaryIPWithItsLocationAssigneeAutoDeleteAndBlock(t *testing.T) {
+	t.Parallel()
+
+	url, api := controlled(t)
+
+	var seeded struct {
+		ID int64 `json:"id"`
+	}
+	require.Equal(t, http.StatusCreated, call(t, http.MethodPost, url+"/_fake/primary_ips", map[string]any{
+		"name": "edge-v4", "type": "ipv4", "location": map[string]any{"name": "fsn1"},
+		"assignee_id": 42, "assignee_type": "load_balancer", "auto_delete": true, "blocked": true,
+	}, &seeded))
+
+	primary, _, err := api.PrimaryIP.GetByID(t.Context(), seeded.ID)
+	require.NoError(t, err)
+	require.NotNil(t, primary)
+	assert.Equal(t, "edge-v4", primary.Name)
+	assert.Equal(t, "fsn1", primary.Location.Name)
+	assert.Equal(t, int64(42), primary.AssigneeID)
+	assert.True(t, primary.AutoDelete)
+	assert.True(t, primary.Blocked)
+
+	assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+"/_fake/primary_ips", map[string]any{"id": seeded.ID}, nil),
+		"a seed under a taken ID")
+}
+
+func TestControlSeedsAnUploadedCertificateAndListsTheCertificates(t *testing.T) {
+	t.Parallel()
+
+	url, api := controlled(t)
+
+	var seeded struct {
+		ID int64 `json:"id"`
+	}
+	require.Equal(t, http.StatusCreated, call(t, http.MethodPost, url+"/_fake/certificates", map[string]any{
+		"name": "web-cert", "type": "uploaded", "domain_names": []string{"web.example.com"},
+	}, &seeded))
+
+	certificate, _, err := api.Certificate.GetByID(t.Context(), seeded.ID)
+	require.NoError(t, err)
+	require.NotNil(t, certificate)
+	assert.Equal(t, "web-cert", certificate.Name)
+	assert.Equal(t, hcloud.CertificateTypeUploaded, certificate.Type)
+
+	var listed []map[string]any
+	require.Equal(t, http.StatusOK, call(t, http.MethodGet, url+"/_fake/certificates", nil, &listed))
+	require.Len(t, listed, 1)
+	assert.Equal(t, "web-cert", listed[0]["name"])
+	assert.Contains(t, listed[0], "used_by")
+
+	assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+"/_fake/certificates", map[string]any{"id": seeded.ID}, nil),
+		"a seed under a taken ID")
+}
+
+func TestControlSetsTheIssuanceOfAManagedCertificateWithItsReason(t *testing.T) {
+	t.Parallel()
+
+	url, api := controlled(t)
+
+	var seeded struct {
+		ID int64 `json:"id"`
+	}
+	require.Equal(t, http.StatusCreated, call(t, http.MethodPost, url+"/_fake/certificates", map[string]any{
+		"name": "web.shop-cert", "type": "managed", "domain_names": []string{"web.example.com"},
+		"status": map[string]any{"issuance": "pending"},
+	}, &seeded))
+
+	issuance := fmt.Sprintf("%s/_fake/certificates/%d/issuance", url, seeded.ID)
+
+	require.Equal(t, http.StatusNoContent, call(t, http.MethodPost, issuance, map[string]any{"status": "failed", "reason": "no DNS record"}, nil))
+
+	certificate, _, err := api.Certificate.GetByID(t.Context(), seeded.ID)
+	require.NoError(t, err)
+	require.NotNil(t, certificate.Status)
+	assert.Equal(t, hcloud.CertificateStatusTypeFailed, certificate.Status.Issuance)
+	require.NotNil(t, certificate.Status.Error)
+	assert.Equal(t, "no DNS record", certificate.Status.Error.Message)
+
+	require.Equal(t, http.StatusNoContent, call(t, http.MethodPost, issuance, map[string]any{"status": "completed"}, nil))
+
+	certificate, _, err = api.Certificate.GetByID(t.Context(), seeded.ID)
+	require.NoError(t, err)
+	assert.Equal(t, hcloud.CertificateStatusTypeCompleted, certificate.Status.Issuance)
+	assert.Nil(t, certificate.Status.Error, "an issued certificate carries no error")
+
+	for name, body := range map[string]map[string]any{
+		"unknown status": {"status": "almost"},
+		"unknown key":    {"status": "pending", "why": "typo"},
+	} {
+		assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, issuance, body, nil), name)
+	}
+
+	assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+"/_fake/certificates/999/issuance",
+		map[string]any{"status": "completed"}, nil), "a certificate that does not exist")
+}
