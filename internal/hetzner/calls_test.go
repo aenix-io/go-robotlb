@@ -1,6 +1,7 @@
 package hetzner_test
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -115,7 +116,7 @@ func TestCreateLabelUpdateAndDeleteAreRetriedOnTemporaryErrors(t *testing.T) {
 		id := h.fake.AddBalancer(owned("uid-1"))
 		h.fake.Fail(fault(http.MethodDelete, balancerPath(id), "robot_unavailable", http.StatusServiceUnavailable, 2))
 
-		require.NoError(t, h.client.Release(t.Context(), "uid-1"))
+		require.NoError(t, h.release(t, "uid-1"))
 
 		assert.Empty(t, h.fake.Balancers())
 		assert.Equal(t, 3, countCalls(h, http.MethodDelete, balancerPath(id)))
@@ -256,7 +257,7 @@ func TestNoRequestReachesHetznerWhileTheRateLimitPauseLasts(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, 40*time.Second, pause)
 
-	err = h.client.Release(t.Context(), "uid-2")
+	err = h.release(t, "uid-2")
 	requireClass(t, err, hetzner.ErrRateLimited)
 
 	_, err = h.client.MaxTargets(t.Context(), "lb31")
@@ -325,7 +326,7 @@ func TestHetznerTokenIsNeverInErrorsOrLogs(t *testing.T) {
 	failures = append(failures, err)
 
 	h.fake.Fail(fault(http.MethodDelete, "", "protected", http.StatusForbidden, 1))
-	err = h.client.Release(t.Context(), "uid-2")
+	err = h.release(t, "uid-2")
 	require.Error(t, err)
 	failures = append(failures, err)
 
@@ -356,4 +357,45 @@ func TestHetznerTokenIsNeverInErrorsOrLogs(t *testing.T) {
 	}
 
 	assert.NotContains(t, h.logs.String(), token)
+}
+
+func TestCreateWhoseActionFailsIsAnErrorAndGoesNoFurther(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.KeepActionsRunning(1)
+	h.fake.Fail(fault(http.MethodGet, "/actions", "forbidden", http.StatusForbidden, 1))
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "create load balancer")
+	assert.Equal(t, []string{"POST /load_balancers"}, commands(h.fake.Journal()))
+}
+
+// Without the target limit of the type nothing can be planned, so no
+// target is removed or added.
+func TestExistingBalancerIsLeftAsItIsWhenTheTypeLookupFails(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.AddBalancer(owned("uid-1", targetsOf(nodes...)...))
+	h.fake.Fail(fault(http.MethodGet, "/load_balancer_types", "forbidden", http.StatusForbidden, 0))
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "forbidden")
+	assert.Empty(t, h.fake.Mutations())
+}
+
+// A request cut short by its context names the URL it went for, which
+// shows where a client without an endpoint sends its requests.
+func TestClientWithoutAnEndpointCallsThePublicAPI(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := hetzner.New(token).MaxTargets(ctx, "lb11")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "https://api.hetzner.cloud/v1/")
 }

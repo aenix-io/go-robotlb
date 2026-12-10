@@ -139,6 +139,13 @@ func TestFakeCreatesAManagedCertificatePendingUntilItIsIssued(t *testing.T) {
 	require.NotNil(t, created.Action, "a managed certificate comes with the action of its issuance")
 	assert.Equal(t, hcloud.CertificateStatusTypePending, created.Certificate.Status.Issuance)
 
+	require.NoError(t, fake.SetCertificateIssuance(created.Certificate.ID, "failed"))
+
+	failed, _, err := api.Certificate.GetByID(t.Context(), created.Certificate.ID)
+	require.NoError(t, err)
+	assert.Equal(t, hcloud.CertificateStatusTypeFailed, failed.Status.Issuance)
+	assert.Nil(t, failed.Status.Error, "a failed issuance set without a reason carries no error")
+
 	require.NoError(t, fake.SetCertificateIssuance(created.Certificate.ID, "completed"))
 
 	issued, _, err := api.Certificate.GetByID(t.Context(), created.Certificate.ID)

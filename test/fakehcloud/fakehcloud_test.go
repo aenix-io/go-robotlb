@@ -1,10 +1,12 @@
 package fakehcloud_test
 
 import (
+	json "encoding/json/v2"
 	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -310,9 +312,13 @@ func TestFakeRefusesANetworkWithoutAName(t *testing.T) {
 func TestFakeListsBalancersByIDWhateverTheirDistance(t *testing.T) {
 	t.Parallel()
 
+	// The largest ID a seed may have, and one far enough below zero that
+	// the difference of the two does not fit in an int64.
+	last, first := int64(math.MaxInt64-1<<32), int64(-1<<33)
+
 	fake := fakehcloud.New()
-	fake.AddBalancer(&schema.LoadBalancer{ID: math.MaxInt64, Name: "last"})
-	fake.AddBalancer(&schema.LoadBalancer{ID: -1, Name: "first"})
+	fake.AddBalancer(&schema.LoadBalancer{ID: last, Name: "last"})
+	fake.AddBalancer(&schema.LoadBalancer{ID: first, Name: "first"})
 
 	// Balancers are kept in a map, so each call may start from either
 	// order; a hundred calls miss a wrong comparator about once in half a
@@ -320,7 +326,7 @@ func TestFakeListsBalancersByIDWhateverTheirDistance(t *testing.T) {
 	for range 100 {
 		balancers := fake.Balancers()
 		require.Len(t, balancers, 2)
-		require.Equal(t, []int64{-1, math.MaxInt64}, []int64{balancers[0].ID, balancers[1].ID})
+		require.Equal(t, []int64{first, last}, []int64{balancers[0].ID, balancers[1].ID})
 	}
 }
 
@@ -354,4 +360,103 @@ func TestFakeGivesASeededServiceWithoutAHealthCheckTheDefaultOne(t *testing.T) {
 	assert.Equal(t, 5, balancer.Services[0].HealthCheck.Retries)
 	assert.Equal(t, &schema.LoadBalancerServiceHealthCheck{Protocol: "tcp", Port: 30443, Interval: 5, Timeout: 3, Retries: 2},
 		balancer.Services[1].HealthCheck, "a seeded check is kept")
+}
+
+// The fake hands out IDs above the largest it has seen, so a seed leaves
+// room for 2^32 more of them; one above that is refused.
+func TestFakeRefusesToSeedAnIDThatLeavesNoRoomForTheIDsAfterIt(t *testing.T) {
+	t.Parallel()
+
+	const largest = int64(math.MaxInt64 - 1<<32)
+
+	fake := fakehcloud.New()
+	fake.AddBalancer(&schema.LoadBalancer{ID: largest, Name: "last"})
+
+	created, _, err := client(t, fake).LoadBalancer.Create(t.Context(), hcloud.LoadBalancerCreateOpts{
+		Name:             "web",
+		LoadBalancerType: &hcloud.LoadBalancerType{Name: "lb11"},
+		Location:         &hcloud.Location{Name: "hel1"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, largest+1, created.LoadBalancer.ID)
+
+	// largest+1 is taken by now, so the refused seeds use an ID no one has.
+	for name, seed := range map[string]func(){
+		"balancer":    func() { fake.AddBalancer(&schema.LoadBalancer{ID: largest + 2, Name: "over"}) },
+		"certificate": func() { fake.AddCertificate(&schema.Certificate{ID: largest + 2, Name: "over"}) },
+		"primary IP":  func() { fake.AddPrimaryIP(&schema.PrimaryIP{ID: largest + 2, Name: "over"}) },
+	} {
+		assert.Panics(t, seed, name)
+	}
+}
+
+// typesPage is a page of the balancer types the fake answers.
+type typesPage struct {
+	schema.LoadBalancerTypeListResponse
+
+	Meta schema.Meta `json:"meta"`
+}
+
+// listTypes asks server for the page of balancer types query names.
+func listTypes(t *testing.T, server *httptest.Server, query string) typesPage {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/load_balancer_types?"+query, nil)
+	require.NoError(t, err)
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+
+	defer func() { require.NoError(t, resp.Body.Close()) }()
+
+	var page typesPage
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NoError(t, json.UnmarshalRead(resp.Body, &page))
+	require.NotNil(t, page.Meta.Pagination)
+
+	return page
+}
+
+func TestFakeAnswersAPageFarPastTheLastOneWithAnEmptyList(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(fakehcloud.New())
+	t.Cleanup(server.Close)
+
+	assert.Empty(t, listTypes(t, server, "page=4611686018427387904&per_page=4").LoadBalancerTypes)
+}
+
+func TestFakeNamesTheLastPageOfAListThatFillsItExactly(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(fakehcloud.New())
+	t.Cleanup(server.Close)
+
+	total := listTypes(t, server, "").Meta.Pagination.TotalEntries
+	require.Positive(t, total)
+
+	page := listTypes(t, server, "per_page="+strconv.Itoa(total))
+	assert.Len(t, page.LoadBalancerTypes, total)
+	assert.Equal(t, 1, page.Meta.Pagination.LastPage)
+	assert.Zero(t, page.Meta.Pagination.NextPage)
+}
+
+func TestFakeSeedsANetworkWithACloudSubnetInEachZone(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	fake.AddNetworkInZones("private", "eu-central", "us-east")
+
+	network, _, err := client(t, fake).Network.GetByName(t.Context(), "private")
+	require.NoError(t, err)
+	require.NotNil(t, network)
+
+	zones := make([]hcloud.NetworkZone, 0, len(network.Subnets))
+	for _, subnet := range network.Subnets {
+		assert.Equal(t, hcloud.NetworkSubnetTypeCloud, subnet.Type)
+		zones = append(zones, subnet.NetworkZone)
+	}
+
+	assert.Equal(t, []hcloud.NetworkZone{"eu-central", "us-east"}, zones)
 }

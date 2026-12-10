@@ -10,8 +10,10 @@ import (
 	"cmp"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -243,13 +245,29 @@ func (s *Server) AddNetwork(name string) int64 {
 	return id
 }
 
+// AddNetworkInZones adds a private network as AddNetwork does, with one
+// cloud subnet in each of zones, and returns its ID.
+func (s *Server) AddNetworkInZones(name string, zones ...string) int64 {
+	subnets := make([]schema.NetworkSubnet, 0, len(zones))
+	for i, zone := range zones {
+		subnets = append(subnets, schema.NetworkSubnet{Type: "cloud", IPRange: fmt.Sprintf("10.0.%d.0/24", i), NetworkZone: zone})
+	}
+
+	id, err := s.addNetwork(name, subnets...)
+	if err != nil {
+		panic(err)
+	}
+
+	return id
+}
+
 // AddBalancer seeds a copy of seed without the API's checks, so a test can
 // set up states the API would refuse to create, such as two balancers of
 // one name. Zero fields get defaults: an ID, type lb11, location hel1,
 // round_robin, a public interface with addresses, empty labels and the
 // creation time, and a service without a health check gets the one a
 // created service has. It returns the ID, and panics when another balancer
-// has the seed's ID.
+// has the seed's ID or the ID is one claimID refuses.
 func (s *Server) AddBalancer(seed *schema.LoadBalancer) int64 {
 	id, err := s.addBalancer(seed)
 	if err != nil {
@@ -280,7 +298,7 @@ func (s *Server) Balancers() []schema.LoadBalancer {
 	return s.sortedBalancers()
 }
 
-func (s *Server) addNetwork(name string) (int64, error) {
+func (s *Server) addNetwork(name string, subnets ...schema.NetworkSubnet) (int64, error) {
 	if name == "" {
 		return 0, errors.New("a network needs a name")
 	}
@@ -289,7 +307,7 @@ func (s *Server) addNetwork(name string) (int64, error) {
 	defer s.mu.Unlock()
 
 	id := s.newID()
-	s.networks = append(s.networks, schema.Network{ID: id, Name: name, IPRange: "10.0.0.0/16", Created: createdAt()})
+	s.networks = append(s.networks, schema.Network{ID: id, Name: name, IPRange: "10.0.0.0/16", Subnets: subnets, Created: createdAt()})
 
 	return id, nil
 }
@@ -303,11 +321,13 @@ func (s *Server) addBalancer(seed *schema.LoadBalancer) (int64, error) {
 	}
 
 	balancer := clone(seed)
-	if balancer.ID == 0 {
-		balancer.ID = s.newID()
-	}
 
-	s.nextID = max(s.nextID, balancer.ID)
+	var err error
+
+	balancer.ID, err = s.claimID(balancer.ID)
+	if err != nil {
+		return 0, err
+	}
 
 	if balancer.LoadBalancerType.Name == "" {
 		balancer.LoadBalancerType.Name = defaultType
@@ -401,6 +421,27 @@ func (s *Server) newID() int64 {
 	s.nextID++
 
 	return s.nextID
+}
+
+// maxSeedID is the largest ID a seed may take, so that the IDs the fake
+// hands out after it never wrap.
+const maxSeedID = math.MaxInt64 - 1<<32
+
+// claimID returns seedID, or a new ID when it is 0, and keeps the IDs
+// handed out later above it. It refuses a seedID above maxSeedID. caller
+// holds mu.
+func (s *Server) claimID(seedID int64) (int64, error) {
+	if seedID == 0 {
+		return s.newID(), nil
+	}
+
+	if seedID > maxSeedID {
+		return 0, errors.Errorf("ID %d leaves no room for the IDs after it; a seed takes %d at most", seedID, maxSeedID)
+	}
+
+	s.nextID = max(s.nextID, seedID)
+
+	return seedID, nil
 }
 
 // caller holds mu.
@@ -546,9 +587,15 @@ func writePage[T any](w http.ResponseWriter, r *http.Request, key string, items 
 		perPage = defaultPerPage
 	}
 
-	lastPage := max(1, (len(items)+perPage-1)/perPage)
-	start := min(len(items), (page-1)*perPage)
-	end := min(len(items), start+perPage)
+	// Written so that no page or per_page a client sends overflows.
+	lastPage := max(1, (len(items)-1)/perPage+1)
+	start := len(items)
+
+	if page <= lastPage {
+		start = (page - 1) * perPage
+	}
+
+	end := start + min(perPage, len(items)-start)
 
 	pagination := schema.MetaPagination{Page: page, PerPage: perPage, LastPage: lastPage, TotalEntries: len(items)}
 	if page > 1 {

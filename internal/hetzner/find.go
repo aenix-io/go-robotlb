@@ -19,6 +19,9 @@ const (
 	skip
 )
 
+// fallbackLocation takes a new balancer that nothing else places.
+const fallbackLocation = "hel1"
+
 // obtain returns the balancer labelled with the service UID, else adopts
 // an unlabelled one under the legacy name or the name, else creates one.
 func (c *Client) obtain(ctx context.Context, spec *Spec, found *found) (*hcloud.LoadBalancer, error) {
@@ -176,9 +179,11 @@ func (c *Client) adopt(ctx context.Context, balancer *hcloud.LoadBalancer, servi
 	})
 }
 
-// create creates the balancer in its location, else in the location of
-// its Primary IPs, which the API requires them to share, else in its
-// network zone.
+// create creates the balancer in its location, else in its network zone,
+// at the location of its Primary IPs when it has them, which the API
+// requires them to share, else in that location, else in the network
+// zone of its network when every subnet is in one, else in
+// fallbackLocation.
 func (c *Client) create(ctx context.Context, spec *Spec, found *found) (*hcloud.LoadBalancer, error) {
 	location, err := usablePrimaryIPs(spec, found)
 	if err != nil {
@@ -199,6 +204,10 @@ func (c *Client) create(ctx context.Context, spec *Spec, found *found) (*hcloud.
 		opts.Location = &hcloud.Location{Name: location}
 	case spec.NetworkZone != "":
 		opts.NetworkZone = hcloud.NetworkZone(spec.NetworkZone)
+	case networkZone(found.network) != "":
+		opts.NetworkZone = networkZone(found.network)
+	default:
+		opts.Location = &hcloud.Location{Name: fallbackLocation}
 	}
 
 	if found.primaryIPv4 != nil || found.primaryIPv6 != nil {

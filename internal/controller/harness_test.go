@@ -78,7 +78,7 @@ func (f *fakeBalancers) Reconcile(_ context.Context, spec *hetzner.Spec) (hetzne
 	return f.result, f.err
 }
 
-func (f *fakeBalancers) Release(_ context.Context, serviceUID string) error {
+func (f *fakeBalancers) Release(_ context.Context, serviceUID string) (hetzner.ReleaseResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -89,7 +89,7 @@ func (f *fakeBalancers) Release(_ context.Context, serviceUID string) error {
 	f.calls = append(f.calls, "release")
 	f.releases = append(f.releases, serviceUID)
 
-	return f.releaseErr
+	return hetzner.ReleaseResult{}, f.releaseErr
 }
 
 func (f *fakeBalancers) MaxTargets(context.Context, string) (int, error) {

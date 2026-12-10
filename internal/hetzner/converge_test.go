@@ -383,13 +383,13 @@ func TestServicesOnUnwantedPortsAreDeleted(t *testing.T) {
 
 	h := newHarness(t)
 	seed := owned("uid-1", targetsOf(nodes...)...)
-	seed.Services = append(seed.Services, serviceSchema(tcpService(8080, 30808)))
+	seed.Services = append(seed.Services, serviceSchema(tcpService(8080, 30808)), serviceSchema(tcpService(8443, 30843)))
 	id := h.fake.AddBalancer(seed)
 
 	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1"))
 	require.NoError(t, err)
 
-	assert.Equal(t, []string{"delete_service"}, commands(h.fake.Journal()))
+	assert.Equal(t, []string{"delete_service", "delete_service"}, commands(h.fake.Journal()))
 	assert.Equal(t, []schema.LoadBalancerService{serviceSchema(tcpService(80, 30080))}, h.balancer(t, id).Services)
 }
 
@@ -689,4 +689,75 @@ func TestMaxTargetsOfAnUnknownTypeIsAnErrorNamingIt(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "lb99")
+}
+
+// A create request cannot ask for an address in the network, so a public
+// balancer gets its network from the network step, with the wanted IP.
+func TestNewPublicBalancerIsAttachedToItsNetworkAfterTheCreate(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	network := h.fake.AddNetwork("private")
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withNetwork("private", "10.0.0.5")))
+	require.NoError(t, err)
+
+	assert.Nil(t, createRequest(t, h).Network)
+	assert.Equal(t, []schema.LoadBalancerPrivateNet{{Network: network, IP: "10.0.0.5"}}, h.only(t).PrivateNet)
+}
+
+func TestAddedServiceSendsHTTPCheckSettingsOnlyForAnHTTPCheckAndNoEmptyDomain(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	seed := owned("uid-1", targetsOf(nodes...)...)
+	seed.Services = nil
+	h.fake.AddBalancer(seed)
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withServices(tcpService(80, 30080), httpChecked(443, 30443, 31000))))
+	require.NoError(t, err)
+
+	checks := map[int]*schema.LoadBalancerActionAddServiceRequestHealthCheck{}
+
+	for _, request := range h.fake.Mutations() {
+		if strings.HasSuffix(request.Path, "/actions/add_service") {
+			var body schema.LoadBalancerActionAddServiceRequest
+
+			require.NoError(t, json.Unmarshal([]byte(request.Body), &body))
+			require.NotNil(t, body.ListenPort)
+			checks[*body.ListenPort] = body.HealthCheck
+		}
+	}
+
+	require.Contains(t, checks, 80)
+	require.Contains(t, checks, 443)
+	assert.Nil(t, checks[80].HTTP, "a TCP check got HTTP settings")
+	require.NotNil(t, checks[443].HTTP)
+	assert.Nil(t, checks[443].HTTP.Domain, "an HTTP check without a domain sent one")
+}
+
+func TestUpdatedServiceWithATCPCheckSendsNoHTTPCheckSettings(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.AddBalancer(owned("uid-1", targetsOf(nodes...)...))
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withServices(tcpService(80, 30081))))
+	require.NoError(t, err)
+
+	updates := 0
+
+	for _, request := range h.fake.Mutations() {
+		if strings.HasSuffix(request.Path, "/actions/update_service") {
+			var body schema.LoadBalancerActionUpdateServiceRequest
+
+			require.NoError(t, json.Unmarshal([]byte(request.Body), &body))
+			require.NotNil(t, body.HealthCheck)
+			assert.Nil(t, body.HealthCheck.HTTP, "a TCP check got HTTP settings")
+
+			updates++
+		}
+	}
+
+	assert.Equal(t, 1, updates)
 }

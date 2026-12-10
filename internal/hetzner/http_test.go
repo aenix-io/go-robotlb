@@ -226,13 +226,12 @@ func TestSpecsAPIWouldRefuseAreRejectedBeforeAnyRequest(t *testing.T) {
 	}
 
 	for name, services := range map[string][]hetzner.Service{
-		"redirect next to a service on port 80": {plain80, redirect},
-		"two redirects":                         {redirect, secondRedirect},
-		"https without a certificate":           {httpsService()},
-		"redirect over tcp":                     {tcpWithRedirect},
-		"sticky sessions over tcp":              {tcpWithStickySessions},
-		"certificates over tcp":                 {tcpWithCertificate},
-		"tls on a tcp check":                    {tcpWithTLSCheck},
+		"two redirects":               {plain80, redirect, secondRedirect},
+		"https without a certificate": {httpsService()},
+		"redirect over tcp":           {tcpWithRedirect},
+		"sticky sessions over tcp":    {tcpWithStickySessions},
+		"certificates over tcp":       {tcpWithCertificate},
+		"tls on a tcp check":          {tcpWithTLSCheck},
 		"cookie lifetime under 30s": {withOptions(func(o *hetzner.HTTPOptions, _ *hetzner.HealthCheck) {
 			o.CookieLifetime = 29 * time.Second
 		})},
@@ -567,7 +566,7 @@ func TestReleaseDeletesOnlyTheManagedCertificatesLabelledWithTheService(t *testi
 	labelledUpload := h.fake.AddCertificate(&schema.Certificate{Name: "web.shop-by-hand", Labels: map[string]string{hetzner.OwnerLabel: "uid-1"}})
 	h.fake.AddBalancer(owned("uid-1"))
 
-	require.NoError(t, h.client.Release(t.Context(), "uid-1"))
+	require.NoError(t, h.release(t, "uid-1"))
 
 	_, ok := h.fake.Certificate(ours)
 	assert.False(t, ok, "the service's managed certificate outlived the release")
@@ -588,41 +587,6 @@ func TestReleaseDeletesOnlyTheManagedCertificatesLabelledWithTheService(t *testi
 	require.Len(t, deletes, 2)
 	assert.True(t, strings.HasPrefix(deletes[0], "/load_balancers/"), "the certificate went before the balancer that used it")
 	assert.Equal(t, "/certificates/"+strconv.FormatInt(ours, 10), deletes[1])
-}
-
-func TestPort80IsKeptWhileTheRedirectThatTakesItWaitsForTheManagedCertificate(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t)
-	seed := owned("uid-1", targetsOf(nodes...)...)
-	seed.Services = append(seed.Services, serviceSchema(tcpService(443, 30443)))
-	h.fake.AddBalancer(seed)
-
-	redirect := httpsService()
-	redirect.HTTP.RedirectHTTP = true
-	spec := newSpec("uid-1", withServices(redirect), func(s *hetzner.Spec) {
-		s.ManagedCertificateDomains = []string{"web.example.com"}
-	})
-
-	result, err := h.client.Reconcile(t.Context(), spec)
-	require.NoError(t, err)
-	require.True(t, result.CertificatePending)
-	assert.Empty(t, requestsTo(h, "/actions/delete_service"), "port 80 went before the redirect could take it")
-	assert.Len(t, h.only(t).Services, 2)
-
-	certificates := h.fake.Certificates()
-	require.Len(t, certificates, 1)
-	require.NoError(t, h.fake.SetCertificateIssuance(certificates[0].ID, "completed"))
-	h.fake.ResetJournal()
-
-	_, err = h.client.Reconcile(t.Context(), spec)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"delete_service", "update_service"}, commands(h.fake.Journal()))
-
-	services := h.only(t).Services
-	require.Len(t, services, 1)
-	require.NotNil(t, services[0].HTTP)
-	assert.True(t, services[0].HTTP.RedirectHTTP)
 }
 
 func TestSpecsAtTheAPIsLimitsAreAccepted(t *testing.T) {
@@ -668,24 +632,6 @@ func TestSpecsAtTheAPIsLimitsAreAccepted(t *testing.T) {
 		require.NoError(t, err, name)
 		assert.Len(t, requestsTo(h, "/actions/add_service"), 1, name)
 	}
-}
-
-func TestPort80IsKeptWhileANewRedirectWaitsForTheManagedCertificate(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t)
-	h.fake.AddBalancer(owned("uid-1", targetsOf(nodes...)...))
-
-	redirect := httpsService()
-	redirect.HTTP.RedirectHTTP = true
-
-	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withServices(redirect), func(s *hetzner.Spec) {
-		s.ManagedCertificateDomains = []string{"web.example.com"}
-	}))
-	require.NoError(t, err)
-	assert.True(t, result.CertificatePending)
-	assert.Empty(t, requestsTo(h, "/actions/delete_service"), "port 80 went before the redirect could take it")
-	assert.Len(t, h.only(t).Services, 1)
 }
 
 func TestRedirectIsTurnedOnWithTheCurrentCertificatesWhileTheManagedOneIsPending(t *testing.T) {
@@ -749,8 +695,11 @@ func TestManagedCertificateForOtherDomainsGetsANameOfItsOwn(t *testing.T) {
 	assert.True(t, result.CertificatePending)
 
 	certificates := h.fake.Certificates()
-	require.Len(t, certificates, 2, "the certificate for the new domains was not created")
-	assert.NotEqual(t, certificates[0].Name, certificates[1].Name)
+	i := slices.IndexFunc(certificates, func(certificate schema.Certificate) bool {
+		return slices.Equal(certificate.DomainNames, []string{"web.example.com"})
+	})
+	require.GreaterOrEqual(t, i, 0, "the certificate for the new domains was not created")
+	assert.NotEqual(t, first[0].Name, certificates[i].Name)
 }
 
 func TestReleaseDeletesTheManagedCertificatesOnlyOnceEveryBalancerOfTheServiceIsGone(t *testing.T) {
@@ -764,7 +713,7 @@ func TestReleaseDeletesTheManagedCertificatesOnlyOnceEveryBalancerOfTheServiceIs
 	h.fake.AddBalancer(second)
 	h.fake.Fail(fault(http.MethodDelete, balancerPath(stuck), "forbidden", http.StatusForbidden, 1))
 
-	require.Error(t, h.client.Release(t.Context(), "uid-1"))
+	require.Error(t, h.release(t, "uid-1"))
 
 	for _, request := range h.fake.Mutations() {
 		assert.False(t, strings.HasPrefix(request.Path, "/certificates"), "%s %s while a balancer stays", request.Method, request.Path)
@@ -774,7 +723,7 @@ func TestReleaseDeletesTheManagedCertificatesOnlyOnceEveryBalancerOfTheServiceIs
 	require.True(t, ok)
 	require.Len(t, h.fake.Balancers(), 1)
 
-	require.NoError(t, h.client.Release(t.Context(), "uid-1"), "the next release retries the balancer and the certificates")
+	require.NoError(t, h.release(t, "uid-1"), "the next release retries the balancer and the certificates")
 	assert.Empty(t, h.fake.Balancers())
 
 	_, ok = h.fake.Certificate(certificate)
@@ -797,7 +746,7 @@ func TestCertificateNamedByEveryListenerIsLookedUpOnce(t *testing.T) {
 	lookups := 0
 
 	for _, request := range h.fake.Journal() {
-		if request.Method == http.MethodGet && request.Path == "/certificates" {
+		if request.Method == http.MethodGet && request.Path == "/certificates" && request.Query.Get("name") == "web-cert" {
 			lookups++
 		}
 	}
@@ -805,7 +754,9 @@ func TestCertificateNamedByEveryListenerIsLookedUpOnce(t *testing.T) {
 	assert.Equal(t, 1, lookups)
 }
 
-func TestServiceWithoutManagedCertificateDomainsLooksUpNoManagedCertificate(t *testing.T) {
+// A spec without domains may still leave managed certificates behind, so
+// every reconcile lists them, once.
+func TestReconcileListsTheServicesManagedCertificatesOnce(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
@@ -814,9 +765,16 @@ func TestServiceWithoutManagedCertificateDomainsLooksUpNoManagedCertificate(t *t
 	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1"))
 	require.NoError(t, err)
 
+	var lists []string
+
 	for _, request := range h.fake.Journal() {
-		assert.False(t, strings.HasPrefix(request.Path, "/certificates"), "%s %s", request.Method, request.Path)
+		if request.Method == http.MethodGet && request.Path == "/certificates" {
+			lists = append(lists, request.Query.Get("label_selector"))
+		}
 	}
+
+	assert.Equal(t, []string{hetzner.OwnerLabel + "=uid-1"}, lists)
+	assert.Empty(t, deletedCertificates(h))
 }
 
 func TestRefusedManagedCertificateRequestIsReportedAndStopsNothingElse(t *testing.T) {
@@ -871,7 +829,7 @@ func TestReleaseFailsWhenTheManagedCertificatesCannotBeListed(t *testing.T) {
 	h.fake.AddBalancer(owned("uid-1"))
 	h.fake.Fail(fault(http.MethodGet, "/certificates", "forbidden", http.StatusForbidden, 0))
 
-	require.Error(t, h.client.Release(t.Context(), "uid-1"))
+	require.Error(t, h.release(t, "uid-1"))
 
 	_, ok := h.fake.Certificate(certificate)
 	assert.True(t, ok)

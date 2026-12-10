@@ -50,6 +50,15 @@ func newHarness(t *testing.T) *harness {
 	return h
 }
 
+// release releases uid and returns the error alone.
+func (h *harness) release(t *testing.T, uid string) error {
+	t.Helper()
+
+	_, err := h.client.Release(t.Context(), uid)
+
+	return errors.WithStack(err)
+}
+
 // only returns the one balancer the fake holds.
 func (h *harness) only(t *testing.T) schema.LoadBalancer {
 	t.Helper()

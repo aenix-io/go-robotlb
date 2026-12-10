@@ -49,6 +49,18 @@ A release installed with Helm 4 is upgraded with server-side apply, which keeps 
 
 The controller serves Prometheus metrics at `/metrics` on `metrics.port`. `metrics.service.enabled` puts a ClusterIP Service in front of it, and `metrics.serviceMonitor.enabled` adds a Prometheus Operator ServiceMonitor for that Service, so the ServiceMonitor needs the Service. Without these values the chart renders neither.
 
+Next to the Hetzner Cloud request metrics, the controller exports the rate limit budget of the Hetzner Cloud API:
+
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `robotlb_hetzner_ratelimit_limit` | gauge | Requests per hour the budget holds, from the latest answer that reports it; 0 until one does |
+| `robotlb_hetzner_ratelimit_remaining` | gauge | Requests left in the budget, from the latest answer that reports it; 0 until one does |
+| `robotlb_hetzner_ratelimit_gate_closed` | gauge | 1 while the controller sends no request because Hetzner answered 429, else 0 |
+| `robotlb_hetzner_ratelimit_pause_seconds` | gauge | Seconds left of that pause; 0 while requests go out |
+| `robotlb_hetzner_ratelimited_total` | counter | Answers with 429; the requests held back during a pause are not counted |
+
+A controller that has sent no request yet reports 0 for both the limit and the remaining requests, so compare the remaining requests only together with the limit, for example `robotlb_hetzner_ratelimit_remaining < 100 and robotlb_hetzner_ratelimit_limit > 0`.
+
 ## Security defaults
 
 The pod runs as user 65534 with `runAsNonRoot` and the `RuntimeDefault` seccomp profile; the container has a read-only root filesystem, no privilege escalation and no capabilities. A key set in `podSecurityContext` or `securityContext` replaces that default, and a key set to `null` removes it. The container requests 10m CPU and 32Mi memory and has no limits. `resources` merges with this default the same way, so a memory limit below 32Mi needs a lower request too.

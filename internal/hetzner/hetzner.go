@@ -165,7 +165,8 @@ type Spec struct {
 	// without one it needs Network.
 	PublicInterface bool
 	// Network is the private network the balancer is attached to; empty
-	// means none.
+	// means none. Without Location, NetworkZone or a Primary IP, its zone
+	// places a new balancer when every subnet of it is in one zone.
 	Network string
 	// PrivateIP is the balancer's address in Network; empty lets Hetzner
 	// pick one.
@@ -213,6 +214,26 @@ type Result struct {
 	// cannot be issued: its issuance failed, or Hetzner refused to create
 	// it or to retry the issuance.
 	CertificateFailed string
+	// CertificatesInUse are the superseded managed certificates of the
+	// service that something else still uses; they stay until it is free.
+	CertificatesInUse []CertificateInUse
+}
+
+// ReleaseResult is the outcome of a Release.
+type ReleaseResult struct {
+	// CertificatesInUse are the managed certificates of the service that
+	// something else still uses; they stay.
+	CertificatesInUse []CertificateInUse
+}
+
+// CertificateInUse is a managed certificate of the service that was not
+// deleted because something still uses it.
+type CertificateInUse struct {
+	Name string
+	// UsedBy lists the users Hetzner reports, each as its type and ID,
+	// such as "load_balancer 42"; it is empty when Hetzner refused the
+	// delete without naming them.
+	UsedBy []string
 }
 
 // Balancers is the Hetzner Cloud side of the controller. Its calls wait
@@ -224,12 +245,13 @@ type Balancers interface {
 	// unlabelled one under spec.LegacyName or spec.Name, or creates one,
 	// and converges its algorithm, type, network with its public interface,
 	// managed certificate, services, targets and reverse DNS on spec, in
-	// that order.
+	// that order. Then it deletes the service's managed certificates that
+	// nothing uses and the spec no longer asks for.
 	Reconcile(ctx context.Context, spec *Spec) (Result, error)
 	// Release deletes every balancer labelled with serviceUID, then every
-	// managed certificate labelled with it. It never looks anything up by
-	// name.
-	Release(ctx context.Context, serviceUID string) error
+	// managed certificate labelled with it that nothing else uses. It
+	// never looks anything up by name.
+	Release(ctx context.Context, serviceUID string) (ReleaseResult, error)
 	// MaxTargets returns how many targets a balancer of lbType holds.
 	MaxTargets(ctx context.Context, lbType string) (int, error)
 }
@@ -275,7 +297,7 @@ func WithLogger(logger *slog.Logger) Option {
 }
 
 // WithMetrics counts the requests, their durations and those in flight in
-// registry.
+// registry, and exports the rate limit there.
 func WithMetrics(registry prometheus.Registerer) Option {
 	return func(o *options) { o.metrics = registry }
 }
@@ -302,7 +324,9 @@ const (
 
 // New returns a Client that calls Hetzner Cloud with token. Every request
 // goes through one rate limit gate; hcloud-go's own retries are off, the
-// Client retries temporary errors itself.
+// Client retries temporary errors itself. With WithMetrics the gate's
+// metrics go to that registry; when it cannot take them, New logs that and
+// the Client works without them.
 func New(token string, opts ...Option) *Client {
 	settings := options{
 		clock:  wallClock{},
@@ -332,6 +356,13 @@ func New(token string, opts ...Option) *Client {
 
 	if settings.metrics != nil {
 		clientOpts = append(clientOpts, hcloud.WithInstrumentation(settings.metrics))
+
+		// Two clients in one process may share a registry; the second one
+		// works without its own rate limit metrics.
+		err := gate.Register(settings.metrics)
+		if err != nil {
+			settings.logger.Warn("rate limit metrics are not exported", "error", err)
+		}
 	}
 
 	return &Client{
@@ -370,13 +401,14 @@ func (c *Client) Reconcile(ctx context.Context, spec *Spec) (Result, error) {
 }
 
 // Release deletes every balancer labelled with serviceUID, then the
-// managed certificates labelled with it, which the balancers no longer
-// use. It tries each balancer and returns the errors of those it could
-// not delete, except that the rate limit stops it at once.
-func (c *Client) Release(ctx context.Context, serviceUID string) error {
+// managed certificates labelled with it that nothing else uses, and
+// returns the others in the result. It tries each balancer and returns
+// the errors of those it could not delete, except that the rate limit
+// stops it at once.
+func (c *Client) Release(ctx context.Context, serviceUID string) (ReleaseResult, error) {
 	balancers, err := c.owned(ctx, serviceUID)
 	if err != nil {
-		return err
+		return ReleaseResult{}, err
 	}
 
 	var failed []error
@@ -392,7 +424,7 @@ func (c *Client) Release(ctx context.Context, serviceUID string) error {
 		}
 
 		if errors.Is(err, ErrRateLimited) {
-			return err
+			return ReleaseResult{}, err
 		}
 
 		if err != nil {
@@ -401,10 +433,18 @@ func (c *Client) Release(ctx context.Context, serviceUID string) error {
 	}
 
 	if len(failed) > 0 {
-		return errors.Join(failed...)
+		return ReleaseResult{}, errors.Join(failed...)
 	}
 
-	return c.deleteManagedCertificates(ctx, serviceUID, 0)
+	certificates, err := c.managedCertificates(ctx, serviceUID)
+	if err != nil {
+		return ReleaseResult{}, err
+	}
+
+	// The service's balancers are gone, so every user is someone else.
+	inUse, err := c.deleteFree(ctx, certificates, 0)
+
+	return ReleaseResult{CertificatesInUse: inUse}, err
 }
 
 // MaxTargets returns how many targets a balancer of lbType holds. Types do
