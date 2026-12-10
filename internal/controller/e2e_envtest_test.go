@@ -523,6 +523,77 @@ func (c *cluster) warned(t *testing.T, name, reason, note string) {
 	}, timeout, tick)
 }
 
+func TestE2EPendingCertificateIsAnnouncedOnceInTheAPI(t *testing.T) {
+	// A resync interval of a second retries the pending certificate every
+	// second, so the window below spans several reconciles.
+	c := newCluster(t, "--resync-interval=1")
+	c.addNode(t, "e2e-pending-a", "203.0.113.1")
+	c.addService(t, "web", withAnnotations(annotations.ListenerProtocol, "https", annotations.HTTPManagedCertificateDomains, "shop.example.com"))
+
+	// The conditions run in goroutines of their own, possibly after the
+	// test has ended, so a failed list only skips the tick.
+	of := func(reason string) ([]corev1.Event, bool) {
+		var events corev1.EventList
+
+		err := c.client.List(t.Context(), &events, client.InNamespace(c.namespace))
+		if err != nil {
+			return nil, false
+		}
+
+		return slices.DeleteFunc(events.Items, func(e corev1.Event) bool {
+			return e.InvolvedObject.Name != "web" || e.Reason != reason
+		}), true
+	}
+	announced := func() ([]corev1.Event, bool) { return of(controller.ReasonCertificatePending) }
+
+	// Read from the test goroutine: a failed read fails the test instead of
+	// skipping a tick.
+	once := func() {
+		t.Helper()
+
+		events, listed := announced()
+		require.True(t, listed, "the events could not be listed")
+		require.Len(t, events, 1)
+		assert.Equal(t, int32(1), events[0].Count)
+	}
+
+	// Every reconcile lists the managed certificates once.
+	reconciles := func() int {
+		listed := 0
+
+		for _, request := range c.fake.Journal() {
+			if request.Method == http.MethodGet && request.Path == "/certificates" {
+				listed++
+			}
+		}
+
+		return listed
+	}
+
+	require.Eventually(t, func() bool {
+		events, listed := announced()
+
+		return listed && len(events) == 1
+	}, timeout, tick)
+	once()
+
+	before := reconciles()
+
+	assert.Never(t, func() bool {
+		events, listed := announced()
+
+		return listed && (len(events) != 1 || events[0].Count != 1)
+	}, 5*time.Second, tick, "the pending certificate was announced again")
+	once()
+	assert.GreaterOrEqual(t, reconciles()-before, 2, "the window spanned fewer than two reconciles")
+
+	// A reconcile that failed after listing the certificates never decided
+	// on the announcement.
+	failed, listed := of(controller.ReasonSyncFailed)
+	require.True(t, listed, "the events could not be listed")
+	assert.Empty(t, failed, "a reconcile failed, so the window may hold fewer reconciles that decided")
+}
+
 func TestE2EChangedNoteOfALastingWarningReachesTheAPI(t *testing.T) {
 	c := newCluster(t)
 

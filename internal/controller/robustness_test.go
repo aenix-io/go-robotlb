@@ -303,7 +303,11 @@ func (s *eventSink) Create(event *corev1.Event) (*corev1.Event, error) {
 
 func (s *eventSink) Update(event *corev1.Event) (*corev1.Event, error) { return event, nil }
 
-func (s *eventSink) Patch(event *corev1.Event, _ []byte) (*corev1.Event, error) { return event, nil }
+// Patch records the event too: client-go patches the event of a repeated
+// or combined note instead of creating one.
+func (s *eventSink) Patch(event *corev1.Event, _ []byte) (*corev1.Event, error) {
+	return s.Create(event)
+}
 
 func (s *eventSink) reasons() []string {
 	s.mu.Lock()
@@ -328,14 +332,26 @@ func TestEveryReasonOfAServiceHasItsOwnShareOfTheEventRateLimit(t *testing.T) {
 	recorder := broadcaster.NewRecorder(scheme.Scheme, corev1.EventSource{Component: controller.RecorderName})
 	svc := lbService("web")
 
-	for refused := range 30 {
+	// Above client-go's default burst, or nothing here is held back.
+	const sent = 30
+
+	for refused := range sent {
 		recorder.Eventf(svc, corev1.EventTypeWarning, controller.ReasonTargetsMissing, "targets the load balancer refused: %d", refused+1)
 	}
 
 	recorder.Event(svc, corev1.EventTypeWarning, controller.ReasonCertificateFailed, "the managed certificate cannot be issued")
 
-	assert.Eventually(t, func() bool { return slices.Contains(sink.reasons(), controller.ReasonCertificateFailed) },
+	require.Eventually(t, func() bool { return slices.Contains(sink.reasons(), controller.ReasonCertificateFailed) },
 		5*time.Second, 10*time.Millisecond, "the warnings of one reason used up the allowance of another")
+
+	written := 0
+	for _, reason := range sink.reasons() {
+		if reason == controller.ReasonTargetsMissing {
+			written++
+		}
+	}
+
+	assert.Less(t, written, sent, "the first reason was never held back, so its allowance was never used up")
 }
 
 func TestEventRecorderWritesNothingOnceStopped(t *testing.T) {
