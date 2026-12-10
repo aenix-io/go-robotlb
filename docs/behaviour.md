@@ -137,6 +137,14 @@ Under the legacy name such a balancer, or one labelled for another Service, is p
 
 A balancer labelled with another Service's UID is never taken, whatever its name; under the default or `robotlb/balancer` name the event gives that UID and suggests setting `robotlb/balancer`. A balancer without the Service's label is never changed or deleted, except for the label that adoption adds. After adoption the balancer's IP targets become the Service's target addresses, so IP targets that are not among them are removed.
 
+## Placement
+
+A new balancer is created in the location `robotlb/lb-location` names, else in `--default-lb-location`, which is `hel1` by default.
+
+When the Service joins a private network, a balancer outside the network's zones could not join it. So before the create, the controller looks the location up and checks that its network zone holds a subnet of the network. When it does not, or the location does not exist, the create is refused before any change: the event names the network and its zones and says to set `robotlb/lb-location`, or names the location that does not exist. Without a network, Hetzner Cloud checks the location when it creates the balancer.
+
+A balancer that exists, created or [adopted](#adoption), is never moved and never refused for its zone.
+
 ## Private-only balancers
 
 `robotlb/lb-public-interface: "false"` asks for a balancer without a public interface. It needs a network, from `robotlb/lb-network` or `--default-network`; without one the Service is rejected with an event. The balancer is created in its network from the start, and the Service status carries its private address.
@@ -153,7 +161,7 @@ Hetzner Cloud limits the requests of a project per hour. The controller keeps it
 
 Every request names go-robotlb and its version in the User-Agent. `locked`, `conflict` and `robot_unavailable` answers and 5xx errors are retried at most twice, after 1 and 2 seconds. Other errors, such as `invalid_input` or a 404, are not retried within the reconcile.
 
-When Hetzner Cloud answers 429, the controller stops sending requests for every Service until a pause ends. The pause lasts as long as Hetzner Cloud needs, by its rate limit headers, to give 60 requests back, and at least 10 seconds and at most 16 minutes. Without usable headers it starts at one minute and doubles for each 429 in a row, up to 16 minutes. Services resume spread over a quarter of the pause, so they do not all start at once.
+When Hetzner Cloud answers 429, the controller stops sending requests for every Service until a pause ends. The pause lasts as long as Hetzner Cloud needs, by its rate limit headers, to give 60 requests back, and at least 10 seconds and at most 16 minutes. Without usable headers it starts at one minute and doubles for each 429 in a row, up to 16 minutes. Services resume spread over a quarter of the pause, so they do not all start at once. The [rate limit metrics](#probes-and-metrics) show how much of the budget is left and whether requests are paused.
 
 ## Leader election
 
@@ -166,6 +174,7 @@ With `--leader-elect`, which the chart sets from `leaderElection.enabled`, only 
 `/metrics` on `--metrics-bind-address`, `:8080` by default, serves Prometheus metrics:
 
 - controller-runtime's metrics of the `service` controller, such as `controller_runtime_reconcile_total` and `controller_runtime_reconcile_errors_total`, and of its work queue;
-- `hcloud_api_requests_total` by `code`, `method` and `api_endpoint`, `hcloud_api_request_duration_seconds` by `method`, and `hcloud_api_in_flight_requests`, for the requests to Hetzner Cloud.
+- `hcloud_api_requests_total` by `code`, `method` and `api_endpoint`, `hcloud_api_request_duration_seconds` by `method`, and `hcloud_api_in_flight_requests`, for the requests to Hetzner Cloud;
+- `robotlb_hetzner_ratelimit_limit`, `robotlb_hetzner_ratelimit_remaining`, `robotlb_hetzner_ratelimit_gate_closed`, `robotlb_hetzner_ratelimit_pause_seconds` and `robotlb_hetzner_ratelimit_exceeded_total`, for the rate limit of the Hetzner Cloud API. The [chart README](../charts/robotlb/README.md#metrics) says what each one means and how to alert on the remaining requests.
 
 The chart can expose the port with a Service and a Prometheus Operator ServiceMonitor; see the `metrics` values in the [chart README](../charts/robotlb/README.md).
