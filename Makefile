@@ -48,8 +48,13 @@ test-scripts: ## Run the tests of the hack/ scripts
 
 ##@ Contract
 
-check-contract: ## Check docs/dev/contract.md against the Go tests (CONTRACT_STRICT=1 fails on pending items)
-	./hack/check-contract.sh
+# The revision a test listed in the contract must stay listed against:
+# where the branch left main, so a branch behind main is not blamed for
+# what main added since. Empty skips that rule.
+CONTRACT_BASE ?= $(shell git merge-base HEAD origin/main 2>/dev/null)
+
+check-contract: ## Check docs/dev/contract.md against the tests (CONTRACT_STRICT=1 fails on pending items)
+	CONTRACT_BASE="$(CONTRACT_BASE)" ./hack/check-contract.sh
 
 ##@ Linting
 
@@ -89,7 +94,7 @@ container: ## Build the container image
 ##@ CI
 
 ci-go: ## Run all Go CI gates (tests, contract check, lint)
-	go test -race ./... && ./hack/check-contract.sh && $(GOLANGCI_LINT)
+	go test -race ./... && CONTRACT_BASE="$(CONTRACT_BASE)" ./hack/check-contract.sh && $(GOLANGCI_LINT)
 
 ci-helm: helm-docs helm-test helm-lint helm-schema ## Run all chart CI gates (README up to date, tests, lint, schema)
 	git diff --exit-code $(CHART_PATH)/README.md

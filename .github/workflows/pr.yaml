@@ -181,11 +181,16 @@ jobs:
     steps:
       - name: Checkout PR code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The base commit has to be present to read the contract there.
+          fetch-depth: 0
 
       - name: Test the check scripts
         run: make test-scripts
 
-      - name: Every contract item names tests that exist
+      - name: Every contract item names tests that exist, and none was dropped
+        env:
+          CONTRACT_BASE: ${{ github.event.pull_request.base.sha }}
         run: ./hack/check-contract.sh
 
   lint-chart:
