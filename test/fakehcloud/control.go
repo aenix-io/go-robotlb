@@ -1,0 +1,156 @@
+package fakehcloud
+
+import (
+	json "encoding/json/v2"
+	"net/http"
+	"strings"
+
+	"github.com/hetznercloud/hcloud-go/v2/hcloud/schema"
+)
+
+// ControlPrefix is where Handler serves the fake's own endpoints.
+const ControlPrefix = "/_fake/"
+
+const (
+	idKey          = "id"
+	maxErrorStatus = 599
+)
+
+// FaultSpec is a Fault as the control endpoint takes it: a request matches
+// when every field that is set matches.
+type FaultSpec struct {
+	Method       string      `json:"method"`
+	PathSuffix   string      `json:"pathSuffix"`
+	BodyContains string      `json:"bodyContains"`
+	Times        int         `json:"times"`
+	Status       int         `json:"status"`
+	Code         string      `json:"code"`
+	Header       http.Header `json:"header"`
+	Body         string      `json:"body"`
+}
+
+// Fault returns the Fault the spec describes.
+func (f *FaultSpec) Fault() Fault {
+	return Fault{
+		Match: func(r Request) bool {
+			return (f.Method == "" || r.Method == f.Method) &&
+				strings.HasSuffix(r.Path, f.PathSuffix) &&
+				strings.Contains(r.Body, f.BodyContains)
+		},
+		Times:  f.Times,
+		Status: f.Status,
+		Code:   f.Code,
+		Header: f.Header,
+		Body:   f.Body,
+	}
+}
+
+// Handler serves the API, and under ControlPrefix the endpoints a test in
+// another process drives the fake through:
+//
+//	GET    /_fake/health      200
+//	POST   /_fake/balancers   a schema.LoadBalancer to seed; answers {"id": n}
+//	GET    /_fake/balancers   every balancer
+//	POST   /_fake/networks    {"name": ...}; answers {"id": n}
+//	POST   /_fake/types       {"name": ..., "maxTargets": n}
+//	POST   /_fake/faults      a FaultSpec with a status from 400 to 599
+//	POST   /_fake/actions     {"runningPolls": n}, as KeepActionsRunning
+//	GET    /_fake/journal     the journal of API requests
+//	DELETE /_fake/journal     clears the journal
+func (s *Server) Handler() http.Handler {
+	control := http.NewServeMux()
+	control.HandleFunc("GET /_fake/health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	control.HandleFunc("POST /_fake/balancers", s.seedBalancer)
+	control.HandleFunc("GET /_fake/balancers", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.Balancers())
+	})
+	control.HandleFunc("POST /_fake/networks", s.seedNetwork)
+	control.HandleFunc("POST /_fake/types", s.seedType)
+	control.HandleFunc("POST /_fake/faults", s.scriptFault)
+	control.HandleFunc("POST /_fake/actions", s.setActionPolls)
+	control.HandleFunc("GET /_fake/journal", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.Journal())
+	})
+	control.HandleFunc("DELETE /_fake/journal", func(w http.ResponseWriter, _ *http.Request) {
+		s.ResetJournal()
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	// The API stays out of the control paths, so the control mux answers
+	// 404 and 405 for them itself.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, ControlPrefix) {
+			control.ServeHTTP(w, r)
+
+			return
+		}
+
+		s.ServeHTTP(w, r)
+	})
+}
+
+// decodeControl decodes the request body into v, or answers 400 and
+// reports false.
+func decodeControl(w http.ResponseWriter, r *http.Request, v any) bool {
+	err := json.UnmarshalRead(r.Body, v)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, codeJSONError, err.Error())
+
+		return false
+	}
+
+	return true
+}
+
+func (s *Server) seedBalancer(w http.ResponseWriter, r *http.Request) {
+	var seed schema.LoadBalancer
+	if decodeControl(w, r, &seed) {
+		writeJSON(w, http.StatusCreated, map[string]int64{idKey: s.AddBalancer(&seed)})
+	}
+}
+
+func (s *Server) seedNetwork(w http.ResponseWriter, r *http.Request) {
+	var seed struct {
+		Name string `json:"name"`
+	}
+	if decodeControl(w, r, &seed) {
+		writeJSON(w, http.StatusCreated, map[string]int64{idKey: s.AddNetwork(seed.Name)})
+	}
+}
+
+func (s *Server) seedType(w http.ResponseWriter, r *http.Request) {
+	var seed struct {
+		Name       string `json:"name"`
+		MaxTargets int    `json:"maxTargets"`
+	}
+	if decodeControl(w, r, &seed) {
+		s.AddType(seed.Name, seed.MaxTargets)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (s *Server) scriptFault(w http.ResponseWriter, r *http.Request) {
+	var spec FaultSpec
+	if !decodeControl(w, r, &spec) {
+		return
+	}
+
+	if spec.Status < http.StatusBadRequest || spec.Status > maxErrorStatus || spec.Times < 0 {
+		invalidInput("a fault needs a status from 400 to 599 and times of 0 or more").write(w)
+
+		return
+	}
+
+	s.Fail(spec.Fault())
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) setActionPolls(w http.ResponseWriter, r *http.Request) {
+	var spec struct {
+		RunningPolls int `json:"runningPolls"`
+	}
+	if decodeControl(w, r, &spec) {
+		s.KeepActionsRunning(spec.RunningPolls)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}

@@ -23,11 +23,11 @@ import (
 
 // Request is one request the fake received.
 type Request struct {
-	Method    string
-	Path      string
-	Query     url.Values
-	Body      string
-	UserAgent string
+	Method    string     `json:"method"`
+	Path      string     `json:"path"`
+	Query     url.Values `json:"query"`
+	Body      string     `json:"body"`
+	UserAgent string     `json:"userAgent"`
 }
 
 // Mutating reports whether the request asks for a change.
@@ -492,9 +492,4 @@ func clone(balancer *schema.LoadBalancer) schema.LoadBalancer {
 	}
 
 	return out
-}
-
-// Handler is a stub that serves the API alone.
-func (s *Server) Handler() http.Handler {
-	return s
 }
