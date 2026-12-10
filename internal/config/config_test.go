@@ -155,6 +155,7 @@ func TestNewSettingsFollowTheEnvironmentVariableNaming(t *testing.T) {
 		"ROBOTLB_LEADER_ELECT":              "true",
 		"ROBOTLB_LEADER_ELECTION_NAMESPACE": "robotlb",
 		"ROBOTLB_LEADER_ELECTION_ID":        "robotlb-west.example.com",
+		"ROBOTLB_HCLOUD_ENDPOINT":           "https://hcloud.example.com/v1",
 		"ROBOTLB_METRICS_BIND_ADDRESS":      "0",
 		"ROBOTLB_HEALTH_PROBE_BIND_ADDRESS": ":9090",
 		"ROBOTLB_CLUSTER_HEALTHZ":           "true",
@@ -174,6 +175,7 @@ func TestNewSettingsFollowTheEnvironmentVariableNaming(t *testing.T) {
 	want.LeaderElect = true
 	want.LeaderElectionNamespace = "robotlb"
 	want.LeaderElectionID = "robotlb-west.example.com"
+	want.HCloudEndpoint = "https://hcloud.example.com/v1"
 	want.MetricsBindAddress = "0"
 	want.HealthProbeBindAddress = ":9090"
 	want.ClusterHealthz = true
@@ -487,6 +489,32 @@ func TestBindAddressesAcceptHostAndPortOrZero(t *testing.T) {
 		assertAccepts(t, "metrics-bind-address", value, value, func(cfg *config.Config) any { return cfg.MetricsBindAddress })
 		assertAccepts(t, "health-probe-bind-address", value, value, func(cfg *config.Config) any { return cfg.HealthProbeBindAddress })
 	}
+}
+
+// An empty endpoint is the public Hetzner Cloud API.
+func TestHCloudEndpointIsEmptyOrAnHTTPOrHTTPSURL(t *testing.T) {
+	t.Parallel()
+
+	for _, value := range []string{"", "http://127.0.0.1:8080", "https://hcloud.example.com/v1"} {
+		assertAccepts(t, "hcloud-endpoint", value, value, func(cfg *config.Config) any { return cfg.HCloudEndpoint })
+	}
+}
+
+func TestHCloudEndpointThatIsNotAnHTTPOrHTTPSURLIsRejected(t *testing.T) {
+	t.Parallel()
+
+	assertRejectsFlagValues(t, "hcloud-endpoint", "ROBOTLB_HCLOUD_ENDPOINT",
+		"hcloud.example.com", "ftp://hcloud.example.com", "https://", "http//hcloud.example.com", ":",
+		"https://hcloud.example.com/v1?debug=1", "https://hcloud.example.com/v1#top",
+		"https://hcloud.example.com/v1?", "https://hcloud.example.com/v1#", "https://:443")
+}
+
+func TestHCloudEndpointWithCredentialsIsRejectedWithoutShowingThem(t *testing.T) {
+	t.Parallel()
+
+	_, err := loadWithToken(t, "--hcloud-endpoint=https://robotlb:s3cret@hcloud.example.com")
+	requireRejected(t, err, "hcloud-endpoint", "ROBOTLB_HCLOUD_ENDPOINT")
+	assert.NotContains(t, err.Error(), "s3cret")
 }
 
 // The lease is an object name in the namespace.

@@ -58,7 +58,9 @@ func (Secret) MarshalText() ([]byte, error) { return []byte(redacted), nil }
 
 // Config is the validated controller configuration.
 type Config struct {
-	HCloudToken               Secret
+	HCloudToken Secret
+	// HCloudEndpoint is a stub.
+	HCloudEndpoint            string
 	ClusterName               string
 	DefaultNetwork            string
 	DynamicNodeSelector       bool
