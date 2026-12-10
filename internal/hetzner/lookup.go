@@ -22,8 +22,7 @@ type found struct {
 	primaryIPv6 *hcloud.PrimaryIP
 	// certificates maps each certificate the services name to its ID.
 	certificates map[string]int64
-	// managed are the managed certificates labelled with the service; they
-	// are looked up only when the spec wants one.
+	// managed are the managed certificates labelled with the service.
 	managed []*hcloud.Certificate
 }
 
@@ -58,11 +57,11 @@ func (c *Client) lookUp(ctx context.Context, spec *Spec) (*found, error) {
 		return nil, err
 	}
 
-	if len(spec.ManagedCertificateDomains) > 0 {
-		result.managed, err = c.managedCertificates(ctx, spec.ServiceUID)
-		if err != nil {
-			return nil, err
-		}
+	// Listed whatever the spec asks for: those it no longer asks for are
+	// deleted.
+	result.managed, err = c.managedCertificates(ctx, spec.ServiceUID)
+	if err != nil {
+		return nil, err
 	}
 
 	return result, nil

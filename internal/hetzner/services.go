@@ -433,6 +433,9 @@ func (c *Client) deleteService(ctx context.Context, balancer *hcloud.LoadBalance
 	})
 }
 
+// updateService updates the service on svc's port to svc with
+// certificates, and records the certificates on balancer, where the later
+// steps of the reconcile read which certificates its services use.
 func (c *Client) updateService(ctx context.Context, balancer *hcloud.LoadBalancer, svc *Service, certificates []int64) error {
 	check := svc.HealthCheck
 	opts := hcloud.LoadBalancerUpdateServiceOpts{
@@ -466,11 +469,20 @@ func (c *Client) updateService(ctx context.Context, balancer *hcloud.LoadBalance
 		}
 	}
 
-	return c.act(ctx, "update the service on "+listener(balancer, svc.ListenPort), func() (*hcloud.Action, *hcloud.Response, error) {
+	err := c.act(ctx, "update the service on "+listener(balancer, svc.ListenPort), func() (*hcloud.Action, *hcloud.Response, error) {
 		return c.api.LoadBalancer.UpdateService(ctx, balancer, svc.ListenPort, opts)
 	})
+	if err != nil {
+		return err
+	}
+
+	serviceOn(balancer, svc.ListenPort).HTTP.Certificates = certificateRefs(certificates)
+
+	return nil
 }
 
+// addService adds svc with certificates, and records it on balancer as
+// updateService does.
 func (c *Client) addService(ctx context.Context, balancer *hcloud.LoadBalancer, svc *Service, certificates []int64) error {
 	check := svc.HealthCheck
 	opts := hcloud.LoadBalancerAddServiceOpts{
@@ -509,7 +521,17 @@ func (c *Client) addService(ctx context.Context, balancer *hcloud.LoadBalancer, 
 		}
 	}
 
-	return c.act(ctx, "add a service on "+listener(balancer, svc.ListenPort), func() (*hcloud.Action, *hcloud.Response, error) {
+	err := c.act(ctx, "add a service on "+listener(balancer, svc.ListenPort), func() (*hcloud.Action, *hcloud.Response, error) {
 		return c.api.LoadBalancer.AddService(ctx, balancer, opts)
 	})
+	if err != nil {
+		return err
+	}
+
+	balancer.Services = append(balancer.Services, hcloud.LoadBalancerService{
+		ListenPort: svc.ListenPort,
+		HTTP:       hcloud.LoadBalancerServiceHTTP{Certificates: certificateRefs(certificates)},
+	})
+
+	return nil
 }

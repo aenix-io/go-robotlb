@@ -148,6 +148,60 @@ func TestManagedCertificateAListenerOfTheServiceStillNamesIsKept(t *testing.T) {
 	assert.Empty(t, deletedCertificates(h))
 }
 
+// No listener uses a certificate that is still being issued, and the spec
+// asks for its domains, so it stays.
+func TestPendingManagedCertificateTheSpecAsksForIsKept(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	pending := h.fake.AddCertificate(managed("uid-1", "web.shop-cert", "pending", "web.example.com"))
+	h.fake.AddBalancer(owned("uid-1", targetsOf(nodes...)...))
+
+	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withManagedCertificate("web.example.com")))
+	require.NoError(t, err)
+	assert.True(t, result.CertificatePending)
+	assert.Empty(t, deletedCertificates(h))
+	assert.True(t, certificateExists(h, pending))
+}
+
+func TestManagedCertificateAListenerTakesInTheSameReconcileIsKept(t *testing.T) {
+	t.Parallel()
+
+	for name, updated := range map[string]bool{"updated listener": true, "added listener": false} {
+		h := newHarness(t)
+		uploaded := h.fake.AddCertificate(&schema.Certificate{Name: "web-cert"})
+		named := h.fake.AddCertificate(managed("uid-1", "web.shop-cert", "completed", "web.example.com"))
+		seed := owned("uid-1", targetsOf(nodes...)...)
+
+		if updated {
+			seed.Services = append(seed.Services, httpsSchema(uploaded))
+		}
+
+		h.fake.AddBalancer(seed)
+
+		result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withServices(tcpService(80, 30080), httpsService("web.shop-cert"))))
+		require.NoError(t, err, name)
+		assert.Empty(t, deletedCertificates(h), name)
+		assert.Empty(t, result.CertificatesInUse, name)
+		assert.True(t, certificateExists(h, named), name)
+	}
+}
+
+func TestReleaseFailsWhenAManagedCertificateCannotBeDeleted(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	certificate := h.fake.AddCertificate(managed("uid-1", "web.shop-cert", "completed", "web.example.com"))
+	h.fake.Fail(fault(http.MethodDelete, certificatePath(certificate), "forbidden", http.StatusForbidden, 1))
+
+	err := h.release(t, "uid-1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "forbidden")
+
+	require.NoError(t, h.release(t, "uid-1"), "the next release deletes it")
+	assert.False(t, certificateExists(h, certificate))
+}
+
 func TestReleaseKeepsAManagedCertificateAnotherBalancerUsesAndSucceeds(t *testing.T) {
 	t.Parallel()
 

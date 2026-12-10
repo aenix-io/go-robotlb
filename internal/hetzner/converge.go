@@ -11,8 +11,8 @@ import (
 
 // converge brings the algorithm, type, network with its public interface,
 // managed certificate, services, targets and reverse DNS of balancer to
-// spec, in that order, records in result what the steps report, and once
-// the services use the managed certificate deletes the service's others.
+// spec, in that order, records in result what the steps report, and then
+// deletes the service's managed certificates that are left over.
 func (c *Client) converge(ctx context.Context, balancer *hcloud.LoadBalancer, spec *Spec, found *found, result *Result) error {
 	result.PrimaryIPsNotApplied = notApplied(balancer, spec, found)
 
@@ -61,11 +61,9 @@ func (c *Client) converge(ctx context.Context, balancer *hcloud.LoadBalancer, sp
 		return err
 	}
 
-	if managed == 0 {
-		return nil
-	}
+	result.CertificatesInUse, err = c.deleteLeftovers(ctx, balancer, spec, found.managed)
 
-	return c.deleteCertificates(ctx, found.managed, managed)
+	return err
 }
 
 // notApplied returns the Primary IPs of spec, as it names them, that

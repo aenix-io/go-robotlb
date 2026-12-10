@@ -244,7 +244,8 @@ type Balancers interface {
 	// unlabelled one under spec.LegacyName or spec.Name, or creates one,
 	// and converges its algorithm, type, network with its public interface,
 	// managed certificate, services, targets and reverse DNS on spec, in
-	// that order.
+	// that order. Then it deletes the service's managed certificates that
+	// nothing uses and the spec no longer asks for.
 	Reconcile(ctx context.Context, spec *Spec) (Result, error)
 	// Release deletes every balancer labelled with serviceUID, then every
 	// managed certificate labelled with it that nothing else uses. It
@@ -399,9 +400,10 @@ func (c *Client) Reconcile(ctx context.Context, spec *Spec) (Result, error) {
 }
 
 // Release deletes every balancer labelled with serviceUID, then the
-// managed certificates labelled with it, which the balancers no longer
-// use. It tries each balancer and returns the errors of those it could
-// not delete, except that the rate limit stops it at once.
+// managed certificates labelled with it that nothing else uses, and
+// returns the others in the result. It tries each balancer and returns
+// the errors of those it could not delete, except that the rate limit
+// stops it at once.
 func (c *Client) Release(ctx context.Context, serviceUID string) (ReleaseResult, error) {
 	balancers, err := c.owned(ctx, serviceUID)
 	if err != nil {
@@ -433,7 +435,15 @@ func (c *Client) Release(ctx context.Context, serviceUID string) (ReleaseResult,
 		return ReleaseResult{}, errors.Join(failed...)
 	}
 
-	return ReleaseResult{}, c.deleteManagedCertificates(ctx, serviceUID, 0)
+	certificates, err := c.managedCertificates(ctx, serviceUID)
+	if err != nil {
+		return ReleaseResult{}, err
+	}
+
+	// The service's balancers are gone, so every user is someone else.
+	inUse, err := c.deleteFree(ctx, certificates, 0)
+
+	return ReleaseResult{CertificatesInUse: inUse}, err
 }
 
 // MaxTargets returns how many targets a balancer of lbType holds. Types do

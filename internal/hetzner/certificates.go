@@ -122,34 +122,85 @@ func (c *Client) createManagedCertificate(ctx context.Context, balancerName, ser
 	return created.Certificate, nil
 }
 
-// deleteManagedCertificates deletes the managed certificates labelled with
-// serviceUID, except the one with ID keep. It never deletes any other
-// certificate.
-func (c *Client) deleteManagedCertificates(ctx context.Context, serviceUID string, keep int64) error {
-	certificates, err := c.managedCertificates(ctx, serviceUID)
-	if err != nil {
-		return err
+// deleteLeftovers deletes the managed certificates of the service in
+// managed that the spec no longer asks for and no service of balancer
+// uses, subject to deleteFree.
+func (c *Client) deleteLeftovers(ctx context.Context, balancer *hcloud.LoadBalancer, spec *Spec, managed []*hcloud.Certificate) ([]CertificateInUse, error) {
+	want := domains(spec.ManagedCertificateDomains)
+	used := usedCertificates(balancer)
+
+	var leftovers []*hcloud.Certificate
+
+	for _, certificate := range managed {
+		if slices.Equal(domains(certificate.DomainNames), want) || used[certificate.ID] {
+			continue
+		}
+
+		leftovers = append(leftovers, certificate)
 	}
 
-	return c.deleteCertificates(ctx, certificates, keep)
+	return c.deleteFree(ctx, leftovers, balancer.ID)
 }
 
-// deleteCertificates deletes certificates, except the one with ID keep.
-func (c *Client) deleteCertificates(ctx context.Context, certificates []*hcloud.Certificate, keep int64) error {
+// deleteFree deletes each of certificates that nothing but the balancer
+// with ID self uses, and returns the others: those Hetzner lists users
+// for, and those it refuses to delete as in use.
+func (c *Client) deleteFree(ctx context.Context, certificates []*hcloud.Certificate, self int64) ([]CertificateInUse, error) {
+	var inUse []CertificateInUse
+
 	for _, certificate := range certificates {
-		if certificate.ID == keep {
+		users := usersOf(certificate, self)
+		if len(users) > 0 {
+			inUse = append(inUse, CertificateInUse{Name: certificate.Name, UsedBy: users})
+
 			continue
 		}
 
 		err := c.call(ctx, "delete certificate "+quote(certificate.Name), func() (*hcloud.Response, error) {
 			return c.api.Certificate.Delete(ctx, certificate)
 		})
+		if hcloud.IsError(err, hcloud.ErrorCodeResourceInUse) {
+			inUse = append(inUse, CertificateInUse{Name: certificate.Name})
+
+			continue
+		}
+
 		if err != nil {
-			return err
+			return inUse, err
 		}
 	}
 
-	return nil
+	return inUse, nil
+}
+
+// usersOf names the users of certificate other than the balancer with ID
+// self.
+func usersOf(certificate *hcloud.Certificate, self int64) []string {
+	var users []string
+
+	for _, user := range certificate.UsedBy {
+		if user.Type == hcloud.CertificateUsedByRefTypeLoadBalancer && user.ID == self {
+			continue
+		}
+
+		users = append(users, fmt.Sprintf("%s %d", user.Type, user.ID))
+	}
+
+	return users
+}
+
+// usedCertificates returns the IDs of the certificates the services of
+// balancer use.
+func usedCertificates(balancer *hcloud.LoadBalancer) map[int64]bool {
+	used := map[int64]bool{}
+
+	for i := range balancer.Services {
+		for _, certificate := range balancer.Services[i].HTTP.Certificates {
+			used[certificate.ID] = true
+		}
+	}
+
+	return used
 }
 
 // domains returns names lowercase, sorted and without duplicates.

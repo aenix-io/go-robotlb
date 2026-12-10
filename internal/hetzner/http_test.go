@@ -695,8 +695,11 @@ func TestManagedCertificateForOtherDomainsGetsANameOfItsOwn(t *testing.T) {
 	assert.True(t, result.CertificatePending)
 
 	certificates := h.fake.Certificates()
-	require.Len(t, certificates, 2, "the certificate for the new domains was not created")
-	assert.NotEqual(t, certificates[0].Name, certificates[1].Name)
+	i := slices.IndexFunc(certificates, func(certificate schema.Certificate) bool {
+		return slices.Equal(certificate.DomainNames, []string{"web.example.com"})
+	})
+	require.GreaterOrEqual(t, i, 0, "the certificate for the new domains was not created")
+	assert.NotEqual(t, first[0].Name, certificates[i].Name)
 }
 
 func TestReleaseDeletesTheManagedCertificatesOnlyOnceEveryBalancerOfTheServiceIsGone(t *testing.T) {
@@ -743,7 +746,7 @@ func TestCertificateNamedByEveryListenerIsLookedUpOnce(t *testing.T) {
 	lookups := 0
 
 	for _, request := range h.fake.Journal() {
-		if request.Method == http.MethodGet && request.Path == "/certificates" {
+		if request.Method == http.MethodGet && request.Path == "/certificates" && request.Query.Get("name") == "web-cert" {
 			lookups++
 		}
 	}
