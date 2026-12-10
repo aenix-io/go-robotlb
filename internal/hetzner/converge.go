@@ -58,7 +58,8 @@ func (c *Client) converge(ctx context.Context, balancer *hcloud.LoadBalancer, sp
 		return network, err
 	}
 
-	result.TargetsMissing, err = c.convergeTargets(ctx, balancer, planned)
+	result.TargetsRefused, err = c.convergeTargets(ctx, balancer, planned)
+	result.TargetsMissing = result.TargetsRefused > 0
 
 	return network, err
 }
