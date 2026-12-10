@@ -165,7 +165,8 @@ type Spec struct {
 	// without one it needs Network.
 	PublicInterface bool
 	// Network is the private network the balancer is attached to; empty
-	// means none.
+	// means none. Without Location, NetworkZone or a Primary IP, its zone
+	// places a new balancer when every subnet of it is in one zone.
 	Network string
 	// PrivateIP is the balancer's address in Network; empty lets Hetzner
 	// pick one.

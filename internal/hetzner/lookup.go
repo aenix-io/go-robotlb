@@ -3,6 +3,7 @@ package hetzner
 import (
 	"context"
 	"net"
+	"slices"
 
 	"github.com/cockroachdb/errors"
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
@@ -105,9 +106,9 @@ func (c *Client) lookUpCertificates(ctx context.Context, services []Service, ids
 }
 
 // usablePrimaryIPs refuses the Primary IPs a new balancer in location, or
-// in zone when location is empty, could not take, those that do not exist
-// included, and returns the location to create it in: location, else the
-// one of the Primary IPs.
+// in zone when location is empty, or attached to the wanted network could
+// not take, those that do not exist included, and returns the location to
+// create it in: location, else the one of the Primary IPs, else empty.
 func usablePrimaryIPs(spec *Spec, ips *found) (string, error) {
 	location := spec.Location
 
@@ -124,34 +125,65 @@ func usablePrimaryIPs(spec *Spec, ips *found) (string, error) {
 			return "", errors.Errorf("Primary IP %q does not exist", want.ref)
 		}
 
-		located := ""
-		zone := hcloud.NetworkZone("")
-
-		if want.primary.Location != nil {
-			located, zone = want.primary.Location.Name, want.primary.Location.NetworkZone
-		}
-
-		var problem string
-
-		switch {
-		case want.primary.Type != want.family:
-			problem = "is not an " + string(want.family) + " address"
-		case want.primary.Blocked:
-			problem = "is blocked"
-		case want.primary.AssigneeID != 0:
-			problem = "is assigned to another resource"
-		case location != "" && located != location:
-			problem = "is in location " + quote(located) + ", not " + quote(location)
-		case location == "" && spec.NetworkZone != "" && string(zone) != spec.NetworkZone:
-			problem = "is in network zone " + quote(string(zone)) + ", not " + quote(spec.NetworkZone)
-		}
-
+		problem := primaryIPProblem(spec, ips.network, want.primary, want.family, location)
 		if problem != "" {
 			return "", errors.Errorf("Primary IP %q %s", want.ref, problem)
 		}
 
-		location = located
+		location, _ = placeOf(want.primary)
 	}
 
 	return location, nil
+}
+
+// primaryIPProblem says why a new balancer in location, or as the spec
+// places it when location is empty, could not take primary, or returns ""
+// when it could.
+func primaryIPProblem(spec *Spec, network *hcloud.Network, primary *hcloud.PrimaryIP, family hcloud.PrimaryIPType, location string) string {
+	located, zone := placeOf(primary)
+
+	switch {
+	case primary.Type != family:
+		return "is not an " + string(family) + " address"
+	case primary.Blocked:
+		return "is blocked"
+	case primary.AssigneeID != 0:
+		return "is assigned to another resource"
+	case location != "" && located != location:
+		return "is in location " + quote(located) + ", not " + quote(location)
+	case location == "" && spec.NetworkZone != "" && string(zone) != spec.NetworkZone:
+		return "is in network zone " + quote(string(zone)) + ", not " + quote(spec.NetworkZone)
+	case network != nil && !hasSubnetIn(network, zone):
+		return "is in network zone " + quote(string(zone)) + ", where network " + quote(spec.Network) + " has no subnet"
+	}
+
+	return ""
+}
+
+func placeOf(primary *hcloud.PrimaryIP) (string, hcloud.NetworkZone) {
+	if primary.Location == nil {
+		return "", ""
+	}
+
+	return primary.Location.Name, primary.Location.NetworkZone
+}
+
+func hasSubnetIn(network *hcloud.Network, zone hcloud.NetworkZone) bool {
+	return slices.ContainsFunc(network.Subnets, func(subnet hcloud.NetworkSubnet) bool { return subnet.NetworkZone == zone })
+}
+
+// networkZone returns the network zone all subnets of network are in, or
+// "" when there is no network, it has no subnet or its subnets are in
+// several zones.
+func networkZone(network *hcloud.Network) hcloud.NetworkZone {
+	if network == nil || len(network.Subnets) == 0 {
+		return ""
+	}
+
+	zone := network.Subnets[0].NetworkZone
+	if !slices.ContainsFunc(network.Subnets, func(subnet hcloud.NetworkSubnet) bool { return subnet.NetworkZone != zone }) {
+		return zone
+	}
+
+	return ""
 }
