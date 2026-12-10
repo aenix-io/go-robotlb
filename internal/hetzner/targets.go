@@ -12,12 +12,12 @@ import (
 // convergeTargets removes the IP targets that are not planned and adds the
 // planned ones that are missing; server and label selector targets are
 // left alone. A target Hetzner rejects for good is logged and skipped. It
-// reports whether fewer targets than planned are present, and fails when
+// returns how many planned targets are not present, and fails when
 // none of a non-empty plan is.
-func (c *Client) convergeTargets(ctx context.Context, balancer *hcloud.LoadBalancer, planned []string) (bool, error) {
+func (c *Client) convergeTargets(ctx context.Context, balancer *hcloud.LoadBalancer, planned []string) (int, error) {
 	err := c.removeUnplanned(ctx, balancer, planned)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 
 	present := map[string]bool{}
@@ -48,15 +48,15 @@ func (c *Client) convergeTargets(ctx context.Context, balancer *hcloud.LoadBalan
 			c.logger.WarnContext(ctx, "load balancer target rejected",
 				"load_balancer", balancer.Name, "ip", address, "error", err)
 		default:
-			return false, err
+			return 0, err
 		}
 	}
 
 	if count == 0 && len(planned) > 0 {
-		return false, errors.Errorf("load balancer %q accepted none of its %d targets", balancer.Name, len(planned))
+		return 0, errors.Errorf("load balancer %q accepted none of its %d targets", balancer.Name, len(planned))
 	}
 
-	return count < len(planned), nil
+	return len(planned) - count, nil
 }
 
 // removeUnplanned removes the IP targets of balancer that are not in

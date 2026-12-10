@@ -355,10 +355,99 @@ func TestFingerprintChangesWithTheListeners(t *testing.T) {
 			l[0].HealthCheck.Interval = 30 * time.Second
 			return l
 		},
+		"health check timeout": func(l []hetzner.Service) []hetzner.Service {
+			l[0].HealthCheck.Timeout = 5 * time.Second
+			return l
+		},
 		"proxy protocol":   func(l []hetzner.Service) []hetzner.Service { l[0].ProxyProtocol = true; return l },
 		"listener added":   func(l []hetzner.Service) []hetzner.Service { return append(l, hetzner.Service{ListenPort: 443}) },
 		"listener removed": func([]hetzner.Service) []hetzner.Service { return nil },
 	} {
 		assert.NotEqual(t, baseline(), memo.Fingerprint(service(), targetIPs(), change(listeners())), name)
 	}
+}
+
+// manyKeys returns n keys under prefix mapped to distinct values, so that
+// an encoding that walks maps in their random order shows it.
+func manyKeys(prefix string, n int) map[string]string {
+	keys := make(map[string]string, n)
+	for i := range n {
+		keys[fmt.Sprintf("%s%02d", prefix, i)] = fmt.Sprintf("value-%02d", i)
+	}
+
+	return keys
+}
+
+func TestFingerprintIsTheSameOnEveryCallWhateverTheOrderOfMaps(t *testing.T) {
+	t.Parallel()
+
+	requireSensitive(t)
+
+	svc := service()
+	for key, value := range manyKeys("robotlb/x-", 32) {
+		svc.Annotations[key] = value
+	}
+
+	svc.Spec.Selector = manyKeys("app.example.com/k", 32)
+
+	first := memo.Fingerprint(svc, targetIPs(), listeners())
+	for range 50 {
+		require.Equal(t, first, memo.Fingerprint(svc.DeepCopy(), targetIPs(), listeners()))
+	}
+}
+
+func TestFingerprintTreatsNilAndEmptyListsAlike(t *testing.T) {
+	t.Parallel()
+
+	requireSensitive(t)
+
+	for name, pair := range map[string][2]func(*corev1.Service){
+		"ports":        {func(s *corev1.Service) { s.Spec.Ports = nil }, func(s *corev1.Service) { s.Spec.Ports = []corev1.ServicePort{} }},
+		"external IPs": {func(s *corev1.Service) { s.Spec.ExternalIPs = nil }, func(s *corev1.Service) { s.Spec.ExternalIPs = []string{} }},
+		"cluster IPs":  {func(s *corev1.Service) { s.Spec.ClusterIPs = nil }, func(s *corev1.Service) { s.Spec.ClusterIPs = []string{} }},
+		"source ranges": {
+			func(s *corev1.Service) { s.Spec.LoadBalancerSourceRanges = nil },
+			func(s *corev1.Service) { s.Spec.LoadBalancerSourceRanges = []string{} },
+		},
+	} {
+		withNil, withEmpty := service(), service()
+		pair[0](withNil)
+		pair[1](withEmpty)
+		assert.Equal(t, memo.Fingerprint(withNil, targetIPs(), listeners()), memo.Fingerprint(withEmpty, targetIPs(), listeners()), name)
+	}
+
+	assert.Equal(t, memo.Fingerprint(service(), nil, listeners()), memo.Fingerprint(service(), []string{}, listeners()), "targets")
+	assert.Equal(t, memo.Fingerprint(service(), targetIPs(), nil), memo.Fingerprint(service(), targetIPs(), []hetzner.Service{}), "listeners")
+}
+
+func TestFingerprintTellsATargetPortNumberFromANameAndFromItsText(t *testing.T) {
+	t.Parallel()
+
+	digests := map[string]string{}
+
+	for name, port := range map[string]intstr.IntOrString{
+		"number":         intstr.FromInt32(8080),
+		"number as text": intstr.FromString("8080"),
+		"name":           intstr.FromString("http"),
+	} {
+		svc := service()
+		svc.Spec.Ports[0].TargetPort = port
+		digest := memo.Fingerprint(svc, targetIPs(), listeners())
+		require.Equal(t, digest, memo.Fingerprint(svc.DeepCopy(), targetIPs(), listeners()), name)
+		assert.NotContains(t, digests, digest, name)
+		digests[digest] = name
+	}
+}
+
+// The API server stores annotation values that are not valid UTF-8 when
+// they come over protobuf.
+func TestFingerprintOfAnAnnotationThatIsNotValidUTF8DoesNotPanic(t *testing.T) {
+	t.Parallel()
+
+	svc := service()
+	svc.Annotations["robotlb/lb-network"] = "bad\xffbyte"
+
+	require.NotPanics(t, func() { memo.Fingerprint(svc, targetIPs(), listeners()) })
+	assert.Equal(t, memo.Fingerprint(svc, targetIPs(), listeners()), memo.Fingerprint(svc.DeepCopy(), targetIPs(), listeners()))
+	assert.NotEqual(t, baseline(), memo.Fingerprint(svc, targetIPs(), listeners()))
 }

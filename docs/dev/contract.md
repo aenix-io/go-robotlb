@@ -17,49 +17,49 @@ Every `N-` item is also proven by mutation: the pull request that covers it show
 
 Services of `type: LoadBalancer` are reconciled when their `spec.loadBalancerClass` is the configured class (`robotlb.aenix.io/hetzner` by default) or `robotlb`, and when they have no class while `handle-unclassed` is on.
 
-Status: pending (phase 3)
+Status: covered
 
-Tests: none
+Tests: `TestServiceOfTheConfiguredClassIsReconciled`, `TestServiceOfClassRobotlbIsReconciled`, `TestServiceWithoutClassIsReconciledWhenUnclassedServicesAreHandled`, `TestE2EServiceGetsABalancerTheFinalizerAndAStatus`
 
 ### M-S2
 
-A service the controller owns is released (its balancers deleted, `status.loadBalancer` cleared, the finalizer removed) when it is deleted, stops being a LoadBalancer, or changes class.
+A service the controller owns, one that carries the `robotlb/finalizer` finalizer, is released when it is deleted or stops being one the controller serves: its balancers are deleted, its memo record is dropped, and that finalizer alone is removed. `status.loadBalancer` is cleared only when the service is not being deleted and has no class, which is the case once `handle-unclassed` is turned off; the controller writes no status for a service that took another controller's class or stopped being a LoadBalancer.
 
-Status: pending (phase 3)
+Status: covered
 
-Tests: none
+Tests: `TestDeletedServiceIsReleasedAndLosesOnlyOurFinalizer`, `TestServiceThatStopsBeingALoadBalancerIsReleasedAndItsStatusLeftAlone`, `TestServiceThatTakesAnotherClassIsReleasedAndItsStatusLeftAlone`, `TestServiceWithoutClassIsReleasedAndItsStatusClearedWhenUnclassedServicesStopBeingHandled`, `TestReleaseForgetsTheMemo`, `TestDeletedServiceIsReleasedAndItsStatusLeftAlone`, `TestE2EServiceThatStopsBeingALoadBalancerIsReleased`, `TestE2EDeletingTheServiceRemovesTheBalancerThenTheFinalizer`, `TestMissingServiceIsNotAnError`, `TestReleaseThatFailsKeepsTheFinalizerAndRaisesAnEvent`
 
 ### N-S1
 
 A service of another class gets no Hetzner request, no finalizer, no status write and no event.
 
-Status: pending (phase 3)
+Status: covered
 
-Tests: none
+Tests: `TestServiceOfAnotherClassGetsNoRequestNoFinalizerNoStatusAndNoEvent`, `TestE2EServiceOfAnotherClassMakesNoRequest`
 
 ### N-S2
 
 With `handle-unclassed=false`, a service without a class is not touched.
 
-Status: pending (phase 3)
+Status: covered
 
-Tests: none
+Tests: `TestServiceWithoutClassIsUntouchedWhenUnclassedServicesAreNotHandled`
 
 ### N-S3
 
 The finalizer is never added to a service that is not reconciled.
 
-Status: pending (phase 3)
+Status: covered
 
-Tests: none
+Tests: `TestServiceThatIsNotALoadBalancerGetsNoFinalizer`, `TestDeletingServiceWithoutOurFinalizerIsUntouched`, `TestServiceOfAnotherClassGetsNoRequestNoFinalizerNoStatusAndNoEvent`, `TestServiceWithoutClassIsUntouchedWhenUnclassedServicesAreNotHandled`
 
 ### N-S4
 
 A release never gets stuck: it completes when the annotations do not parse, when Hetzner has no balancer for the service, and when several balancers carry the service's UID label.
 
-Status: pending (phase 3: unparsable annotations)
+Status: covered
 
-Tests: `TestReleaseDeletesEveryBalancerLabelledWithTheServiceUID`, `TestReleaseWithoutABalancerSucceeds`, `TestReleaseStillDeletesTheOtherBalancersWhenOneCannotBeDeleted`, `TestReleaseDeletesLabelledBalancersPastTheFirstPageOfTheList`
+Tests: `TestReleaseDeletesEveryBalancerLabelledWithTheServiceUID`, `TestReleaseWithoutABalancerSucceeds`, `TestReleaseStillDeletesTheOtherBalancersWhenOneCannotBeDeleted`, `TestReleaseDeletesLabelledBalancersPastTheFirstPageOfTheList`, `TestReleaseIgnoresAnnotationsThatDoNotParse`
 
 ## O. Balancer ownership and names
 
@@ -67,9 +67,9 @@ Tests: `TestReleaseDeletesEveryBalancerLabelledWithTheServiceUID`, `TestReleaseW
 
 The balancer of a service is found by the `robotlb/service-uid` label and created with it. Without the `robotlb/balancer` annotation its name is `<service>.<namespace>`, prefixed with `<cluster>.` when a cluster name is set; a name longer than 128 characters is cut and ends in `-` and the 16 hex digits of the FNV-1a 64 hash of the whole name (vectors `""`, `"a"`, `"foobar"`). The `robotlb/balancer` name is used as is. The legacy name is the bare service name, without the cluster name; a service with the `robotlb/balancer` annotation has none. Several balancers carrying the label are an error and none of them is changed. When a later step fails, the reconcile still returns the balancer it found.
 
-Status: pending (phase 3: names from the robotlb/balancer annotation)
+Status: covered
 
-Tests: `TestDefaultNameIsServiceDotNamespaceAndTheLegacyNameIsTheService`, `TestDefaultNameStartsWithTheClusterNameWhenOneIsSet`, `TestExplicitNameIsUsedAsIsWithoutClusterNameOrLegacyName`, `TestDefaultNameOfExactly128CharactersIsKept`, `TestDefaultNameLongerThan128CharactersEndsInTheHashOfTheWholeName`, `TestDefaultNamesThatShareTheFirst111CharactersStayDistinct`, `TestHashIsFNV1a64InSixteenLowercaseHexDigits`, `TestServiceWithoutABalancerGetsOneCreatedWithItsNameLabelTypeLocationAndAlgorithm`, `TestBalancerLabelledWithTheServiceUIDIsUsedWhateverItsName`, `TestSeveralBalancersLabelledWithTheServiceUIDAreAnErrorAndGetNoChange`, `TestResultCarriesTheBalancerIDNameAndAddresses`, `TestFailedReconcileStillReturnsTheBalancerItFound`
+Tests: `TestDefaultNameIsServiceDotNamespaceAndTheLegacyNameIsTheService`, `TestDefaultNameStartsWithTheClusterNameWhenOneIsSet`, `TestExplicitNameIsUsedAsIsWithoutClusterNameOrLegacyName`, `TestDefaultNameOfExactly128CharactersIsKept`, `TestDefaultNameLongerThan128CharactersEndsInTheHashOfTheWholeName`, `TestDefaultNamesThatShareTheFirst111CharactersStayDistinct`, `TestHashIsFNV1a64InSixteenLowercaseHexDigits`, `TestServiceWithoutABalancerGetsOneCreatedWithItsNameLabelTypeLocationAndAlgorithm`, `TestBalancerLabelledWithTheServiceUIDIsUsedWhateverItsName`, `TestSeveralBalancersLabelledWithTheServiceUIDAreAnErrorAndGetNoChange`, `TestResultCarriesTheBalancerIDNameAndAddresses`, `TestFailedReconcileStillReturnsTheBalancerItFound`, `TestBalancerIsNamedServiceDotNamespaceAfterTheClusterName`, `TestBalancerNameFromTheAnnotationIsUsedAsIsWithoutALegacyName`
 
 ### M-O2
 
@@ -77,7 +77,7 @@ An unlabelled balancer under the legacy name or the default name is adopted when
 
 Status: covered
 
-Tests: `TestUnlabelledBalancerUnderTheNameIsAdoptedKeepingItsNameAndLabels`, `TestUnlabelledBalancerUnderTheLegacyNameIsAdoptedKeepingItsName`, `TestLegacyNameIsTriedBeforeTheName`
+Tests: `TestUnlabelledBalancerUnderTheNameIsAdoptedKeepingItsNameAndLabels`, `TestUnlabelledBalancerUnderTheLegacyNameIsAdoptedKeepingItsName`, `TestLegacyNameIsTriedBeforeTheName`, `TestE2EUnlabelledBalancerOnTheServiceNodesIsAdoptedWithItsID`
 
 ### N-O1
 
@@ -91,9 +91,9 @@ Tests: `TestReleaseNeverLooksUpOrDeletesABalancerByName`, `TestReleaseDeletesEve
 
 A balancer labelled with another UID is never taken, even when its name matches; the event names its owner.
 
-Status: pending (phase 3: the event names the owner)
+Status: covered
 
-Tests: `TestBalancerUnderTheNameLabelledForAnotherServiceIsForeignAndNamesItsOwner`, `TestBalancerUnderTheLegacyNameLabelledForAnotherServiceIsSkipped`, `TestTwoServicesNeverShareABalancer`
+Tests: `TestBalancerUnderTheNameLabelledForAnotherServiceIsForeignAndNamesItsOwner`, `TestBalancerUnderTheLegacyNameLabelledForAnotherServiceIsSkipped`, `TestTwoServicesNeverShareABalancer`, `TestForeignBalancerEventNamesTheOwner`, `TestE2EForeignAndUnrecognisedBalancersStayUntouched`
 
 ### N-O3
 
@@ -101,7 +101,7 @@ A balancer is not adopted when it has server or label_selector targets, when its
 
 Status: covered
 
-Tests: `TestBalancerWithServerOrLabelSelectorTargetsIsNotAdopted`, `TestBalancerWhoseTargetsAreNotNodesOfTheServiceIsNotAdopted`, `TestUnlabelledBalancerIsNotAdoptedOrSkippedWhileTheServiceHasNoNodes`, `TestUnrecognisedBalancerUnderTheLegacyNameIsSkipped`
+Tests: `TestBalancerWithServerOrLabelSelectorTargetsIsNotAdopted`, `TestBalancerWhoseTargetsAreNotNodesOfTheServiceIsNotAdopted`, `TestUnlabelledBalancerIsNotAdoptedOrSkippedWhileTheServiceHasNoNodes`, `TestUnrecognisedBalancerUnderTheLegacyNameIsSkipped`, `TestUnrecognisedBalancerEventSaysHowToHandItOver`, `TestBalancerUnrecognisableWithoutNodesEventSaysToWaitForNodes`
 
 ### N-O4
 
@@ -125,49 +125,49 @@ Tests: `TestTwoServicesNeverShareABalancer`, `TestBalancerUnderTheNameLabelledFo
 
 Under `externalTrafficPolicy: Cluster` the targets are every admitted node. Under `Local` they are the nodes of the service's EndpointSlices whose endpoints are ready, or serving and terminating, an unset ready or serving condition counting as true and an unset terminating one as false. `robotlb/node-selector` filters on top of either.
 
-Status: pending (phase 3: the controller passes the service's nodes and EndpointSlices through these functions)
+Status: covered
 
-Tests: `TestClusterModeTakesEveryAdmittedNode`, `TestLocalModeTakesTheAdmittedNodesThatHostEndpoints`, `TestSelectorOnlyModeTakesEveryAdmittedNodeWhateverTheEndpoints`, `TestNodeSelectorFiltersTheNodesOfEveryMode`, `TestEmptyNodeSelectorFiltersNothing`, `TestNodeWithoutExclusionsIsAdmitted`, `TestSliceNodesTakesEndpointsThatAreReadyOrServingAndTerminating`, `TestSliceNodesDropsEndpointsWithoutANodeName`, `TestSliceNodesTakesANodeWithOneEligibleEndpointAmongOthers`, `TestTargetsModeFollowsTheExternalTrafficPolicy`, `TestWithoutDynamicNodeSelectorTargetsAreChosenByTheSelectorOnly`, `TestNodeSelectorAnnotationIsALabelSelector`, `TestEmptyNodeSelectorAnnotationSelectsEveryNode`
+Tests: `TestClusterModeTakesEveryAdmittedNode`, `TestLocalModeTakesTheAdmittedNodesThatHostEndpoints`, `TestSelectorOnlyModeTakesEveryAdmittedNodeWhateverTheEndpoints`, `TestNodeSelectorFiltersTheNodesOfEveryMode`, `TestEmptyNodeSelectorFiltersNothing`, `TestNodeWithoutExclusionsIsAdmitted`, `TestSliceNodesTakesEndpointsThatAreReadyOrServingAndTerminating`, `TestSliceNodesDropsEndpointsWithoutANodeName`, `TestSliceNodesTakesANodeWithOneEligibleEndpointAmongOthers`, `TestTargetsModeFollowsTheExternalTrafficPolicy`, `TestWithoutDynamicNodeSelectorTargetsAreChosenByTheSelectorOnly`, `TestNodeSelectorAnnotationIsALabelSelector`, `TestEmptyNodeSelectorAnnotationSelectsEveryNode`, `TestClusterPolicyTargetsEveryAdmittedNode`, `TestLocalPolicyTargetsOnlyTheNodesOfTheServicesReadyEndpoints`, `TestNodeSelectorFiltersTargets`, `TestNodeEventEnqueuesEveryServiceThatIsOursOrOwned`, `TestEndpointSliceEventEnqueuesItsService`
 
 ### M-C2
 
 Target addresses are `InternalIP` when the balancer is in a private network and `ExternalIP` otherwise; in a network only IPv4 addresses are targets.
 
-Status: pending (phase 3: the controller takes the address family from the parsed settings)
+Status: covered
 
-Tests: `TestPrivateAddressesAreTheIPv4InternalIPsOnly`, `TestPublicAddressesAreTheExternalIPsOfBothFamilies`, `TestANodeContributesEachOfItsAddresses`, `TestAddressesSkipValuesThatAreNotIPs`, `TestNetworkAnnotationNamesThePrivateNetwork`, `TestConfiguredNetworkAppliesWithoutNetworkAnnotation`, `TestEmptyNetworkAnnotationTurnsTheConfiguredNetworkOff`, `TestWithoutANetworkTheBalancerTargetsPublicAddresses`
+Tests: `TestPrivateAddressesAreTheIPv4InternalIPsOnly`, `TestPublicAddressesAreTheExternalIPsOfBothFamilies`, `TestANodeContributesEachOfItsAddresses`, `TestAddressesSkipValuesThatAreNotIPs`, `TestNetworkAnnotationNamesThePrivateNetwork`, `TestConfiguredNetworkAppliesWithoutNetworkAnnotation`, `TestEmptyNetworkAnnotationTurnsTheConfiguredNetworkOff`, `TestWithoutANetworkTheBalancerTargetsPublicAddresses`, `TestPrivateNetworkTargetsInternalIPv4AddressesOnly`, `TestPublicBalancerTargetsExternalAddressesOfBothFamilies`
 
 ### M-C3
 
 Targets are sorted as strings, deduplicated, and cut to the limit of the balancer type the service asks for, less the server and label selector targets the balancer has; the reconcile reports how many it left out.
 
-Status: pending (phase 3: the controller plans the targets with the limit of the wanted type)
+Status: covered
 
-Tests: `TestTargetsAreSortedDeduplicatedAndCutToTheLimitOfTheWantedType`, `TestMaxTargetsReturnsTheTargetLimitOfTheBalancerType`, `TestMaxTargetsOfAnUnknownTypeIsAnErrorNamingIt`, `TestMaxTargetsAsksHetznerOncePerType`, `TestPlanSortsAddressesAsStrings`, `TestPlanDropsDuplicates`, `TestPlanCutsToTheLimitAndCountsTheUniqueAddressesItDropped`, `TestPlanAtTheLimitDropsNothing`, `TestPlanOfNoAddressesIsEmpty`, `TestAddressesAreInCanonicalFormSoThatPlanDeduplicatesThem`, `TestServerAndLabelSelectorTargetsCountAgainstTheLimit`, `TestServerAndLabelSelectorTargetsFillingTheLimitLeaveNoRoomForIPTargets`
+Tests: `TestTargetsAreSortedDeduplicatedAndCutToTheLimitOfTheWantedType`, `TestMaxTargetsReturnsTheTargetLimitOfTheBalancerType`, `TestMaxTargetsOfAnUnknownTypeIsAnErrorNamingIt`, `TestMaxTargetsAsksHetznerOncePerType`, `TestPlanSortsAddressesAsStrings`, `TestPlanDropsDuplicates`, `TestPlanCutsToTheLimitAndCountsTheUniqueAddressesItDropped`, `TestPlanAtTheLimitDropsNothing`, `TestPlanOfNoAddressesIsEmpty`, `TestAddressesAreInCanonicalFormSoThatPlanDeduplicatesThem`, `TestServerAndLabelSelectorTargetsCountAgainstTheLimit`, `TestServerAndLabelSelectorTargetsFillingTheLimitLeaveNoRoomForIPTargets`, `TestTargetsReachTheBalancerUnplannedPastTheLimitOfTheType`, `TestTargetsTheLimitLeftOutRaiseOneEventNamingTheirCountAndTheType`, `TestNoTargetLeftOutRaisesNoEvent`
 
 ### M-C4
 
-The IP targets of a balancer become the planned ones: the others are removed and the missing ones added, and `target_already_defined` counts as added. A target Hetzner rejects for good is logged and skipped while the rest are still added, and the reconcile reports targets as missing; when none of a non-empty plan is present, the reconcile fails. Any other error on a target, the rate limit included, ends the reconcile.
+The IP targets of a balancer become the planned ones: the others are removed and the missing ones added, and `target_already_defined` counts as added. A target Hetzner rejects for good is logged and skipped while the rest are still added, and the reconcile reports targets as missing: the service gets a Warning event with their number when they first go missing and whenever that number changes, and is reconciled again after 30 seconds, then after waits that double while targets stay missing, never longer than the resync interval; a reconcile without missing targets, or a release, starts the wait over. When none of a non-empty plan is present, the reconcile fails. Any other error on a target, the rate limit included, ends the reconcile.
 
 Status: covered
 
-Tests: `TestIPTargetsNotPlannedAreRemovedAndMissingOnesAdded`, `TestTargetAlreadyDefinedCountsAsPresent`, `TestTargetRejectedWithAPermanentErrorIsLoggedAndSkipped`, `TestReconcileFailsWhenNoPlannedTargetIsPresent`, `TestEmptyTargetSetRemovesEveryIPTargetAndSucceeds`, `TestA429OnATargetEndsTheReconcileWithThePauseInsteadOfSkippingIt`, `TestTemporaryErrorOnATargetEndsTheReconcileAfterTheRetriesInsteadOfSkippingIt`
+Tests: `TestIPTargetsNotPlannedAreRemovedAndMissingOnesAdded`, `TestTargetAlreadyDefinedCountsAsPresent`, `TestTargetRejectedWithAPermanentErrorIsLoggedAndSkipped`, `TestReconcileFailsWhenNoPlannedTargetIsPresent`, `TestEmptyTargetSetRemovesEveryIPTargetAndSucceeds`, `TestA429OnATargetEndsTheReconcileWithThePauseInsteadOfSkippingIt`, `TestTemporaryErrorOnATargetEndsTheReconcileAfterTheRetriesInsteadOfSkippingIt`, `TestMissingTargetsRequeueWithinThirtySeconds`, `TestMissingTargetsThatStayMissingBackOffToTheResync`, `TestReleasedServiceStartsTheMissingTargetsBackOffOver`, `TestRefusedTargetsRaiseAWarningWhenTheyAppearAndWhenTheirCountChanges`, `TestResultCountsTheTargetsHetznerRefused`
 
 ### N-C1
 
 Cordoned and NotReady nodes are not excluded from the targets.
 
-Status: pending (phase 3: the controller selects targets through these functions)
+Status: covered
 
-Tests: `TestCordonedNodeIsAdmitted`, `TestNotReadyNodeIsAdmitted`, `TestNodeMarkedAsAutoscalerDeletionCandidateIsAdmitted`, `TestEveryModeKeepsCordonedAndNotReadyNodes`
+Tests: `TestCordonedNodeIsAdmitted`, `TestNotReadyNodeIsAdmitted`, `TestNodeMarkedAsAutoscalerDeletionCandidateIsAdmitted`, `TestEveryModeKeepsCordonedAndNotReadyNodes`, `TestCordonedAndNotReadyNodesStayTargets`, `TestE2ECordonedNodeStaysATargetWhileAutoscalerTaintedNodeLeaves`
 
 ### N-C2
 
 A node with the `node.kubernetes.io/exclude-from-external-load-balancers` label, a deletion timestamp, or the `ToBeDeletedByClusterAutoscaler` taint is never a target.
 
-Status: pending (phase 3: the controller selects targets through these functions)
+Status: covered
 
-Tests: `TestNodeExcludedFromExternalLoadBalancersIsNotAdmittedWhateverTheLabelValue`, `TestNodeWithADeletionTimestampIsNotAdmitted`, `TestNodeTaintedForDeletionByTheClusterAutoscalerIsNotAdmittedWhateverTheEffect`, `TestNoModeTakesANodeThatIsNotAdmitted`
+Tests: `TestNodeExcludedFromExternalLoadBalancersIsNotAdmittedWhateverTheLabelValue`, `TestNodeWithADeletionTimestampIsNotAdmitted`, `TestNodeTaintedForDeletionByTheClusterAutoscalerIsNotAdmittedWhateverTheEffect`, `TestNoModeTakesANodeThatIsNotAdmitted`, `TestExcludedDeletingAndAutoscalerTaintedNodesAreNotTargets`, `TestE2ECordonedNodeStaysATargetWhileAutoscalerTaintedNodeLeaves`
 
 ### N-C3
 
@@ -181,17 +181,17 @@ Tests: `TestServerAndLabelSelectorTargetsAreNeverRemoved`, `TestTypeDowngradeBel
 
 Under `Local`, a node is not a target when none of its endpoints is ready, or serving and terminating.
 
-Status: pending (phase 3: the controller passes the service's EndpointSlices through these functions)
+Status: covered
 
-Tests: `TestSliceNodesTakesEndpointsThatAreReadyOrServingAndTerminating`, `TestLocalModeTakesTheAdmittedNodesThatHostEndpoints`, `TestLocalModeWithoutEndpointsTakesNoNode`
+Tests: `TestSliceNodesTakesEndpointsThatAreReadyOrServingAndTerminating`, `TestLocalModeTakesTheAdmittedNodesThatHostEndpoints`, `TestLocalModeWithoutEndpointsTakesNoNode`, `TestLocalPolicyTargetsOnlyTheNodesOfTheServicesReadyEndpoints`
 
 ### N-C5
 
 Past the limit, the set of targets is the same from one reconcile to the next, and the limit of the type is never exceeded, server and label selector targets included.
 
-Status: pending (phase 3: the controller plans the targets with the limit of the wanted type)
+Status: covered
 
-Tests: `TestTargetsPastTheLimitStayTheSameFromOneReconcileToTheNext`, `TestTargetsAreSortedDeduplicatedAndCutToTheLimitOfTheWantedType`, `TestPlanPastTheLimitKeepsTheSameTargetsFromOneCallToTheNext`, `TestPlanNeverExceedsTheLimit`, `TestPlanLeavesItsInputAsItIs`, `TestServerAndLabelSelectorTargetsCountAgainstTheLimit`, `TestTypeDowngradeLeavesRoomForServerAndLabelSelectorTargets`
+Tests: `TestTargetsPastTheLimitStayTheSameFromOneReconcileToTheNext`, `TestTargetsAreSortedDeduplicatedAndCutToTheLimitOfTheWantedType`, `TestPlanPastTheLimitKeepsTheSameTargetsFromOneCallToTheNext`, `TestPlanNeverExceedsTheLimit`, `TestPlanLeavesItsInputAsItIs`, `TestServerAndLabelSelectorTargetsCountAgainstTheLimit`, `TestTypeDowngradeLeavesRoomForServerAndLabelSelectorTargets`, `TestTargetsReachTheBalancerUnplannedPastTheLimitOfTheType`
 
 ## L. Balancer settings
 
@@ -199,33 +199,33 @@ Tests: `TestTargetsPastTheLimitStayTheSameFromOneReconcileToTheNext`, `TestTarge
 
 Each TCP port becomes a balancer service forwarding to its nodePort. The health check follows the external traffic policy and the flags: `Local` checks the `healthCheckNodePort` over HTTP at `/healthz`, or the nodePort over TCP with `local-health-check=nodeport`; `Cluster` checks the nodePort over TCP, or port 10256 over HTTP at `/healthz` with `cluster-healthz`. PROXY protocol follows the annotation and the default. With PROXY protocol the status `ipMode` is `Proxy`, and the `robotlb/ip-mode` annotation overrides it. Two services on one listen port are rejected before any request.
 
-Status: pending (phase 3: the controller passes the parsed listeners to the balancer and writes ipMode to the status)
+Status: covered
 
-Tests: `TestMissingServicesAreAddedWithTheirHealthChecks`, `TestServiceOnAWantedPortThatDiffersIsUpdatedNeverDeletedOrAddedAgain`, `TestTwoServicesOnOneListenPortAreAnErrorBeforeAnyRequest`, `TestEachTCPPortBecomesAListenerForwardingToItsNodePort`, `TestHealthCheckFollowsTheTrafficPolicyAndTheFlags`, `TestHealthCheckTimingAppliesToEveryListener`, `TestHealthCheckIntervalAnnotationIsThreeToSixtySeconds`, `TestHealthCheckTimeoutAnnotationIsOneToSixtySeconds`, `TestHealthCheckRetriesAnnotationIsOneToFive`, `TestProxyModeAnnotationIsExactlyTrueOrFalse`, `TestProxyModeDefaultAppliesToEveryListener`, `TestIPModeAnnotationIsVIPOrProxyCaseSensitive`, `TestIPModeAnnotationWinsOverProxyProtocol`, `TestProxyProtocolWithoutIPModeAnnotationMeansProxyIPMode`, `TestWithoutProxyProtocolOrIPModeAnnotationTheConfiguredIPModeApplies`, `TestServiceWithoutAnnotationsTakesTheConfiguredDefaults`, `TestAnnotationsOverrideTheConfiguredDefaults`, `TestEveryInvalidAnnotationIsReported`
+Tests: `TestMissingServicesAreAddedWithTheirHealthChecks`, `TestServiceOnAWantedPortThatDiffersIsUpdatedNeverDeletedOrAddedAgain`, `TestTwoServicesOnOneListenPortAreAnErrorBeforeAnyRequest`, `TestEachTCPPortBecomesAListenerForwardingToItsNodePort`, `TestHealthCheckFollowsTheTrafficPolicyAndTheFlags`, `TestHealthCheckTimingAppliesToEveryListener`, `TestHealthCheckIntervalAnnotationIsThreeToSixtySeconds`, `TestHealthCheckTimeoutAnnotationIsOneToSixtySeconds`, `TestHealthCheckRetriesAnnotationIsOneToFive`, `TestProxyModeAnnotationIsExactlyTrueOrFalse`, `TestProxyModeDefaultAppliesToEveryListener`, `TestIPModeAnnotationIsVIPOrProxyCaseSensitive`, `TestIPModeAnnotationWinsOverProxyProtocol`, `TestProxyProtocolWithoutIPModeAnnotationMeansProxyIPMode`, `TestWithoutProxyProtocolOrIPModeAnnotationTheConfiguredIPModeApplies`, `TestServiceWithoutAnnotationsTakesTheConfiguredDefaults`, `TestAnnotationsOverrideTheConfiguredDefaults`, `TestEveryInvalidAnnotationIsReported`, `TestListenersReachTheBalancerAsParsed`, `TestStatusIPModeIsProxyWithProxyProtocol`, `TestStatusIPModeAnnotationOverridesProxyProtocol`
 
 ### M-L2
 
 Changes of algorithm and type are applied; the balancer is attached to or detached from a network according to `robotlb/lb-network` and `robotlb/lb-private-ip`; `robotlb/lb-network: ""` turns the default network off for the service. Algorithm, type, the network with the public interface, services and targets converge in that order. A network that does not exist or whose name several networks share is an error, and so is a private IP that does not parse or lies outside the network; a private IP without a network is ignored. Before a type that holds fewer targets than the balancer has, the IP targets that are not planned are removed.
 
-Status: pending (phase 3: the controller passes the parsed algorithm, type, network and private IP to the balancer)
+Status: covered
 
-Tests: `TestAlgorithmAndTypeChangesAreApplied`, `TestBalancerIsAttachedToTheWantedNetworkWithTheRequestedIP`, `TestBalancerIsAttachedWithAnAddressHetznerPicksWhenNoIPIsRequested`, `TestBalancerIsDetachedFromEveryNetworkThatIsNotWanted`, `TestBalancerAttachedWithAnotherIPIsAttachedAgainOnceTheDetachFinished`, `TestNetworkThatIsMissingOrAmbiguousIsAnErrorNamingIt`, `TestPrivateIPWithoutANetworkIsIgnored`, `TestSettingsConvergeInTheOrderAlgorithmTypeNetworkServicesTargets`, `TestTypeDowngradeRemovesUnplannedIPTargetsFirstAndAddsMissingOnesAfter`, `TestPrivateIPThatIsNotAnAddressIsAnErrorBeforeAnyChange`, `TestAlgorithmAnnotationIsRoundRobinOrLeastConnections`, `TestLocationTypeAndBalancerNameAnnotationsAreTakenVerbatim`, `TestEmptyLocationTypeOrBalancerNameAnnotationIsRejected`, `TestNetworkAnnotationNamesThePrivateNetwork`, `TestConfiguredNetworkAppliesWithoutNetworkAnnotation`, `TestEmptyNetworkAnnotationTurnsTheConfiguredNetworkOff`, `TestPrivateIPAnnotationIsAnIPv4AddressInTheNetwork`, `TestPrivateIPAnnotationIsIgnoredWithoutANetwork`, `TestTypeDowngradeLeavesRoomForServerAndLabelSelectorTargets`, `TestPrivateIPOutsideTheNetworkIsAnErrorBeforeAnyChange`
+Tests: `TestAlgorithmAndTypeChangesAreApplied`, `TestBalancerIsAttachedToTheWantedNetworkWithTheRequestedIP`, `TestBalancerIsAttachedWithAnAddressHetznerPicksWhenNoIPIsRequested`, `TestBalancerIsDetachedFromEveryNetworkThatIsNotWanted`, `TestBalancerAttachedWithAnotherIPIsAttachedAgainOnceTheDetachFinished`, `TestNetworkThatIsMissingOrAmbiguousIsAnErrorNamingIt`, `TestPrivateIPWithoutANetworkIsIgnored`, `TestSettingsConvergeInTheOrderAlgorithmTypeNetworkServicesTargets`, `TestTypeDowngradeRemovesUnplannedIPTargetsFirstAndAddsMissingOnesAfter`, `TestPrivateIPThatIsNotAnAddressIsAnErrorBeforeAnyChange`, `TestAlgorithmAnnotationIsRoundRobinOrLeastConnections`, `TestLocationTypeAndBalancerNameAnnotationsAreTakenVerbatim`, `TestEmptyLocationTypeOrBalancerNameAnnotationIsRejected`, `TestNetworkAnnotationNamesThePrivateNetwork`, `TestConfiguredNetworkAppliesWithoutNetworkAnnotation`, `TestEmptyNetworkAnnotationTurnsTheConfiguredNetworkOff`, `TestPrivateIPAnnotationIsAnIPv4AddressInTheNetwork`, `TestPrivateIPAnnotationIsIgnoredWithoutANetwork`, `TestTypeDowngradeLeavesRoomForServerAndLabelSelectorTargets`, `TestPrivateIPOutsideTheNetworkIsAnErrorBeforeAnyChange`, `TestAlgorithmTypeLocationNetworkAndPrivateIPReachTheBalancer`, `TestEmptyNetworkAnnotationTurnsTheDefaultNetworkOff`
 
 ### M-L3
 
 A Service annotated `robotlb/lb-public-interface: "false"` gets a balancer without a public interface, reachable only through its private network; its status carries the balancer's private IP; without a network the Service is rejected with an event.
 
-Status: pending (phase 3: the controller passes the setting, writes the private IP to the status and raises the event)
+Status: covered
 
-Tests: `TestPublicInterfaceIsOnByDefault`, `TestPublicInterfaceCanBeTurnedOffInANetwork`, `TestTurningThePublicInterfaceOffWithoutANetworkIsRejected`, `TestPublicInterfaceAnnotationIsExactlyTrueOrFalse`, `TestFingerprintChangesWithTheRobotlbAnnotationsThatAffectAnExistingBalancer`, `TestPrivateBalancerIsCreatedInItsNetworkWithoutAPublicInterface`, `TestPrivateBalancerWithoutANetworkIsAnErrorBeforeAnyRequest`, `TestPublicInterfaceIsDisabledOnlyOnceTheNetworkIsAttached`, `TestPublicInterfaceIsEnabledBeforeTheLastNetworkIsDetached`, `TestPublicInterfaceComesBackWhenWantedWhileTheNetworkStays`, `TestPrivateBalancerMovingToAnotherAddressKeepsAnInterfaceThroughout`, `TestDetachingAnExtraNetworkLeavesAPrivateBalancerPrivate`, `TestPrivateBalancerThatAlreadyMatchesGetsNoMutatingCall`, `TestResultCarriesThePrivateIPHetznerPickedInTheWantedNetwork`, `TestFailedReconcileStillReportsThePrivateAddress`, `TestPrivateBalancerMovingToAnotherNetworkStaysPrivate`, `TestPrivateBalancerMovingToAnotherNetworkDetachesFirstWhenOnlyOneIsAllowed`, `TestFailedMoveLeavesThePrivateBalancerPrivateWhereItWas`, `TestTemporaryErrorOnTheNewNetworkStopsTheMoveBeforeTheOldNetworkGoes`
+Tests: `TestPublicInterfaceIsOnByDefault`, `TestPublicInterfaceCanBeTurnedOffInANetwork`, `TestTurningThePublicInterfaceOffWithoutANetworkIsRejected`, `TestPublicInterfaceAnnotationIsExactlyTrueOrFalse`, `TestFingerprintChangesWithTheRobotlbAnnotationsThatAffectAnExistingBalancer`, `TestPrivateBalancerIsCreatedInItsNetworkWithoutAPublicInterface`, `TestPrivateBalancerWithoutANetworkIsAnErrorBeforeAnyRequest`, `TestPublicInterfaceIsDisabledOnlyOnceTheNetworkIsAttached`, `TestPublicInterfaceIsEnabledBeforeTheLastNetworkIsDetached`, `TestPublicInterfaceComesBackWhenWantedWhileTheNetworkStays`, `TestPrivateBalancerMovingToAnotherAddressKeepsAnInterfaceThroughout`, `TestDetachingAnExtraNetworkLeavesAPrivateBalancerPrivate`, `TestPrivateBalancerThatAlreadyMatchesGetsNoMutatingCall`, `TestResultCarriesThePrivateIPHetznerPickedInTheWantedNetwork`, `TestFailedReconcileStillReportsThePrivateAddress`, `TestPrivateBalancerMovingToAnotherNetworkStaysPrivate`, `TestPrivateBalancerMovingToAnotherNetworkDetachesFirstWhenOnlyOneIsAllowed`, `TestFailedMoveLeavesThePrivateBalancerPrivateWhereItWas`, `TestTemporaryErrorOnTheNewNetworkStopsTheMoveBeforeTheOldNetworkGoes`, `TestBalancerHasAPublicInterfaceUnlessTheServiceTurnsItOff`, `TestStatusOfABalancerWithoutAPublicInterfaceCarriesItsPrivateAddressOnly`, `TestPrivateOnlyBalancerWithoutANetworkIsRejectedWithAnEvent`, `TestE2EServiceWithoutAPublicInterfaceGetsTheBalancersPrivateAddressInItsStatus`
 
 ### N-L1
 
 UDP and SCTP ports and ports without a nodePort get no balancer service; they get a `ports[].error` in the status and one event instead.
 
-Status: pending (phase 3: the port errors reach the status and the event)
+Status: covered
 
-Tests: `TestPortsThatCannotBeExposedGetAPortErrorInsteadOfAListener`, `TestServiceWithoutAnExposablePortHasNoListener`
+Tests: `TestPortsThatCannotBeExposedGetAPortErrorInsteadOfAListener`, `TestServiceWithoutAnExposablePortHasNoListener`, `TestPortsThatCannotBeExposedGetAnErrorInTheStatusAndOneEvent`
 
 ### N-L2
 
@@ -255,9 +255,9 @@ Tests: `TestBalancerThatAlreadyMatchesGetsNoMutatingCall`, `TestBalancerLabelled
 
 A service without a port that can be exposed does not get a new balancer, and an existing balancer and the status are left as they are.
 
-Status: pending (phase 3)
+Status: covered
 
-Tests: none
+Tests: `TestServiceWithoutExposablePortsGetsNoBalancerAndKeepsItsStatus`
 
 ### N-L6
 
@@ -271,11 +271,11 @@ Tests: `TestPublicInterfaceStaysOnWhileTheWantedNetworkCannotBeAttached`, `TestP
 
 ### M-H1
 
-Within the resync interval, a reconcile whose fingerprint is unchanged makes no request; after a failed reconcile or once the resync interval has passed, the memo does not skip. `locked`, `conflict`, `robot_unavailable` and 5xx answers are retried at most twice, after 1s and 2s. A 429 closes the gate, the pause follows the rate limit headers, and services are spread over it. The pause waits for 60 requests of the hourly budget, between 10 seconds and 16 minutes; without usable headers it starts at a minute and doubles per consecutive closure up to 16 minutes.
+Within the resync interval, a reconcile whose fingerprint is unchanged makes no request; after a failed reconcile or once the resync interval has passed, the memo does not skip. `locked`, `conflict`, `robot_unavailable` and 5xx answers are retried at most twice, after 1s and 2s. A 429 closes the gate, the pause follows the rate limit headers, and services are spread over it; a service that hit the rate limit is requeued after its share of the pause without an error, so its failure backoff does not grow. The pause waits for 60 requests of the hourly budget, between 10 seconds and 16 minutes; without usable headers it starts at a minute and doubles per consecutive closure up to 16 minutes.
 
-Status: pending (phase 3: the controller consults the memo and spreads the requeue over the pause)
+Status: covered
 
-Tests: `TestTemporaryErrorsAreRetriedTwiceAfterOneAndTwoSeconds`, `TestTemporaryErrorIsGivenUpAfterTwoRetries`, `TestCreateLabelUpdateAndDeleteAreRetriedOnTemporaryErrors`, `TestA429AbortsTheReconcileAtOnceWithThePauseOfTheRateLimit`, `TestGateClosesOnA429AndFailsLaterRequestsWithoutSendingThem`, `TestGateOpensAgainOnceThePauseHasPassed`, `TestPauseWaitsForSixtyRequestsOfTheHourlyBudget`, `TestPauseStaysBetweenTenSecondsAndSixteenMinutes`, `TestPauseWithoutUsableHeadersStartsAtAMinuteAndDoublesPerClosureUpToSixteenMinutes`, `TestFallbackPauseStartsShortAgainAfterAQuietPeriodAsLongAsTheLastPause`, `TestFallbackPauseKeepsDoublingWithinAQuietPeriodShorterThanTheLastPause`, `TestA429ThatArrivesWhileTheGateIsClosedDoesNotLengthenThePause`, `TestSpreadAddsADeterministicDelayBelowAQuarterOfTheWait`, `TestActionPollsAreRetriedOnTemporaryErrors`, `TestServerErrorsWithoutAJSONBodyAreRetriedToo`, `TestUnknownServiceIsNotSkipped`, `TestUnchangedServiceIsSkippedUntilItsRecordExpires`, `TestChangedFingerprintIsNotSkipped`, `TestForgottenServiceIsNotSkipped`, `TestRecordReplacesTheEarlierRecordOfTheService`, `TestRecordsOfServicesAreSeparate`, `TestMemoIsSafeForConcurrentUse`, `TestFingerprintOfTheSameInputsIsTheSame`, `TestFingerprintIgnoresTheOrderOfTargets`, `TestFingerprintLeavesTheTargetsAsTheyAre`, `TestFingerprintChangesWithTheSpec`, `TestFingerprintChangesWithTheRobotlbAnnotationsThatAffectAnExistingBalancer`, `TestFingerprintIgnoresTheBalancerNameAndLocationAnnotations`, `TestFingerprintIgnoresStatusAndOtherMetadata`, `TestFingerprintChangesWithTheTargets`, `TestFingerprintChangesWithTheListeners`, `TestFingerprintPanicsInsteadOfGivingAServiceItCannotEncodeASharedDigest`
+Tests: `TestTemporaryErrorsAreRetriedTwiceAfterOneAndTwoSeconds`, `TestTemporaryErrorIsGivenUpAfterTwoRetries`, `TestCreateLabelUpdateAndDeleteAreRetriedOnTemporaryErrors`, `TestA429AbortsTheReconcileAtOnceWithThePauseOfTheRateLimit`, `TestGateClosesOnA429AndFailsLaterRequestsWithoutSendingThem`, `TestGateOpensAgainOnceThePauseHasPassed`, `TestPauseWaitsForSixtyRequestsOfTheHourlyBudget`, `TestPauseStaysBetweenTenSecondsAndSixteenMinutes`, `TestPauseWithoutUsableHeadersStartsAtAMinuteAndDoublesPerClosureUpToSixteenMinutes`, `TestFallbackPauseStartsShortAgainAfterAQuietPeriodAsLongAsTheLastPause`, `TestFallbackPauseKeepsDoublingWithinAQuietPeriodShorterThanTheLastPause`, `TestA429ThatArrivesWhileTheGateIsClosedDoesNotLengthenThePause`, `TestSpreadAddsADeterministicDelayBelowAQuarterOfTheWait`, `TestActionPollsAreRetriedOnTemporaryErrors`, `TestServerErrorsWithoutAJSONBodyAreRetriedToo`, `TestUnknownServiceIsNotSkipped`, `TestUnchangedServiceIsSkippedUntilItsRecordExpires`, `TestChangedFingerprintIsNotSkipped`, `TestForgottenServiceIsNotSkipped`, `TestRecordReplacesTheEarlierRecordOfTheService`, `TestRecordsOfServicesAreSeparate`, `TestMemoIsSafeForConcurrentUse`, `TestFingerprintOfTheSameInputsIsTheSame`, `TestFingerprintIgnoresTheOrderOfTargets`, `TestFingerprintLeavesTheTargetsAsTheyAre`, `TestFingerprintChangesWithTheSpec`, `TestFingerprintChangesWithTheRobotlbAnnotationsThatAffectAnExistingBalancer`, `TestFingerprintIgnoresTheBalancerNameAndLocationAnnotations`, `TestFingerprintIgnoresStatusAndOtherMetadata`, `TestFingerprintChangesWithTheTargets`, `TestFingerprintChangesWithTheListeners`, `TestFingerprintPanicsInsteadOfGivingAServiceItCannotEncodeASharedDigest`, `TestUnchangedServiceWithinTheResyncMakesNoRequestAndNoWrite`, `TestServiceIsReconciledAgainOnceTheResyncPassed`, `TestChangedServiceIsReconciledWithinTheResync`, `TestFailedReconcileIsNotSkippedByTheMemo`, `TestRateLimitedReconcileRequeuesAfterTheSpreadPauseWithoutAnError`, `TestE2EReconcileWithNothingChangedMakesNoRequest`, `TestE2EClosedRateLimitGateLetsNoRequestThrough`, `TestRateLimitedReconcileDropsTheMemoSoThatARevertIsApplied`, `TestSuccessRequeuesAfterTheResync`, `TestFingerprintIsTheSameOnEveryCallWhateverTheOrderOfMaps`, `TestFingerprintTreatsNilAndEmptyListsAlike`, `TestFingerprintTellsATargetPortNumberFromANameAndFromItsText`, `TestFingerprintOfAnAnnotationThatIsNotValidUTF8DoesNotPanic`
 
 ### N-H1
 
@@ -305,85 +305,93 @@ Tests: `TestPauseIsNotTheTimeUntilRateLimitReset`
 
 A service with a broken configuration does not spin in a hot loop: it backs off from 5s to 300s, and gets no more events than attempts.
 
-Status: pending (phase 3)
+Status: covered
 
-Tests: none
+Tests: `TestFailuresBackOffFromFiveSecondsToFiveMinutes`, `TestEveryFailedAttemptRaisesExactlyOneEvent`
 
 ### N-H5
 
 The Hetzner token never appears in logs, events or error texts.
 
-Status: pending (phase 3: events and reconcile logs)
+Status: covered
 
-Tests: `TestHCloudTokenIsNotInConfigurationErrors`, `TestHCloudTokenIsNotInFormattedOrLoggedConfiguration`, `TestStartupLogNamesTheVersionAndHidesTheHCloudToken`, `TestHetznerTokenIsNeverInErrorsOrLogs`
+Tests: `TestHCloudTokenIsNotInConfigurationErrors`, `TestHCloudTokenIsNotInFormattedOrLoggedConfiguration`, `TestStartupLogNamesTheVersionAndHidesTheHCloudToken`, `TestHetznerTokenIsNeverInErrorsOrLogs`, `TestTokenNeverAppearsInEventsLogsOrReturnedErrors`
 
 ### N-H6
 
 A node heartbeat, or an EndpointSlice rebuilt on the same nodes, causes no reconcile that makes Hetzner requests.
 
-Status: pending (phase 3: the watch predicates use NodeChanged and SliceChanged)
+Status: covered
 
-Tests: `TestNodeChangeOfLabelsAddressesDeletionOrAutoscalerTaintIsReported`, `TestNodeReadinessCordoningAndHeartbeatsAreNotAChange`, `TestSliceRebuiltOnTheSameNodesIsNotAChange`, `TestSliceGainingOrLosingANodeIsAChange`
+Tests: `TestNodeChangeOfLabelsAddressesDeletionOrAutoscalerTaintIsReported`, `TestNodeReadinessCordoningAndHeartbeatsAreNotAChange`, `TestSliceRebuiltOnTheSameNodesIsNotAChange`, `TestSliceGainingOrLosingANodeIsAChange`, `TestNodeHeartbeatReadinessAndCordoningEnqueueNothing`, `TestEndpointSliceChurnOnTheSameNodesEnqueuesNothing`, `TestNodeChangesThatMoveTargetsEnqueue`, `TestEndpointSliceChangesOfTheNodeSetEnqueue`, `TestE2ENodeHeartbeatReadinessAndCordoningMakeNoRequest`, `TestE2EEndpointSliceChurnOnTheSameNodesMakesNoRequest`
 
 ## K. Kubernetes writes
 
 ### M-K1
 
-The finalizer is added before the first mutating Hetzner call. The status carries the IPv4 address, and the IPv6 address with `ipv6-ingress`, with `ipMode`; a release clears it. A failure raises a Warning event `SyncLoadBalancerFailed` whose note is at most 1024 bytes.
+The finalizer is added before the first mutating Hetzner call. The status carries the IPv4 address, and the IPv6 address with `ipv6-ingress`, with `ipMode`. On release the status is cleared only for a service that is not being deleted and has no class, which is how an unclassed service looks once unclassed services stop being served; every other release leaves it alone. A failure raises a Warning event `SyncLoadBalancerFailed`, and the note of every event the controller raises is at most 1024 bytes.
 
-Status: pending (phase 3)
+Status: covered
 
-Tests: none
+Tests: `TestFinalizerIsAddedBeforeTheFirstHetznerCall`, `TestStatusCarriesTheBalancerIPv4WithItsIPModeAndPorts`, `TestStatusCarriesTheIPv6AddressToo`, `TestServiceWithoutClassIsReleasedAndItsStatusClearedWhenUnclassedServicesStopBeingHandled`, `TestDeletedServiceIsReleasedAndItsStatusLeftAlone`, `TestServiceThatStopsBeingALoadBalancerIsReleasedAndItsStatusLeftAlone`, `TestServiceThatTakesAnotherClassIsReleasedAndItsStatusLeftAlone`, `TestFailureRaisesSyncLoadBalancerFailedWithANoteOfAtMost1024Bytes`, `TestE2EServiceGetsABalancerTheFinalizerAndAStatus`, `TestPortsEventNoteIsCutToTheLimitOfTheEventsAPI`, `TestInvalidAnnotationsRaiseAnEventNamingTheKeysAndCallNoHetzner`
 
 ### N-K1
 
 Finalizers of others are never removed or reordered; concurrent writes are checked through conflicts.
 
-Status: pending (phase 3)
+Status: covered
 
-Tests: none
+Tests: `TestDeletedServiceIsReleasedAndLosesOnlyOurFinalizer`, `TestFinalizerIsAddedBeforeTheFirstHetznerCall`, `TestFinalizerWritesUseTheOptimisticLock`, `TestE2EOtherFinalizerSurvivesAddingAndRemovingOurs`
 
 ### N-K2
 
 An unchanged status is not written again.
 
-Status: pending (phase 3)
+Status: covered
 
-Tests: none
+Tests: `TestUnchangedStatusIsNotWrittenAgain`, `TestUnchangedServiceWithinTheResyncMakesNoRequestAndNoWrite`
 
 ### N-K3
 
-The status holds no unknown field and no private IP.
+The status holds no unknown field, never a target address, and no private address for a balancer that has a public interface; a balancer without a public interface publishes its private IPv4.
 
-Status: pending (phase 3)
+Status: covered
 
-Tests: none
+Tests: `TestStatusOfABalancerWithAPublicInterfaceHoldsNoUnknownFieldAndNoTargetOrPrivateAddress`, `TestStatusOfABalancerWithoutAPublicInterfaceCarriesItsPrivateAddressOnly`, `TestE2EServiceWithoutAPublicInterfaceGetsTheBalancersPrivateAddressInItsStatus`
 
 ## P. Process
 
 ### M-P1
 
-The 15 `ROBOTLB_*` environment variables are read under the names and with the defaults existing installations use; with leader election on, only the leader reconciles; the health and readiness probes answer.
-
-Status: pending (phase 3: only the leader reconciles)
-
-Tests: `TestUnsetSettingsTakeTheirDefaults`, `TestEveryEnvironmentVariableIsReadUnderItsName`, `TestNewSettingsFollowTheEnvironmentVariableNaming`, `TestBooleanFlagsWithoutAValueAreTrue`, `TestFlagsOverrideTheEnvironment`, `TestIntegerSettingsAreDecimal`, `TestEmptyEnvironmentVariablesKeepTheDefaults`, `TestDNSLabelClusterNameIsAccepted`, `TestResyncIntervalOfASecondToAYearIsAccepted`, `TestDefaultLBIntervalOfThreeSecondsIsAccepted`, `TestDefaultLBIntervalOfSixtySecondsIsAccepted`, `TestDefaultLBTimeoutOfOneSecondIsAccepted`, `TestDefaultLBTimeoutOfSixtySecondsIsAccepted`, `TestDefaultLBRetriesOfOneIsAccepted`, `TestDefaultLBRetriesOfFiveIsAccepted`, `TestDefaultIPModeCanBeSetToProxy`, `TestParseIPModeAcceptsVIPAndProxy`, `TestParseAlgorithmAcceptsRoundRobinAndLeastConnections`, `TestParseLevelAcceptsLevelNamesInAnyCaseAndTheirNumbers`, `TestEmptyLogLevelIsInfo`, `TestEmptyLogLevelFlagMeansInfo`, `TestRootCommandRunsWithTheConfigurationFromTheEnvironment`, `TestManagerAnswersHealthAndReadinessProbes`
-
-### N-P1
-
-With an invalid configuration the process does not start, and the error names each offending setting by its flag and its environment variable. Health check settings outside the Hetzner Cloud API's bounds (interval 3 to 60 seconds, timeout 1 to 60 seconds, retries 1 to 5) are invalid.
+The 15 `ROBOTLB_*` environment variables are read under the names and with the defaults existing installations use; with leader election on, only the leader reconciles; the health and readiness probes answer; with `hcloud-endpoint` set, every Hetzner Cloud request goes to that URL; every request names the build version in its User-Agent.
 
 Status: covered
 
-Tests: `TestMissingHCloudTokenIsRejected`, `TestClusterNameThatIsNotADNSLabelIsRejected`, `TestResyncIntervalOutsideASecondToAYearIsRejected`, `TestUnknownDefaultLBAlgorithmIsRejected`, `TestUnknownDefaultIPModeIsRejected`, `TestUnknownLocalHealthCheckIsRejected`, `TestDefaultLBIntervalBelowThreeSecondsIsRejected`, `TestDefaultLBIntervalAboveSixtySecondsIsRejected`, `TestDefaultLBTimeoutBelowOneSecondIsRejected`, `TestDefaultLBTimeoutAboveSixtySecondsIsRejected`, `TestDefaultLBRetriesBelowOneIsRejected`, `TestDefaultLBRetriesAboveFiveIsRejected`, `TestNonPositiveMaxConcurrentReconcilesIsRejected`, `TestIntegerSettingThatIsNotADecimalIntegerIsRejected`, `TestBooleanSettingThatIsNotABooleanIsRejected`, `TestLBClassThatIsNotAQualifiedNameIsRejected`, `TestMetricsBindAddressThatIsNotHostAndPortIsRejected`, `TestMetricsBindAddressWithAPortOutside0To65535IsRejected`, `TestHealthProbeBindAddressThatIsNotHostAndPortIsRejected`, `TestHealthProbeBindAddressWithAPortOutside0To65535IsRejected`, `TestMetricsBindAddressWithAHostThatIsNotAnIPAddressOrLocalhostIsRejected`, `TestHealthProbeBindAddressWithAHostThatIsNotAnIPAddressOrLocalhostIsRejected`, `TestLeaderElectionNamespaceThatIsNotADNSLabelIsRejected`, `TestBindAddressesAcceptHostAndPortOrZero`, `TestLeaderElectionNamespaceIsEmptyOrADNSLabel`, `TestUnknownLogLevelIsRejected`, `TestUnknownLogFormatIsRejected`, `TestEveryRejectedSettingIsReported`, `TestParseIPModeRejectsAnyOtherSpelling`, `TestParseAlgorithmRejectsAnyOtherSpelling`, `TestParseLevelRejectsAnyOtherValue`, `TestParseFormatRejectsAnyOtherValue`, `TestRootCommandRefusesToStartWithAnInvalidConfiguration`
+Tests: `TestUnsetSettingsTakeTheirDefaults`, `TestEveryEnvironmentVariableIsReadUnderItsName`, `TestNewSettingsFollowTheEnvironmentVariableNaming`, `TestBooleanFlagsWithoutAValueAreTrue`, `TestFlagsOverrideTheEnvironment`, `TestIntegerSettingsAreDecimal`, `TestEmptyEnvironmentVariablesKeepTheDefaults`, `TestDNSLabelClusterNameIsAccepted`, `TestResyncIntervalOfASecondToAYearIsAccepted`, `TestDefaultLBIntervalOfThreeSecondsIsAccepted`, `TestDefaultLBIntervalOfSixtySecondsIsAccepted`, `TestDefaultLBTimeoutOfOneSecondIsAccepted`, `TestDefaultLBTimeoutOfSixtySecondsIsAccepted`, `TestDefaultLBRetriesOfOneIsAccepted`, `TestDefaultLBRetriesOfFiveIsAccepted`, `TestDefaultIPModeCanBeSetToProxy`, `TestParseIPModeAcceptsVIPAndProxy`, `TestParseAlgorithmAcceptsRoundRobinAndLeastConnections`, `TestParseLevelAcceptsLevelNamesInAnyCaseAndTheirNumbers`, `TestEmptyLogLevelIsInfo`, `TestEmptyLogLevelFlagMeansInfo`, `TestRootCommandRunsWithTheConfigurationFromTheEnvironment`, `TestRunAnswersProbesAndNamesItsBuildVersionToHetzner`, `TestLeaseIsNamedAfterTheLeaderElectionID`, `TestE2EOnlyTheLeaderReconciles`, `TestHCloudEndpointIsEmptyOrAnHTTPOrHTTPSURL`, `TestHetznerRequestsGoToTheConfiguredEndpoint`
+
+### N-P1
+
+With an invalid configuration the process does not start, and the error names each offending setting by its flag and its environment variable. Health check settings outside the Hetzner Cloud API's bounds (interval 3 to 60 seconds, timeout 1 to 60 seconds, retries 1 to 5) are invalid, and so is an `hcloud-endpoint` that is not empty or an http or https URL with a host and without credentials, query or fragment; that error never shows the value.
+
+Status: covered
+
+Tests: `TestMissingHCloudTokenIsRejected`, `TestClusterNameThatIsNotADNSLabelIsRejected`, `TestResyncIntervalOutsideASecondToAYearIsRejected`, `TestUnknownDefaultLBAlgorithmIsRejected`, `TestUnknownDefaultIPModeIsRejected`, `TestUnknownLocalHealthCheckIsRejected`, `TestDefaultLBIntervalBelowThreeSecondsIsRejected`, `TestDefaultLBIntervalAboveSixtySecondsIsRejected`, `TestDefaultLBTimeoutBelowOneSecondIsRejected`, `TestDefaultLBTimeoutAboveSixtySecondsIsRejected`, `TestDefaultLBRetriesBelowOneIsRejected`, `TestDefaultLBRetriesAboveFiveIsRejected`, `TestNonPositiveMaxConcurrentReconcilesIsRejected`, `TestIntegerSettingThatIsNotADecimalIntegerIsRejected`, `TestBooleanSettingThatIsNotABooleanIsRejected`, `TestLBClassThatIsNotAQualifiedNameIsRejected`, `TestMetricsBindAddressThatIsNotHostAndPortIsRejected`, `TestMetricsBindAddressWithAPortOutside0To65535IsRejected`, `TestHealthProbeBindAddressThatIsNotHostAndPortIsRejected`, `TestHealthProbeBindAddressWithAPortOutside0To65535IsRejected`, `TestMetricsBindAddressWithAHostThatIsNotAnIPAddressOrLocalhostIsRejected`, `TestHealthProbeBindAddressWithAHostThatIsNotAnIPAddressOrLocalhostIsRejected`, `TestLeaderElectionNamespaceThatIsNotADNSLabelIsRejected`, `TestLeaderElectionIDThatIsNotADNSSubdomainIsRejected`, `TestHCloudEndpointThatIsNotAnHTTPOrHTTPSURLIsRejected`, `TestHCloudEndpointWithCredentialsIsRejectedWithoutShowingThem`, `TestBindAddressesAcceptHostAndPortOrZero`, `TestLeaderElectionNamespaceIsEmptyOrADNSLabel`, `TestUnknownLogLevelIsRejected`, `TestUnknownLogFormatIsRejected`, `TestEveryRejectedSettingIsReported`, `TestParseIPModeRejectsAnyOtherSpelling`, `TestParseAlgorithmRejectsAnyOtherSpelling`, `TestParseLevelRejectsAnyOtherValue`, `TestParseFormatRejectsAnyOtherValue`, `TestRootCommandRefusesToStartWithAnInvalidConfiguration`
 
 ### N-P2
 
 Under leader election, a replica that is not the leader makes no Hetzner request.
 
-Status: pending (phase 3)
+Status: covered
 
-Tests: none
+Tests: `TestE2EOnlyTheLeaderReconciles`
+
+### M-P2
+
+The metrics endpoint serves the Hetzner Cloud API request metrics and the controller's reconcile metrics.
+
+Status: covered
+
+Tests: `TestRequestsAreCountedInTheMetricsRegistry`, `TestE2EMetricsEndpointServesHetznerRequestAndReconcileMetrics`
 
 ## D. Deployment with the Helm chart
 

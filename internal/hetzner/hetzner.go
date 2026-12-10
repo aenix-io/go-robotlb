@@ -10,6 +10,7 @@ import (
 
 	"github.com/cockroachdb/errors"
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/aenix-io/go-robotlb/internal/ratelimit"
 )
@@ -126,6 +127,8 @@ type Result struct {
 	// with an API error that is neither temporary nor the rate limit; the
 	// rest of the balancer converged.
 	TargetsMissing bool
+	// TargetsRefused is how many targets Hetzner rejected for good.
+	TargetsRefused int
 	// TargetsDropped is how many of the wanted IP targets the limit of the
 	// balancer type left out.
 	TargetsDropped int
@@ -161,6 +164,7 @@ type options struct {
 	version     string
 	clock       Clock
 	logger      *slog.Logger
+	metrics     prometheus.Registerer
 	pollBackoff hcloud.BackoffFunc
 }
 
@@ -183,6 +187,12 @@ func WithClock(clock Clock) Option {
 // WithLogger logs to logger instead of slog.Default().
 func WithLogger(logger *slog.Logger) Option {
 	return func(o *options) { o.logger = logger }
+}
+
+// WithMetrics counts the requests, their durations and those in flight in
+// registry.
+func WithMetrics(registry prometheus.Registerer) Option {
+	return func(o *options) { o.metrics = registry }
 }
 
 // Client implements Balancers with hcloud-go.
@@ -233,6 +243,10 @@ func New(token string, opts ...Option) *Client {
 
 	if settings.endpoint != "" {
 		clientOpts = append(clientOpts, hcloud.WithEndpoint(settings.endpoint))
+	}
+
+	if settings.metrics != nil {
+		clientOpts = append(clientOpts, hcloud.WithInstrumentation(settings.metrics))
 	}
 
 	return &Client{

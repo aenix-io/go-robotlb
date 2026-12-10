@@ -2,11 +2,11 @@
 
 go-robotlb is a Kubernetes controller under development for `Service` objects of type `LoadBalancer` on bare-metal Hetzner (Robot) nodes. Its goal is to give each such Service a Hetzner Cloud Load Balancer whose targets are the IP addresses of the nodes, either private vSwitch addresses or public ones.
 
-It reads robotlb's configuration: the same `ROBOTLB_*` environment variables with the same defaults. Compatibility with robotlb's `robotlb/*` annotations and with the labels and names of its Hetzner balancers is planned, so that an existing robotlb installation can switch to go-robotlb and keep its balancers and their IP addresses.
+It reads robotlb's configuration: the same `ROBOTLB_*` environment variables with the same defaults, and the same `robotlb/*` annotations. It labels and names its Hetzner balancers as robotlb does and adopts an unlabelled balancer it finds under the service's name, so that an existing robotlb installation can switch to go-robotlb and keep its balancers and their IP addresses.
 
 ## Status
 
-Under development, not yet usable. The binary reads and validates its configuration and starts a controller manager with health probes; it does not manage load balancers yet. Documentation for installation, annotations and switching from robotlb comes with the first release.
+Under development, not yet released. The controller gives each `LoadBalancer` Service it serves a Hetzner Cloud Load Balancer, writes the balancer's address to the Service status, and deletes the balancer when the Service goes. Documentation for installation, annotations and switching from robotlb comes with the first release.
 
 ## Helm chart
 

@@ -58,8 +58,8 @@ make container
 | `cmd/robotlb`, `cmd/robotlb/cmd` | cobra root command; version via ldflags |
 | `internal/config` | flags and `ROBOTLB_*` environment variables through viper, parsing and validation |
 | `internal/logging` | slog handler setup and log level parsing |
-| `internal/controller` | controller-runtime manager and the Service reconciler |
-| `internal/hetzner` | the `Balancers` interface the reconciler drives Hetzner Cloud through, and its hcloud-go client: find, adopt or create, converge and release balancers, with the retry policy |
+| `internal/controller` | controller-runtime manager and the Service reconciler: which Services it serves, the finalizer, the status and events, and the Node and EndpointSlice watches that enqueue the Services they affect |
+| `internal/hetzner` | the `Balancers` interface the reconciler drives Hetzner Cloud through, and its hcloud-go client: find, adopt or create, converge and release balancers, with the retry policy and request metrics |
 | `internal/naming` | default and legacy names of balancers |
 | `internal/ratelimit` | the gate that holds every Hetzner request back after a 429 |
 | `internal/targets` | which nodes and addresses a balancer targets |
@@ -82,7 +82,7 @@ Every setting is a flag whose default lives only on the flag. viper reads the fl
 - `github.com/stretchr/testify` (`require` for preconditions, `assert` for checks); table-driven where cases share a shape.
 - `t.Parallel()` everywhere except tests that call `t.Setenv`.
 - Kubernetes: `sigs.k8s.io/controller-runtime/pkg/client/fake` with `interceptor.Funcs` for unit tests; envtest suites carry the `envtest` build tag and run through `make test-envtest`.
-- A stub ships with a test that pins what the stub does: its `ErrNotImplemented`, with the test name stating what the real implementation must do, or for the no-op Service reconciler, that it writes nothing. The implementing PR replaces that test.
+- A stub ships with a test that pins what the stub does: its `ErrNotImplemented`, with the test name stating what the real implementation must do. The implementing PR replaces that test.
 
 ## Linting Configuration
 

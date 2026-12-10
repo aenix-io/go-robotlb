@@ -569,6 +569,32 @@ func TestTargetRejectedWithAPermanentErrorIsLoggedAndSkipped(t *testing.T) {
 	assert.Contains(t, h.logs.String(), "ip_not_owned")
 }
 
+func TestResultCountsTheTargetsHetznerRefused(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.AddBalancer(owned("uid-1"))
+	h.fake.Fail(fakehcloud.Fault{
+		Match: func(r fakehcloud.Request) bool {
+			return strings.HasSuffix(r.Path, "/actions/add_target") &&
+				(strings.Contains(r.Body, `"198.51.100.1"`) || strings.Contains(r.Body, `"198.51.100.3"`))
+		},
+		Status: http.StatusForbidden,
+		Code:   "ip_not_owned",
+	})
+
+	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+		s.Targets = []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"}
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, 2, result.TargetsRefused)
+
+	result, err = h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) { s.Targets = []string{"198.51.100.2"} }))
+	require.NoError(t, err)
+	assert.Zero(t, result.TargetsRefused)
+	assert.False(t, result.TargetsMissing)
+}
+
 func TestA429OnATargetEndsTheReconcileWithThePauseInsteadOfSkippingIt(t *testing.T) {
 	t.Parallel()
 

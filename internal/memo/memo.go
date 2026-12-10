@@ -10,8 +10,10 @@ package memo
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -51,15 +53,16 @@ func Fingerprint(svc *corev1.Service, targetIPs []string, listeners []hetzner.Se
 		}
 	}
 
-	// Marshal sorts map keys, so equal inputs encode equally.
-	//
-	//nolint:musttag // the encoding only feeds a digest that never leaves the process, so field names need no stable tags
+	// Deterministic sorts map keys, so equal inputs encode equally. The API
+	// server stores annotation values that are not valid UTF-8 when they come
+	// over protobuf; they encode with U+FFFD in place of the bad bytes.
 	encoded, err := json.Marshal(struct {
 		Spec        corev1.ServiceSpec `json:"spec"`
 		Annotations map[string]string  `json:"annotations"`
 		Targets     []string           `json:"targets"`
 		Listeners   []hetzner.Service  `json:"listeners"`
-	}{svc.Spec, relevant, slices.Sorted(slices.Values(targetIPs)), listeners})
+	}{svc.Spec, relevant, slices.Sorted(slices.Values(targetIPs)), listeners},
+		json.Deterministic(true), jsontext.AllowInvalidUTF8(true), json.WithMarshalers(json.MarshalFunc(nanoseconds)))
 	if err != nil {
 		// A service the API server stored always encodes. Dropping the error
 		// would give every service that does not the same digest, and the
@@ -70,6 +73,11 @@ func Fingerprint(svc *corev1.Service, targetIPs []string, listeners []hetzner.Se
 	digest := sha256.Sum256(encoded)
 
 	return hex.EncodeToString(digest[:])
+}
+
+// nanoseconds encodes a duration, which json/v2 has no default form for.
+func nanoseconds(d time.Duration) ([]byte, error) {
+	return strconv.AppendInt(nil, int64(d), 10), nil
 }
 
 // Unchanged reports whether a reconcile of the service with uid may be
