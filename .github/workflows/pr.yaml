@@ -185,6 +185,13 @@ jobs:
           # The base commit has to be present to read the contract there.
           fetch-depth: 0
 
+      # The chart packaging test runs helm; yq comes with the runner.
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          # renovate: datasource=github-releases depName=helm/helm
+          version: 'v4.3.3'
+
       - name: Test the check scripts
         run: make test-scripts
 
