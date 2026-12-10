@@ -127,6 +127,8 @@ type Result struct {
 	// with an API error that is neither temporary nor the rate limit; the
 	// rest of the balancer converged.
 	TargetsMissing bool
+	// TargetsRefused is a stub.
+	TargetsRefused int
 	// TargetsDropped is how many of the wanted IP targets the limit of the
 	// balancer type left out.
 	TargetsDropped int
