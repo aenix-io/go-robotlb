@@ -41,7 +41,7 @@ Install one release per cluster. Every release serves the `robotlb` class and, w
 
 ## Managed certificates
 
-When a Service goes, the controller deletes its balancer and the managed certificates it created for the Service, except one that another balancer still uses. A Warning event `LoadBalancerCertificateInUse` names that certificate and its users, and nothing deletes it later. While a managed certificate waits to be issued, the Service gets one Normal event `LoadBalancerCertificatePending`.
+When a Service goes, the controller deletes its balancer and the managed certificates it created for the Service, except one that another balancer still uses. A Warning event `LoadBalancerCertificateInUse` names that certificate and its users, and nothing deletes it later. While a managed certificate waits to be issued, the Service gets one Normal event `LoadBalancerCertificatePending`, unless its issuance failed or was refused first; a restart or a change of leader can raise it once more.
 
 ## Replicas and leader election
 
@@ -76,8 +76,8 @@ It also counts the Services it serves as their last successful reconcile left th
 | `robotlb_balancers_managed` | gauge | Services that have a balancer |
 | `robotlb_services_targets_missing` | gauge | Services whose balancer refused some of their targets |
 | `robotlb_targets_dropped` | gauge | Targets the limit of the balancer type left out, over all Services |
-| `robotlb_certificates_pending` | gauge | Services whose managed certificate waits to be issued and was not refused |
-| `robotlb_certificates_failed` | gauge | Services whose managed certificate was refused, until it is issued or the managed domains change; a retry after the refusal still counts here |
+| `robotlb_certificates_pending` | gauge | Services whose managed certificate waits to be issued and has not failed |
+| `robotlb_certificates_failed` | gauge | Services whose managed certificate failed or was refused, until it is issued or the managed domains change; a retry after the failure still counts here, unless the controller restarted or changed leader since |
 
 ## Security defaults
 
