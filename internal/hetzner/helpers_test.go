@@ -168,7 +168,7 @@ func serviceSchema(svc hetzner.Service) schema.LoadBalancerService {
 	}
 
 	if svc.HealthCheck.Protocol == hetzner.HealthCheckHTTP {
-		out.HealthCheck.HTTP = &schema.LoadBalancerServiceHealthCheckHTTP{Path: svc.HealthCheck.Path}
+		out.HealthCheck.HTTP = &schema.LoadBalancerServiceHealthCheckHTTP{Path: svc.HealthCheck.Path, StatusCodes: []string{"2??", "3??"}}
 	}
 
 	return out

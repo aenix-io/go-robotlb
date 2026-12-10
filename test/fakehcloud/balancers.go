@@ -186,8 +186,9 @@ func (s *Server) newBalancer(r *http.Request, req *schema.LoadBalancerCreateRequ
 		Created:          createdAt(),
 	}
 
-	if req.Location != nil {
-		balancer.Location.Name = *req.Location
+	balancer.Location, apiErr = placement(req)
+	if apiErr != nil {
+		return nil, apiErr
 	}
 
 	if req.Algorithm != nil {
@@ -208,7 +209,38 @@ func (s *Server) newBalancer(r *http.Request, req *schema.LoadBalancerCreateRequ
 		}
 	}
 
+	apiErr = s.assignPrimaryIPs(balancer, req)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+
 	return balancer, nil
+}
+
+// placement is the location a create request puts its balancer in: the
+// location it names, else the first location of the network zone it
+// names, else hel1.
+func placement(req *schema.LoadBalancerCreateRequest) (schema.Location, *apiError) {
+	switch {
+	case req.Location != nil:
+		location, ok := locationByName(*req.Location)
+		if !ok {
+			return schema.Location{}, invalidInput("unknown location %q", *req.Location)
+		}
+
+		return location, nil
+	case req.NetworkZone != nil:
+		location, ok := firstLocationOfZone(*req.NetworkZone)
+		if !ok {
+			return schema.Location{}, invalidInput("unknown network zone %q", *req.NetworkZone)
+		}
+
+		return location, nil
+	}
+
+	location, _ := locationByName(defaultLocation)
+
+	return location, nil
 }
 
 // caller holds mu.
@@ -217,14 +249,19 @@ func (s *Server) checkCreate(req *schema.LoadBalancerCreateRequest) *apiError {
 	case req.Name == "":
 		return invalidInput("name is required")
 	case s.nameTaken(req.Name, 0):
-		return &apiError{http.StatusConflict, "uniqueness_error", "name is already used"}
-	case len(req.Services) > 0 || len(req.Targets) > 0 || req.PublicNet != nil:
-		return invalidInput("the fake creates balancers without services, targets or public IPs")
+		return nameConflict()
+	case len(req.Services) > 0 || len(req.Targets) > 0:
+		return invalidInput("the fake creates balancers without services or targets")
 	case req.PublicInterface != nil && !*req.PublicInterface && req.Network == nil:
 		return noInterface()
 	}
 
 	return nil
+}
+
+// nameConflict is the API's answer to a name another resource has.
+func nameConflict() *apiError {
+	return &apiError{http.StatusConflict, "uniqueness_error", nameUsed}
 }
 
 // noInterface is the fake's answer to a change that would leave a
@@ -255,7 +292,7 @@ func (s *Server) updateBalancer(w http.ResponseWriter, r *http.Request) {
 
 	if req.Name != nil {
 		if s.nameTaken(*req.Name, balancer.ID) {
-			writeError(w, http.StatusConflict, "uniqueness_error", "name is already used")
+			nameConflict().write(w)
 
 			return
 		}
@@ -288,6 +325,7 @@ func (s *Server) deleteBalancer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	delete(s.balancers, balancer.ID)
+	s.releasePrimaryIPs(balancer)
 
 	writeJSON(w, http.StatusOK, schema.ActionGetResponse{Action: s.newAction("delete_load_balancer", balancer.ID)})
 }
@@ -316,9 +354,11 @@ func (s *Server) applyAction(command string, balancer *schema.LoadBalancer, body
 
 		return nil
 	case "add_service":
-		return addService(balancer, body)
+		return s.addService(balancer, body)
 	case "update_service":
-		return updateService(balancer, body)
+		return s.updateService(balancer, body)
+	case "change_dns_ptr":
+		return changeDNSPtr(balancer, body)
 	case "delete_service":
 		return deleteService(balancer, body)
 	case "add_target":
@@ -511,4 +551,29 @@ func targetIndex(balancer *schema.LoadBalancer, ip string) int {
 	return slices.IndexFunc(balancer.Targets, func(t schema.LoadBalancerTarget) bool {
 		return t.Type == targetIP && t.IP != nil && t.IP.IP == ip
 	})
+}
+
+func changeDNSPtr(balancer *schema.LoadBalancer, body []byte) *apiError {
+	var req schema.LoadBalancerActionChangeDNSPtrRequest
+
+	apiErr := decode(body, &req)
+	if apiErr != nil {
+		return apiErr
+	}
+
+	ptr := ""
+	if req.DNSPtr != nil {
+		ptr = *req.DNSPtr
+	}
+
+	switch {
+	case sameIP(req.IP, balancer.PublicNet.IPv4.IP):
+		balancer.PublicNet.IPv4.DNSPtr = ptr
+	case sameIP(req.IP, balancer.PublicNet.IPv6.IP):
+		balancer.PublicNet.IPv6.DNSPtr = ptr
+	default:
+		return invalidInput("%s is not an address of the load balancer", req.IP)
+	}
+
+	return nil
 }
