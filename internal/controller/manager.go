@@ -5,12 +5,14 @@ package controller
 import (
 	"context"
 	"log/slog"
+	"slices"
 
 	"github.com/cockroachdb/errors"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/aenix-io/go-robotlb/internal/config"
@@ -65,9 +67,13 @@ func Setup(mgr ctrl.Manager, cfg *config.Config, balancers hetzner.Balancers) er
 	return nil
 }
 
-// NewBalancers is a stub.
+// NewBalancers returns the Hetzner Cloud client for cfg, which logs to the
+// default logger and counts its requests in the manager's metrics; opts
+// come last and override.
 func NewBalancers(cfg *config.Config, opts ...hetzner.Option) *hetzner.Client {
-	return hetzner.New(string(cfg.HCloudToken), append([]hetzner.Option{hetzner.WithLogger(slog.Default())}, opts...)...)
+	defaults := []hetzner.Option{hetzner.WithLogger(slog.Default()), hetzner.WithMetrics(metrics.Registry)}
+
+	return hetzner.New(string(cfg.HCloudToken), slices.Concat(defaults, opts)...)
 }
 
 // Run starts the manager with the Service reconciler, its health and

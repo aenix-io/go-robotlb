@@ -54,20 +54,7 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 		return ctrl.Result{RequeueAfter: remaining}, nil
 	}
 
-	name, legacyName := naming.For(settings.Name, r.Config.ClusterName, svc.Name, svc.Namespace)
-
-	result, err := r.Balancers.Reconcile(ctx, &hetzner.Spec{
-		ServiceUID: string(svc.UID),
-		Name:       name,
-		LegacyName: legacyName,
-		Location:   settings.Location,
-		Type:       settings.Type,
-		Algorithm:  settings.Algorithm,
-		Network:    settings.Network,
-		PrivateIP:  settings.PrivateIP,
-		Services:   settings.Listeners,
-		Targets:    ips,
-	})
+	result, err := r.Balancers.Reconcile(ctx, r.spec(svc, settings, ips))
 	if err != nil {
 		return ctrl.Result{}, errors.Wrap(err, "failed to reconcile the load balancer")
 	}
@@ -75,6 +62,10 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 	err = r.writeStatus(ctx, svc, settings, result.Balancer)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+
+	if result.TargetsDropped > 0 {
+		r.warn(svc, ReasonTargetsDropped, fmt.Sprintf("targets left out: %d, a balancer of type %s takes no more", result.TargetsDropped, settings.Type))
 	}
 
 	requeue := r.Config.ResyncInterval
@@ -89,6 +80,24 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 	log.FromContext(ctx).Info("load balancer reconciled", "balancer", result.Balancer.Name, "targets", len(ips))
 
 	return ctrl.Result{RequeueAfter: requeue}, nil
+}
+
+func (r *ServiceReconciler) spec(svc *corev1.Service, settings *annotations.Settings, ips []string) *hetzner.Spec {
+	name, legacyName := naming.For(settings.Name, r.Config.ClusterName, svc.Name, svc.Namespace)
+
+	return &hetzner.Spec{
+		ServiceUID:      string(svc.UID),
+		Name:            name,
+		LegacyName:      legacyName,
+		Location:        settings.Location,
+		Type:            settings.Type,
+		Algorithm:       settings.Algorithm,
+		PublicInterface: settings.PublicInterface,
+		Network:         settings.Network,
+		PrivateIP:       settings.PrivateIP,
+		Services:        settings.Listeners,
+		Targets:         ips,
+	}
 }
 
 // targetIPs returns the addresses of the nodes svc targets, unplanned: the
@@ -147,9 +156,15 @@ func (r *ServiceReconciler) writeStatus(ctx context.Context, svc *corev1.Service
 }
 
 func (r *ServiceReconciler) ingress(svc *corev1.Service, settings *annotations.Settings, balancer hetzner.Balancer) []corev1.LoadBalancerIngress {
-	addresses := []string{balancer.IPv4}
-	if r.Config.IPv6Ingress {
-		addresses = append(addresses, balancer.IPv6)
+	var addresses []string
+
+	switch {
+	case !settings.PublicInterface:
+		addresses = []string{balancer.PrivateIP}
+	case r.Config.IPv6Ingress:
+		addresses = []string{balancer.IPv4, balancer.IPv6}
+	default:
+		addresses = []string{balancer.IPv4}
 	}
 
 	var ingress []corev1.LoadBalancerIngress
