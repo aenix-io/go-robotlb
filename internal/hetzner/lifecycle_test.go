@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/aenix-io/go-robotlb/internal/hetzner"
+	"github.com/aenix-io/go-robotlb/test/fakehcloud"
 )
 
 func certificatePath(id int64) string {
@@ -127,11 +128,13 @@ func TestPendingManagedCertificateIsDeletedOnceTheSpecAsksForNoDomains(t *testin
 
 	h := newHarness(t)
 	pending := h.fake.AddCertificate(managed("uid-1", "web.shop-cert", "pending", "web.example.com"))
+	other := h.fake.AddCertificate(managed("uid-1", "web.shop-other", "pending", "shop.example.com"))
 	h.fake.AddBalancer(owned("uid-1", targetsOf(nodes...)...))
 
 	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1"))
 	require.NoError(t, err)
 	assert.False(t, certificateExists(h, pending))
+	assert.False(t, certificateExists(h, other), "the reconcile stopped after the first leftover")
 }
 
 func TestManagedCertificateAListenerOfTheServiceStillNamesIsKept(t *testing.T) {
@@ -162,6 +165,7 @@ func TestPendingManagedCertificateTheSpecAsksForIsKept(t *testing.T) {
 	assert.True(t, result.CertificatePending)
 	assert.Empty(t, deletedCertificates(h))
 	assert.True(t, certificateExists(h, pending))
+	assert.Len(t, h.fake.Certificates(), 1, "the pending certificate was not found, so another was created")
 }
 
 func TestManagedCertificateAListenerTakesInTheSameReconcileIsKept(t *testing.T) {
@@ -456,4 +460,39 @@ func TestRedirectOnTheCurrentCertificatesTakesPort80WhileTheNewManagedOneIsIssue
 		assert.Equal(t, tc.commands, commands(h.fake.Journal()), name)
 		assert.True(t, certificateExists(h, old), "%s: the certificate the redirect still uses was deleted", name)
 	}
+}
+
+// Hetzner deletes a balancer through an action, and its certificates are
+// free only once that action is done.
+func TestReleaseWaitsForTheBalancersToGoBeforeItListsTheCertificates(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.AddCertificate(managed("uid-1", "web.shop-cert", "completed", "web.example.com"))
+	h.fake.AddBalancer(owned("uid-1"))
+	h.fake.KeepActionsRunning(1)
+
+	require.NoError(t, h.release(t, "uid-1"))
+
+	journal := h.fake.Journal()
+	poll := slices.IndexFunc(journal, func(r fakehcloud.Request) bool { return r.Method == http.MethodGet && r.Path == "/actions" })
+	list := slices.IndexFunc(journal, func(r fakehcloud.Request) bool { return r.Method == http.MethodGet && r.Path == "/certificates" })
+	require.GreaterOrEqual(t, poll, 0, "the deletion of the balancer was not waited for")
+	require.GreaterOrEqual(t, list, 0)
+	assert.Less(t, poll, list)
+}
+
+func TestReleaseThatCannotListTheBalancersFailsAndKeepsTheCertificates(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	certificate := h.fake.AddCertificate(managed("uid-1", "web.shop-cert", "completed", "web.example.com"))
+	h.fake.AddBalancer(owned("uid-1"))
+	h.fake.Fail(fault(http.MethodGet, "/load_balancers", "forbidden", http.StatusForbidden, 0))
+
+	err := h.release(t, "uid-1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "forbidden")
+	assert.True(t, certificateExists(h, certificate))
+	assert.Empty(t, h.fake.Mutations())
 }

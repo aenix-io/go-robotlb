@@ -442,3 +442,24 @@ func TestReleaseStillDeletesTheOtherBalancersWhenOneCannotBeDeleted(t *testing.T
 	require.Error(t, err)
 	assert.Equal(t, kept, h.only(t).ID)
 }
+
+func TestReleaseStopsAtTheRateLimitWithoutTryingTheOtherBalancers(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	first := h.fake.AddBalancer(owned("uid-1"))
+	second := owned("uid-1")
+	second.Name = "second-balancer"
+	h.fake.AddBalancer(second)
+	h.fake.Fail(fakehcloud.Fault{
+		Match:  fakehcloud.Call(http.MethodDelete, balancerPath(first)),
+		Times:  1,
+		Status: http.StatusTooManyRequests,
+		Code:   "rate_limit_exceeded",
+		Header: rateLimitHeaders,
+	})
+
+	err := h.release(t, "uid-1")
+	requireClass(t, err, hetzner.ErrRateLimited)
+	assert.NotContains(t, err.Error(), "second-balancer")
+}

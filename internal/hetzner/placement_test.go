@@ -172,7 +172,9 @@ func TestPrimaryIPThatCannotBeUsedIsAnErrorNamingItBeforeAnyChange(t *testing.T)
 		}},
 	} {
 		h := newHarness(t)
-		h.fake.AddNetwork("private")
+		// A subnet where the Primary IPs are, so that only the guard each
+		// case is about refuses them.
+		h.fake.AddNetworkInZones("private", "eu-central")
 		h.fake.AddPrimaryIP(&schema.PrimaryIP{Name: "edge-v4", IP: "198.51.100.40", Location: schema.Location{Name: "nbg1"}})
 
 		if tc.seed != nil {
@@ -580,4 +582,20 @@ func TestCreateRequestAlwaysNamesALocationOrANetworkZone(t *testing.T) {
 		location, zone := placedBy(t, h)
 		assert.True(t, location != "" || zone != "", "%s: the create named neither a location nor a network zone", name)
 	}
+}
+
+func TestPrimaryIPInTheLocationOfTheSpecIsTakenWhateverTheNetworkZoneOfTheSpec(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	primaryIPs(h, "nbg1")
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+		s.Location, s.NetworkZone, s.PrimaryIPv4 = "nbg1", "us-east", "edge-v4"
+	}))
+	require.NoError(t, err)
+
+	location, zone := placedBy(t, h)
+	assert.Equal(t, "nbg1", location)
+	assert.Empty(t, zone)
 }
