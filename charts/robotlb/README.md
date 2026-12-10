@@ -41,7 +41,7 @@ Install one release per cluster. Every release serves the `robotlb` class and, w
 
 ## Managed certificates
 
-When a Service goes, the controller deletes its balancer and the managed certificates it created for the Service, except one that another balancer still uses.
+When a Service goes, the controller deletes its balancer and the managed certificates it created for the Service, except one that another balancer still uses. A Warning event `LoadBalancerCertificateInUse` names that certificate and its users, and nothing deletes it later. While a managed certificate waits to be issued, the Service gets one Normal event `LoadBalancerCertificatePending`.
 
 ## Replicas and leader election
 
@@ -68,6 +68,16 @@ Next to the Hetzner Cloud request metrics, the controller exports the rate limit
 | `robotlb_hetzner_ratelimit_exceeded_total` | counter | Answers with 429; the requests held back during a pause are not counted |
 
 A controller that has sent no request yet reports 0 for both the limit and the remaining requests, so compare the remaining requests only together with the limit, for example `robotlb_hetzner_ratelimit_remaining < 100 and robotlb_hetzner_ratelimit_limit > 0`.
+
+It also counts the Services it serves as their last successful reconcile left them. A released Service no longer counts.
+
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `robotlb_balancers_managed` | gauge | Services that have a balancer |
+| `robotlb_services_targets_missing` | gauge | Services whose balancer refused some of their targets |
+| `robotlb_targets_dropped` | gauge | Targets the limit of the balancer type left out, over all Services |
+| `robotlb_certificates_pending` | gauge | Services whose managed certificate waits to be issued and was not refused |
+| `robotlb_certificates_failed` | gauge | Services whose managed certificate was refused, until it is issued or the managed domains change; a retry after the refusal still counts here |
 
 ## Security defaults
 
