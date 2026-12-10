@@ -197,3 +197,35 @@ func TestFakeNeverGivesACreatedBalancerTheIDOfASeededOne(t *testing.T) {
 	assert.Greater(t, created.LoadBalancer.ID, int64(10))
 	assert.Len(t, fake.Balancers(), 11, "no seeded balancer was replaced")
 }
+
+func TestFakeRefusesABalancerTypeTwiceOrWithoutANameOrRoomForTargets(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	require.Error(t, fake.AddType("lb11", 3))
+	require.Error(t, fake.AddType("", 3))
+	require.Error(t, fake.AddType("lb-none", 0))
+
+	all, err := client(t, fake).LoadBalancerType.All(t.Context())
+	require.NoError(t, err)
+
+	limits := map[string]int{}
+	for _, lbType := range all {
+		limits[lbType.Name] = lbType.MaxTargets
+	}
+
+	assert.Equal(t, map[string]int{"lb11": 25, "lb21": 75, "lb31": 150}, limits)
+}
+
+func TestFakeRefusesToSeedABalancerOverAnother(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	id := fake.AddBalancer(&schema.LoadBalancer{Name: "first"})
+
+	assert.Panics(t, func() { fake.AddBalancer(&schema.LoadBalancer{ID: id, Name: "second"}) })
+
+	balancer, ok := fake.Balancer(id)
+	require.True(t, ok)
+	assert.Equal(t, "first", balancer.Name)
+}

@@ -390,3 +390,40 @@ func TestFaultSpecKeepsTheFaultItReturned(t *testing.T) {
 	assert.False(t, fault.Match(fakehcloud.Request{Path: "/load_balancers"}))
 	assert.Equal(t, "3600", fault.Header.Get("Ratelimit-Limit"))
 }
+
+func TestControlRefusesASeedThatReplacesABalancerOrNamesNoType(t *testing.T) {
+	t.Parallel()
+
+	url, api := controlled(t)
+
+	var seeded struct {
+		ID int64 `json:"id"`
+	}
+	require.Equal(t, http.StatusCreated, call(t, http.MethodPost, url+"/_fake/balancers", map[string]any{"name": "first"}, &seeded))
+
+	for _, refused := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"/_fake/balancers", map[string]any{"id": seeded.ID, "name": "second"}},
+		{"/_fake/types", map[string]any{"name": "", "maxTargets": 3}},
+		{"/_fake/types", map[string]any{"name": "lb-none", "maxTargets": 0}},
+	} {
+		var answer struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+
+		assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+refused.path, refused.body, &answer), "%v", refused)
+		assert.Equal(t, "invalid_input", answer.Error.Code, "%v", refused)
+	}
+
+	balancer, _, err := api.LoadBalancer.GetByID(t.Context(), seeded.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "first", balancer.Name)
+
+	lbType, _, err := api.LoadBalancerType.GetByName(t.Context(), "lb-none")
+	require.NoError(t, err)
+	assert.Nil(t, lbType)
+}
