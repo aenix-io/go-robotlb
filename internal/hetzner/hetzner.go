@@ -10,6 +10,7 @@ import (
 
 	"github.com/cockroachdb/errors"
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/aenix-io/go-robotlb/internal/ratelimit"
 )
@@ -183,6 +184,11 @@ func WithClock(clock Clock) Option {
 // WithLogger logs to logger instead of slog.Default().
 func WithLogger(logger *slog.Logger) Option {
 	return func(o *options) { o.logger = logger }
+}
+
+// WithMetrics is a stub.
+func WithMetrics(prometheus.Registerer) Option {
+	return func(*options) {}
 }
 
 // Client implements Balancers with hcloud-go.

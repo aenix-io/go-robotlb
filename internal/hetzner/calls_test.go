@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -283,6 +284,29 @@ func TestRequestsNameTheApplicationAndItsVersion(t *testing.T) {
 	journal := fake.Journal()
 	require.Len(t, journal, 1)
 	assert.Contains(t, journal[0].UserAgent, "go-robotlb/1.2.3")
+}
+
+func TestRequestsAreCountedInTheMetricsRegistry(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+
+	registry := prometheus.NewRegistry()
+	client := hetzner.New(token, hetzner.WithEndpoint(server.URL), hetzner.WithMetrics(registry))
+	_, err := client.MaxTargets(t.Context(), "lb11")
+	require.NoError(t, err)
+
+	families, err := registry.Gather()
+	require.NoError(t, err)
+
+	names := make([]string, 0, len(families))
+	for _, family := range families {
+		names = append(names, family.GetName())
+	}
+
+	assert.Contains(t, names, "hcloud_api_requests_total")
 }
 
 func TestHetznerTokenIsNeverInErrorsOrLogs(t *testing.T) {
