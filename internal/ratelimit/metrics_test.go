@@ -18,7 +18,7 @@ const (
 	limitMetric     = "robotlb_hetzner_ratelimit_limit"
 	closedMetric    = "robotlb_hetzner_ratelimit_gate_closed"
 	pauseMetric     = "robotlb_hetzner_ratelimit_pause_seconds"
-	limitedMetric   = "robotlb_hetzner_ratelimited_total"
+	limitedMetric   = "robotlb_hetzner_ratelimit_exceeded_total"
 )
 
 // metrics returns the value of each metric registry gathers, by name.
@@ -94,8 +94,13 @@ func TestGateExportsTheLimitAndRemainingRequestsOfTheLatestAnswer(t *testing.T) 
 func TestGateExportsWhetherItIsClosedAndThePauseLeft(t *testing.T) {
 	t.Parallel()
 
+	status := http.StatusOK
 	gate, clock, registry := registered(t, func(*http.Request) *http.Response {
-		return answer(http.StatusTooManyRequests, limit("3600"))
+		if status == http.StatusOK {
+			return answer(status, map[string]string{"RateLimit-Limit": "3600", "RateLimit-Remaining": "5"})
+		}
+
+		return answer(status, limit("3600"))
 	})
 
 	values := metrics(t, registry)
@@ -105,6 +110,11 @@ func TestGateExportsWhetherItIsClosedAndThePauseLeft(t *testing.T) {
 	}
 
 	_, err := send(t, gate)
+	require.NoError(t, err)
+	require.InDelta(t, 5, metrics(t, registry)[remainingMetric], 0, "the answer before the 429")
+
+	status = http.StatusTooManyRequests
+	_, err = send(t, gate)
 	require.NoError(t, err)
 
 	values = metrics(t, registry)

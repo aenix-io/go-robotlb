@@ -466,46 +466,47 @@ func TestBalancerWithNothingToPlaceItByGoesToHel1(t *testing.T) {
 func TestNetworkWithoutOneZoneLeavesTheBalancerToHel1(t *testing.T) {
 	t.Parallel()
 
-	for name, zones := range map[string][]string{
-		"no subnet":                nil,
-		"subnets in several zones": {"eu-central", "us-east"},
-	} {
-		h := newHarness(t)
-		h.fake.AddNetworkInZones("private", zones...)
+	h := newHarness(t)
+	h.fake.AddNetworkInZones("private", "eu-central", "us-east")
 
-		_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
-			s.Location, s.NetworkZone, s.Network = "", "", "private"
-		}))
-		require.NoError(t, err, name)
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+		s.Location, s.NetworkZone, s.Network = "", "", "private"
+	}))
+	require.NoError(t, err)
 
-		location, zone := placedBy(t, h)
-		assert.Equal(t, "hel1", location, name)
-		assert.Empty(t, zone, name)
-	}
+	location, zone := placedBy(t, h)
+	assert.Equal(t, "hel1", location)
+	assert.Empty(t, zone)
 }
 
 func TestEarlierPlacementWinsOverTheZoneOfTheNetwork(t *testing.T) {
 	t.Parallel()
 
 	for name, test := range map[string]struct {
+		// zones are the network's; a single zone would place the balancer
+		// itself, and the zone of the spec must be one of them.
+		zones          []string
 		edit           func(*hetzner.Spec)
 		location, zone string
 	}{
 		"location of the spec": {
+			zones:    []string{"eu-central"},
 			edit:     func(s *hetzner.Spec) { s.Location = "fsn1" },
 			location: "fsn1",
 		},
 		"network zone of the spec": {
-			edit: func(s *hetzner.Spec) { s.Location, s.NetworkZone = "", "us-east" },
-			zone: "us-east",
+			zones: []string{"eu-central", "us-east"},
+			edit:  func(s *hetzner.Spec) { s.Location, s.NetworkZone = "", "us-east" },
+			zone:  "us-east",
 		},
 		"location of the Primary IP": {
+			zones:    []string{"eu-central"},
 			edit:     func(s *hetzner.Spec) { s.Location, s.PrimaryIPv4 = "", "edge-v4" },
 			location: "nbg1",
 		},
 	} {
 		h := newHarness(t)
-		h.fake.AddNetworkInZones("private", "eu-central")
+		h.fake.AddNetworkInZones("private", test.zones...)
 		primaryIPs(h, "nbg1")
 
 		_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) { s.Network = "private" }, test.edit))
@@ -562,7 +563,6 @@ func TestCreateRequestAlwaysNamesALocationOrANetworkZone(t *testing.T) {
 
 	for name, edit := range map[string]func(*hetzner.Spec){
 		"nothing to place it by":            func(s *hetzner.Spec) { s.Location = "" },
-		"network without a subnet":          func(s *hetzner.Spec) { s.Location, s.Network = "", "bare" },
 		"network in several zones":          func(s *hetzner.Spec) { s.Location, s.Network = "", "spread" },
 		"network in one zone":               func(s *hetzner.Spec) { s.Location, s.Network = "", "single" },
 		"Primary IP":                        func(s *hetzner.Spec) { s.Location, s.PrimaryIPv4 = "", "edge-v4" },
@@ -571,7 +571,6 @@ func TestCreateRequestAlwaysNamesALocationOrANetworkZone(t *testing.T) {
 		"private, in a network in one zone": func(s *hetzner.Spec) { s.Location, s.Network, s.PublicInterface = "", "single", false },
 	} {
 		h := newHarness(t)
-		h.fake.AddNetworkInZones("bare")
 		h.fake.AddNetworkInZones("spread", "eu-central", "us-east")
 		h.fake.AddNetworkInZones("single", "eu-central")
 		primaryIPs(h, "nbg1")
@@ -598,4 +597,115 @@ func TestPrimaryIPInTheLocationOfTheSpecIsTakenWhateverTheNetworkZoneOfTheSpec(t
 	location, zone := placedBy(t, h)
 	assert.Equal(t, "nbg1", location)
 	assert.Empty(t, zone)
+}
+
+// A balancer in a zone where its network has no subnet cannot join it, and
+// a public one would be left without its network.
+func TestCreateWhosePlacementIsOutsideTheZonesOfItsNetworkIsRefusedBeforeAnyChange(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		zones []string
+		edit  func(*hetzner.Spec)
+		says  []string
+	}{
+		"location of the spec": {
+			[]string{"us-east"},
+			func(s *hetzner.Spec) { s.Location = "nbg1" },
+			[]string{`"private"`, "us-east", "robotlb/lb-location"},
+		},
+		"network zone of the spec": {
+			[]string{"us-east"},
+			func(s *hetzner.Spec) { s.Location, s.NetworkZone = "", "eu-central" },
+			[]string{`"private"`, "us-east", "robotlb/lb-location"},
+		},
+		"hel1 fallback": {
+			[]string{"us-east", "us-west"},
+			func(s *hetzner.Spec) { s.Location = "" },
+			[]string{`"private"`, "us-east", "us-west", "robotlb/lb-location"},
+		},
+		"network without a subnet": {
+			nil, func(s *hetzner.Spec) { s.Location = "hel1" },
+			[]string{`"private"`, "add a subnet", "robotlb/lb-location"},
+		},
+		"private, location of the spec": {
+			[]string{"us-east"},
+			func(s *hetzner.Spec) { s.Location, s.PublicInterface = "nbg1", false },
+			[]string{`"private"`, "us-east", "robotlb/lb-location"},
+		},
+		"network with several subnets in a zone": {
+			[]string{"us-west", "us-east", "us-east"},
+			func(s *hetzner.Spec) { s.Location = "nbg1" },
+			[]string{`"private"`, "are in us-east, us-west, so", "robotlb/lb-location"},
+		},
+		"location that does not exist": {
+			[]string{"eu-central"},
+			func(s *hetzner.Spec) { s.Location = "nowhere1" },
+			[]string{`"nowhere1"`, "does not exist"},
+		},
+	} {
+		h := newHarness(t)
+		h.fake.AddNetworkInZones("private", tc.zones...)
+
+		_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) { s.Network = "private" }, tc.edit))
+		require.Error(t, err, name)
+
+		for _, part := range tc.says {
+			assert.Contains(t, err.Error(), part, name)
+		}
+
+		assert.Empty(t, h.fake.Mutations(), name)
+	}
+}
+
+func TestExistingBalancerOutsideTheZonesOfItsNetworkIsNeitherMovedNorRefused(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.AddNetworkInZones("private", "us-east")
+	id := h.fake.AddBalancer(owned("uid-1", targetsOf(nodes...)...))
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withNetwork("private", "")))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"attach_to_network"}, commands(h.fake.Journal()))
+	assert.Equal(t, "hel1", h.balancer(t, id).Location.Name)
+}
+
+func TestLocationIsLookedUpOnlyToCreateABalancerInANetwork(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		existing bool
+		network  string
+	}{
+		"new balancer without a network":   {false, ""},
+		"existing balancer with a network": {true, "private"},
+	} {
+		h := newHarness(t)
+		h.fake.AddNetworkInZones("private", "eu-central")
+
+		if tc.existing {
+			h.fake.AddBalancer(owned("uid-1", targetsOf(nodes...)...))
+		}
+
+		_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withNetwork(tc.network, "")))
+		require.NoError(t, err, name)
+
+		for _, request := range h.fake.Journal() {
+			assert.False(t, strings.HasPrefix(request.Path, "/locations"), "%s: %s %s", name, request.Method, request.Path)
+		}
+	}
+}
+
+func TestLocationLookupThatFailsMakesNoChange(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.AddNetworkInZones("private", "eu-central")
+	h.fake.Fail(fault(http.MethodGet, "/locations", "forbidden", http.StatusForbidden, 0))
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withNetwork("private", "")))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "forbidden")
+	assert.Empty(t, h.fake.Mutations())
 }

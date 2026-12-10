@@ -247,7 +247,7 @@ func TestBalancerThatAlreadyMatchesGetsNoMutatingCall(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	h.fake.AddNetwork("private")
+	h.fake.AddNetworkInZones("private", "eu-central")
 
 	proxied := httpChecked(443, 30443, 31000)
 	proxied.ProxyProtocol = true
@@ -697,7 +697,7 @@ func TestNewPublicBalancerIsAttachedToItsNetworkAfterTheCreate(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	network := h.fake.AddNetwork("private")
+	network := h.fake.AddNetworkInZones("private", "eu-central")
 
 	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withNetwork("private", "10.0.0.5")))
 	require.NoError(t, err)

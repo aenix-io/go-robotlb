@@ -253,7 +253,7 @@ Tests: `TestPrimaryIPAnnotationsAreAnIDOrAName`, `TestRDNSAnnotationsAreDNSNames
 
 ### M-L7
 
-The settings tell a `robotlb/lb-location` annotation from the configured `default-lb-location`, even when both name the same location. A create request always names a location or a network zone. A new balancer is created in the location the service asks for; else in the network zone it asks for, at the location of its Primary IP when it has one; else at the location of its Primary IP; else in the network zone of the network it asks for, when every subnet of that network is in one zone; else in `hel1`. An existing balancer is never moved.
+The settings tell a `robotlb/lb-location` annotation from the configured `default-lb-location`, even when both name the same location. A create request always names a location or a network zone. A new balancer is created in the location the service asks for; else in the network zone it asks for, at the location of its Primary IP when it has one; else at the location of its Primary IP; else in the network zone of the network it asks for, when every subnet of that network is in one zone; else in `hel1`. N-L14 may refuse that placement. An existing balancer is never moved.
 
 Status: pending (controller: where a balancer without the annotation is created)
 
@@ -269,11 +269,11 @@ Tests: `TestClientIPSessionAffinityIsAcceptedWithAWarning`
 
 ### M-L9
 
-An `https` service without certificates terminates TLS with the managed certificate for the service's domains. The certificate is labelled `robotlb/service-uid`, named after the balancer and its domains, and created when no managed certificate labelled for the service has those domains, in any order; the `https` services without certificates take it once it is issued. Until then a balancer service that already speaks HTTPS keeps its certificates and takes its other settings, any other is left as it is or not added yet, and the reconcile reports the certificate pending without failing; a failed issuance is reported with Hetzner's error and retried once per reconcile, never while an issuance runs. When Hetzner refuses to create the certificate or to retry its issuance, that answer is reported the same way, and the rest of the balancer still converges. Every reconcile lists the managed certificates labelled with the service and deletes those for domains the spec no longer asks for, all of them when it asks for none, once no service of the balancer uses them: a managed certificate for other domains is replaced, so the new one is created, the services move to it once it is issued, and then the old one is deleted. A release deletes the managed certificates labelled with the service. A certificate in use elsewhere is kept as N-L12 says.
+An `https` service without certificates terminates TLS with the managed certificate for the service's domains. The certificate is labelled `robotlb/service-uid`, named after the balancer and its domains, and created when no managed certificate labelled for the service has those domains, in any order; the `https` services without certificates take it once it is issued. Until then a balancer service that already speaks HTTPS keeps its certificates and takes its other settings, any other is left as it is or not added yet, and the reconcile reports the certificate pending without failing; a failed issuance is reported with Hetzner's error and retried once per reconcile, never while an issuance runs. When Hetzner refuses to create the certificate or to retry its issuance, that answer is reported the same way, and the rest of the balancer still converges. The same refusal gives the same reason: it carries nothing that changes from one answer to the next, such as Hetzner's correlation ID. Every reconcile lists the managed certificates labelled with the service and deletes those for domains the spec no longer asks for, all of them when it asks for none, once no service of the balancer uses them: a managed certificate for other domains is replaced, so the new one is created, the services move to it once it is issued, and then the old one is deleted. A release deletes the managed certificates labelled with the service. A certificate in use elsewhere is kept as N-L12 says.
 
 Status: pending (controller: the domains from the settings, and the pending or failed certificate as an event)
 
-Tests: `TestManagedCertificateIsCreatedLabelledAndNamedAfterTheBalancer`, `TestManagedCertificateIsMatchedByItsDomainsInAnyOrder`, `TestManagedCertificateForOtherDomainsGetsANameOfItsOwn`, `TestReconcileListsTheServicesManagedCertificatesOnce`, `TestManagedCertificatesAreDeletedOnceTheSpecAsksForNoDomains`, `TestPendingManagedCertificateIsDeletedOnceTheSpecAsksForNoDomains`, `TestPendingManagedCertificateTheSpecAsksForIsKept`, `TestHTTPSServiceWithoutHTTPOptionsUsesTheManagedCertificate`, `TestIssuedManagedCertificateIsPutOnTheHTTPSServicesAndReused`, `TestManagedCertificateForOtherDomainsIsReplacedOnceTheNewOneIsIssued`, `TestHTTPSServiceWaitingForTheManagedCertificateKeepsItsCertificatesAndTakesItsOtherSettings`, `TestRedirectIsTurnedOnWithTheCurrentCertificatesWhileTheManagedOneIsPending`, `TestHTTPSServiceIsNeitherAddedNorConvertedBeforeTheManagedCertificateIsIssued`, `TestFailedIssuanceIsReportedWithoutFailingTheReconcile`, `TestFailedIssuanceIsRetriedOncePerReconcileAndNeverWhileItRuns`, `TestRefusedManagedCertificateRequestIsReportedAndStopsNothingElse`, `TestReleaseDeletesOnlyTheManagedCertificatesLabelledWithTheService`, `TestReleaseFailsWhenTheManagedCertificatesCannotBeListed`, `TestReleaseFailsWhenAManagedCertificateCannotBeDeleted`
+Tests: `TestManagedCertificateIsCreatedLabelledAndNamedAfterTheBalancer`, `TestManagedCertificateIsMatchedByItsDomainsInAnyOrder`, `TestManagedCertificateForOtherDomainsGetsANameOfItsOwn`, `TestReconcileListsTheServicesManagedCertificatesOnce`, `TestManagedCertificatesAreDeletedOnceTheSpecAsksForNoDomains`, `TestPendingManagedCertificateIsDeletedOnceTheSpecAsksForNoDomains`, `TestPendingManagedCertificateTheSpecAsksForIsKept`, `TestHTTPSServiceWithoutHTTPOptionsUsesTheManagedCertificate`, `TestIssuedManagedCertificateIsPutOnTheHTTPSServicesAndReused`, `TestManagedCertificateForOtherDomainsIsReplacedOnceTheNewOneIsIssued`, `TestHTTPSServiceWaitingForTheManagedCertificateKeepsItsCertificatesAndTakesItsOtherSettings`, `TestRedirectIsTurnedOnWithTheCurrentCertificatesWhileTheManagedOneIsPending`, `TestHTTPSServiceIsNeitherAddedNorConvertedBeforeTheManagedCertificateIsIssued`, `TestFailedIssuanceIsReportedWithoutFailingTheReconcile`, `TestFailedIssuanceIsRetriedOncePerReconcileAndNeverWhileItRuns`, `TestRefusedManagedCertificateRequestIsReportedAndStopsNothingElse`, `TestRefusedManagedCertificateGivesTheSameReasonEveryTime`, `TestReleaseDeletesOnlyTheManagedCertificatesLabelledWithTheService`, `TestReleaseFailsWhenTheManagedCertificatesCannotBeListed`, `TestReleaseFailsWhenAManagedCertificateCannotBeDeleted`
 
 ### N-L1
 
@@ -357,7 +357,7 @@ Tests: `TestPrimaryIPsAreNeverChangedOrDeleted`
 
 ### N-L11
 
-While a service of the balancer redirects HTTP to HTTPS, port 80, which the redirect holds, is never deleted as an unwanted service, and a listener of the spec on port 80 is not added there again. A service that redirects and itself listens on port 80 is rejected before any request. A listener of the spec on port 80 next to the redirect serves the port with its current node port until the redirect can be turned on, which, for a redirect on the managed certificate, waits for its issuance (M-L9); then the service on port 80 is deleted and the redirect turned on. Without a listener on port 80 in the spec, the service on port 80 is deleted at once, even while the redirect waits: the node port it sends to is no longer the service's, and Kubernetes may give it to another one. A redirect that moves is turned off before a redirect is turned on.
+While a service of the balancer redirects HTTP to HTTPS, port 80, which the redirect holds, is never deleted as an unwanted service, and a listener of the spec on port 80 is not added there again. A service that redirects and itself listens on port 80 is rejected before any request. A listener of the spec on port 80 next to the redirect serves the port with its current node port until the redirect can be turned on: a service that already speaks HTTPS turns it on with the certificates it has, and one that has none yet waits for the managed certificate (M-L9); then the service on port 80 is deleted and the redirect turned on. Without a listener on port 80 in the spec, the service on port 80 is deleted at once, even while the redirect waits: the node port it sends to is no longer the service's, and Kubernetes may give it to another one. A redirect that moves is turned off before a redirect is turned on.
 
 Status: covered
 
@@ -379,6 +379,14 @@ Status: covered
 
 Tests: `TestNetworkOrPrivateIPThatCannotBeUsedMakesNoChangeBeforeTheBalancerExists`, `TestPrimaryIPThatCannotBeUsedIsAnErrorNamingItBeforeAnyChange`, `TestPrimaryIPOutsideTheZoneOfTheNetworkIsAnErrorBeforeAnyChange`, `TestCertificateThatDoesNotExistIsAnErrorNamingItBeforeAnyChange`, `TestLookupThatFailsMakesNoChange`, `TestResultCarriesTheBalancerWhenALaterStepFails`
 
+### N-L14
+
+No balancer is created in a network zone where the network the service joins has no subnet. Before a create, the zone of the placement, whatever chose it (the location, the network zone, the Primary IP's location, the zone of the network or the `hel1` fallback), is checked against the zones of the network's subnets. When it is not among them, the create is refused before any mutating request, and the error names the network, its zones and `robotlb/lb-location`; a Primary IP outside them is refused as M-L6 says. When the service joins a network, a location that does not exist is refused the same way, with an error that names it. The location is looked up for this check only. An existing balancer is never moved and never refused for it.
+
+Status: covered
+
+Tests: `TestCreateWhosePlacementIsOutsideTheZonesOfItsNetworkIsRefusedBeforeAnyChange`, `TestExistingBalancerOutsideTheZonesOfItsNetworkIsNeitherMovedNorRefused`, `TestLocationIsLookedUpOnlyToCreateABalancerInANetwork`, `TestLocationLookupThatFailsMakesNoChange`, `TestEarlierPlacementWinsOverTheZoneOfTheNetwork`, `TestPrimaryIPOutsideTheZoneOfTheNetworkIsAnErrorBeforeAnyChange`
+
 ## H. Hetzner API budget and errors
 
 ### M-H1
@@ -391,7 +399,7 @@ Tests: `TestTemporaryErrorsAreRetriedTwiceAfterOneAndTwoSeconds`, `TestTemporary
 
 ### M-H2
 
-The Hetzner client exports on the metrics registry it is given the rate limit of the latest answer that reports it, `robotlb_hetzner_ratelimit_limit` and `robotlb_hetzner_ratelimit_remaining`; whether the gate is closed, `robotlb_hetzner_ratelimit_gate_closed` as 1 or 0; the pause left, `robotlb_hetzner_ratelimit_pause_seconds`; and the 429 answers, `robotlb_hetzner_ratelimited_total`, which the requests the gate holds back do not count in. An answer without the rate limit headers leaves the last values. When the registry already holds these metrics the client logs it and works without them, and the registry keeps exporting those of the client that registered them first.
+The Hetzner client exports on the metrics registry it is given the rate limit of the latest answer that reports it, `robotlb_hetzner_ratelimit_limit` and `robotlb_hetzner_ratelimit_remaining`; whether the gate is closed, `robotlb_hetzner_ratelimit_gate_closed` as 1 or 0; the pause left, `robotlb_hetzner_ratelimit_pause_seconds`; and the 429 answers, `robotlb_hetzner_ratelimit_exceeded_total`, which the requests the gate holds back do not count in. An answer without the rate limit headers leaves the last values. When the registry already holds these metrics the client logs it and works without them, and the registry keeps exporting those of the client that registered them first.
 
 Status: covered
 
@@ -411,7 +419,7 @@ Permanent 4xx answers (`invalid_input`, `protected`, 404) are not retried within
 
 Status: covered
 
-Tests: `TestPermanentErrorsAreNotRetried`, `TestClientErrorsWithoutAJSONBodyAreNotRetried`, `TestCreateWhoseActionFailsIsAnErrorAndGoesNoFurther`
+Tests: `TestPermanentErrorsAreNotRetried`, `TestClientErrorsWithoutAJSONBodyAreNotRetried`, `TestCreateWhoseActionPollIsRefusedIsAnErrorAndGoesNoFurther`
 
 ### N-H3
 

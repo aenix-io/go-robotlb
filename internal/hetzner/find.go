@@ -199,15 +199,9 @@ func (c *Client) create(ctx context.Context, spec *Spec, found *found) (*hcloud.
 		PublicInterface:  new(spec.PublicInterface),
 	}
 
-	switch {
-	case location != "":
-		opts.Location = &hcloud.Location{Name: location}
-	case spec.NetworkZone != "":
-		opts.NetworkZone = hcloud.NetworkZone(spec.NetworkZone)
-	case networkZone(found.network) != "":
-		opts.NetworkZone = networkZone(found.network)
-	default:
-		opts.Location = &hcloud.Location{Name: fallbackLocation}
+	err = c.place(ctx, spec, found, location, &opts)
+	if err != nil {
+		return nil, err
 	}
 
 	if found.primaryIPv4 != nil || found.primaryIPv6 != nil {
@@ -233,6 +227,65 @@ func (c *Client) create(ctx context.Context, spec *Spec, found *found) (*hcloud.
 	}
 
 	return created.LoadBalancer, nil
+}
+
+// place sets where opts create the balancer: location, else the network
+// zone of spec, else the zone of its network, else fallbackLocation. A
+// balancer that joins a network is refused in a zone where the network
+// has no subnet, since it could not join it there.
+func (c *Client) place(ctx context.Context, spec *Spec, found *found, location string, opts *hcloud.LoadBalancerCreateOpts) error {
+	switch {
+	case location != "":
+		opts.Location = &hcloud.Location{Name: location}
+	case spec.NetworkZone != "":
+		opts.NetworkZone = hcloud.NetworkZone(spec.NetworkZone)
+	case networkZone(found.network) != "":
+		opts.NetworkZone = networkZone(found.network)
+	default:
+		opts.Location = &hcloud.Location{Name: fallbackLocation}
+	}
+
+	if found.network == nil {
+		return nil
+	}
+
+	zone := opts.NetworkZone
+	if opts.Location != nil {
+		var err error
+
+		zone, err = c.zoneOf(ctx, opts.Location.Name)
+		if err != nil {
+			return err
+		}
+	}
+
+	if hasSubnetIn(found.network, zone) {
+		return nil
+	}
+
+	zones := subnetZones(found.network)
+	if len(zones) == 0 {
+		return errors.Errorf("network %q has no subnet, so a new load balancer cannot join it; add a subnet and set robotlb/lb-location to a location in its zone", spec.Network)
+	}
+
+	return errors.Errorf("a new load balancer would go to network zone %q, where network %q has no subnet; its subnets are in %s, so set robotlb/lb-location to a location there",
+		zone, spec.Network, strings.Join(zones, ", "))
+}
+
+// zoneOf looks up the network zone of the location called name.
+func (c *Client) zoneOf(ctx context.Context, name string) (hcloud.NetworkZone, error) {
+	location, err := fetch(ctx, c, "look up location "+quote(name), func() (*hcloud.Location, *hcloud.Response, error) {
+		return c.api.Location.GetByName(ctx, name)
+	})
+	if err != nil {
+		return "", err
+	}
+
+	if location == nil {
+		return "", errors.Errorf("location %q does not exist", name)
+	}
+
+	return location.NetworkZone, nil
 }
 
 func algorithmType(algorithm Algorithm) hcloud.LoadBalancerAlgorithmType {

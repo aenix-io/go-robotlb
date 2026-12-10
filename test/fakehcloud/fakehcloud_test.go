@@ -460,3 +460,78 @@ func TestFakeSeedsANetworkWithACloudSubnetInEachZone(t *testing.T) {
 
 	assert.Equal(t, []hcloud.NetworkZone{"eu-central", "us-east"}, zones)
 }
+
+func TestFakeAnswersALocationByNameWithItsNetworkZone(t *testing.T) {
+	t.Parallel()
+
+	api := client(t, fakehcloud.New())
+
+	location, _, err := api.Location.GetByName(t.Context(), "nbg1")
+	require.NoError(t, err)
+	require.NotNil(t, location)
+	assert.Equal(t, hcloud.NetworkZone("eu-central"), location.NetworkZone)
+
+	missing, _, err := api.Location.GetByName(t.Context(), "nowhere1")
+	require.NoError(t, err)
+	assert.Nil(t, missing)
+
+	all, err := api.Location.All(t.Context())
+	require.NoError(t, err)
+	assert.Len(t, all, 6, "a list without a name holds every location")
+}
+
+// A balancer of the default location can join a network seeded by name.
+func TestFakeSeedsANetworkByNameWithACloudSubnetInTheZoneOfItsDefaultLocation(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	fake.AddNetwork("private")
+
+	network, _, err := client(t, fake).Network.GetByName(t.Context(), "private")
+	require.NoError(t, err)
+	require.NotNil(t, network)
+	require.Len(t, network.Subnets, 1)
+	assert.Equal(t, hcloud.NetworkSubnetTypeCloud, network.Subnets[0].Type)
+	assert.Equal(t, hcloud.NetworkZone("eu-central"), network.Subnets[0].NetworkZone)
+}
+
+// correlationID returns the X-Correlation-ID of the error answer server
+// gives to a GET of path.
+func correlationID(t *testing.T, server *httptest.Server, path string) string {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
+	require.NoError(t, err)
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.GreaterOrEqual(t, resp.StatusCode, http.StatusBadRequest, path)
+
+	return resp.Header.Get("X-Correlation-ID")
+}
+
+func TestFakeGivesEveryJSONErrorACorrelationIDOfItsOwnUnlessAFaultScriptsOne(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	fake.Fail(fakehcloud.Fault{Match: fakehcloud.Call(http.MethodGet, "/networks"), Times: 1, Status: http.StatusForbidden, Code: "forbidden"})
+	fake.Fail(fakehcloud.Fault{
+		Match: fakehcloud.Call(http.MethodGet, "/primary_ips"), Times: 1, Status: http.StatusForbidden, Code: "forbidden",
+		Header: http.Header{"X-Correlation-Id": {"scripted"}},
+	})
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+
+	ids := map[string]bool{}
+
+	for _, path := range []string{"/networks", "/load_balancers/999", "/load_balancers/999"} {
+		id := correlationID(t, server, path)
+		require.NotEmpty(t, id, path)
+
+		ids[id] = true
+	}
+
+	assert.Len(t, ids, 3, "two answers shared a correlation ID")
+	assert.Equal(t, "scripted", correlationID(t, server, "/primary_ips"))
+}

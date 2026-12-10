@@ -168,6 +168,19 @@ func placeOf(primary *hcloud.PrimaryIP) (string, hcloud.NetworkZone) {
 	return primary.Location.Name, primary.Location.NetworkZone
 }
 
+// subnetZones returns the network zones of the subnets of network, sorted
+// and without duplicates.
+func subnetZones(network *hcloud.Network) []string {
+	zones := make([]string, 0, len(network.Subnets))
+	for _, subnet := range network.Subnets {
+		zones = append(zones, string(subnet.NetworkZone))
+	}
+
+	slices.Sort(zones)
+
+	return slices.Compact(zones)
+}
+
 func hasSubnetIn(network *hcloud.Network, zone hcloud.NetworkZone) bool {
 	return slices.ContainsFunc(network.Subnets, func(subnet hcloud.NetworkSubnet) bool { return subnet.NetworkZone == zone })
 }

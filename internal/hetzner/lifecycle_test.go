@@ -496,3 +496,41 @@ func TestReleaseThatCannotListTheBalancersFailsAndKeepsTheCertificates(t *testin
 	assert.True(t, certificateExists(h, certificate))
 	assert.Empty(t, h.fake.Mutations())
 }
+
+// Hetzner gives every answer a correlation ID of its own; the reason of a
+// refusal leaves it out, so that the same refusal gives the same reason.
+func TestRefusedManagedCertificateGivesTheSameReasonEveryTime(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		seed  *schema.Certificate
+		match func(fakehcloud.Request) bool
+		says  string
+	}{
+		"create": {nil, fakehcloud.Call(http.MethodPost, "/certificates"), "the create was refused"},
+		"retry of a failed issuance": {
+			managed("uid-1", "web.shop-cert", "failed", "web.example.com"), fakehcloud.Call(http.MethodPost, "/actions/retry"), "the retry was refused",
+		},
+	} {
+		h := newHarness(t)
+		if tc.seed != nil {
+			h.fake.AddCertificate(tc.seed)
+		}
+
+		h.fake.AddBalancer(owned("uid-1"))
+		h.fake.Fail(fakehcloud.Fault{Match: tc.match, Status: http.StatusUnprocessableEntity, Code: "resource_limit_exceeded"})
+
+		reasons := make([]string, 0, 2)
+
+		for range 2 {
+			result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withManagedCertificate("web.example.com")))
+			require.NoError(t, err, name)
+
+			reasons = append(reasons, result.CertificateFailed)
+		}
+
+		assert.Contains(t, reasons[0], "resource_limit_exceeded", name)
+		assert.Contains(t, reasons[0], tc.says, name)
+		assert.Equal(t, reasons[0], reasons[1], name)
+	}
+}

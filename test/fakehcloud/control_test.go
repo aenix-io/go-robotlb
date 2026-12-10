@@ -120,6 +120,8 @@ func TestControlSeedsNetworksAndBalancerTypes(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, network)
 	assert.Equal(t, seeded.ID, network.ID)
+	require.Len(t, network.Subnets, 1, "a network seeded by name has a subnet a balancer can join")
+	assert.Equal(t, hcloud.NetworkZone("eu-central"), network.Subnets[0].NetworkZone)
 
 	lbType, _, err := api.LoadBalancerType.GetByName(t.Context(), "lb-tiny")
 	require.NoError(t, err)
@@ -375,7 +377,7 @@ func TestControlWritesEmptyListsAndMapsAsTheAPIDoes(t *testing.T) {
 	}
 
 	_, networks := raw(t, http.MethodGet, url+"/networks?name=private", "")
-	for _, field := range []string{`"labels":{}`, `"subnets":[]`, `"routes":[]`, `"servers":[]`} {
+	for _, field := range []string{`"labels":{}`, `"routes":[]`, `"servers":[]`} {
 		assert.Contains(t, string(networks), field)
 	}
 }

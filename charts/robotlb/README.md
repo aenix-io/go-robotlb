@@ -57,7 +57,7 @@ Next to the Hetzner Cloud request metrics, the controller exports the rate limit
 | `robotlb_hetzner_ratelimit_remaining` | gauge | Requests left in the budget, from the latest answer that reports it; 0 until one does |
 | `robotlb_hetzner_ratelimit_gate_closed` | gauge | 1 while the controller sends no request because Hetzner answered 429, else 0 |
 | `robotlb_hetzner_ratelimit_pause_seconds` | gauge | Seconds left of that pause; 0 while requests go out |
-| `robotlb_hetzner_ratelimited_total` | counter | Answers with 429; the requests held back during a pause are not counted |
+| `robotlb_hetzner_ratelimit_exceeded_total` | counter | Answers with 429; the requests held back during a pause are not counted |
 
 A controller that has sent no request yet reports 0 for both the limit and the remaining requests, so compare the remaining requests only together with the limit, for example `robotlb_hetzner_ratelimit_remaining < 100 and robotlb_hetzner_ratelimit_limit > 0`.
 

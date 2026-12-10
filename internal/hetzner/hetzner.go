@@ -212,7 +212,7 @@ type Result struct {
 	CertificatePending bool
 	// CertificateFailed is Hetzner's reason when the managed certificate
 	// cannot be issued: its issuance failed, or Hetzner refused to create
-	// it or to retry the issuance.
+	// it or to retry the issuance. The same refusal gives the same reason.
 	CertificateFailed string
 	// CertificatesInUse are the superseded managed certificates of the
 	// service that something else still uses; they stay until it is free.
