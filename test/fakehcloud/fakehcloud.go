@@ -8,6 +8,7 @@ package fakehcloud
 import (
 	"bytes"
 	"cmp"
+	"crypto/rand"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
@@ -235,8 +236,9 @@ func (s *Server) AddType(name string, maxTargets int) error {
 }
 
 const (
-	euCentral   = "eu-central"
-	subnetCloud = "cloud"
+	euCentral         = "eu-central"
+	subnetCloud       = "cloud"
+	correlationHeader = "X-Correlation-ID"
 )
 
 // defaultSubnet is the subnet of a network seeded by name.
@@ -639,7 +641,13 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	_ = json.MarshalWrite(w, body, jsontext.AllowInvalidUTF8(true))
 }
 
+// writeError answers with the API's error and, as the API does, an
+// X-Correlation-Id of its own unless a fault scripted one.
 func writeError(w http.ResponseWriter, status int, code, message string) {
+	if w.Header().Get(correlationHeader) == "" {
+		w.Header().Set(correlationHeader, rand.Text())
+	}
+
 	writeJSON(w, status, schema.ErrorResponse{Error: schema.Error{Code: code, Message: message}})
 }
 
