@@ -4,7 +4,7 @@ go-robotlb reads the interface of robotlb: its environment variables, annotation
 
 ## What stays the same
 
-Environment variables. go-robotlb reads these 15 variables under the same names and with the same defaults:
+Environment variables. go-robotlb reads these 15 variables under the same names, all but `ROBOTLB_DEFAULT_LB_LOCATION` with the same defaults; see item 10 for that one:
 
 `ROBOTLB_HCLOUD_TOKEN`, `ROBOTLB_CLUSTER_NAME`, `ROBOTLB_DEFAULT_NETWORK`, `ROBOTLB_DYNAMIC_NODE_SELECTOR`, `ROBOTLB_DEFAULT_LB_RETRIES`, `ROBOTLB_DEFAULT_LB_TIMEOUT`, `ROBOTLB_DEFAULT_LB_INTERVAL`, `ROBOTLB_DEFAULT_LB_LOCATION`, `ROBOTLB_DEFAULT_LB_TYPE`, `ROBOTLB_DEFAULT_LB_ALGORITHM`, `ROBOTLB_DEFAULT_LB_PROXY_MODE_ENABLED`, `ROBOTLB_DEFAULT_IP_MODE`, `ROBOTLB_IPV6_INGRESS`, `ROBOTLB_RESYNC_INTERVAL`, `ROBOTLB_LOG_LEVEL`.
 
@@ -31,12 +31,13 @@ The rules below are how go-robotlb behaves. Check each against the Services in t
 7. The status of a released Service is cleared only when the Service has no class and is released because `--handle-unclassed` was turned off. For a Service that stops being a `LoadBalancer`, or whose class is no longer served after a change of `--lb-class`, the controller leaves the status alone, and a deleted Service goes away with it.
 8. A new balancer for a Service with a private network is created only in a location whose zone holds a subnet of the network; elsewhere the create is refused, see [placement](behaviour.md#placement). A balancer that already exists, or that go-robotlb adopts, is never refused or moved for its zone.
 9. A Service with `spec.loadBalancerSourceRanges`, or with a non-empty `service.beta.kubernetes.io/load-balancer-source-ranges` annotation, is refused: Hetzner Cloud firewalls do not apply to load balancers, so the ranges could not be enforced. See [invalid annotations](annotations.md#invalid-annotations).
+10. `ROBOTLB_DEFAULT_LB_LOCATION` is empty by default, where robotlb's default is `hel1`. A new balancer without `robotlb/lb-location` then goes to the location of its Primary IP, else to the network zone of its private network when all subnets of the network are in one zone, else to `hel1`; see [placement](behaviour.md#placement). Balancers that exist stay where they are. Set the variable to `hel1` to keep `hel1` for every new balancer without the annotation.
 
 ## Before switching
 
 Stop the old controller before go-robotlb starts, so that two controllers never work on one balancer. The commands below need `kubectl`, `jq`, and the `hcloud` CLI with a context for the Hetzner Cloud project.
 
-The two commands below list only the Services go-robotlb serves: those without a class, of class `robotlb`, or of class `robotlb.aenix.io/hetzner`, which a custom `--lb-class` replaces.
+The commands for items 1, 9 and 10 list only the Services go-robotlb serves: those without a class, of class `robotlb`, or of class `robotlb.aenix.io/hetzner`, which a custom `--lb-class` replaces.
 
 Served Services with `robotlb/node-selector`, with their traffic policy and selector, for item 1:
 
@@ -61,6 +62,18 @@ kubectl get services --all-namespaces --output json \
 ```
 
 Each of these gets an event and no change, and its balancer stays as it was, open to every address, until the ranges are removed.
+
+Served Services without `robotlb/lb-location`, for item 10:
+
+```bash
+kubectl get services --all-namespaces --output json \
+  | jq --raw-output '.items[]
+      | select(.spec.type == "LoadBalancer" and (.spec.loadBalancerClass // "" | IN("", "robotlb", "robotlb.aenix.io/hetzner")))
+      | select(.metadata.annotations["robotlb/lb-location"] == null)
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+```
+
+Unless `ROBOTLB_DEFAULT_LB_LOCATION` is set, each of these that gets a new balancer is placed as item 10 says, which includes one whose balancer go-robotlb neither finds by its label nor adopts.
 
 `LoadBalancer` Services without a class, which go-robotlb serves by default, to check against item 6:
 

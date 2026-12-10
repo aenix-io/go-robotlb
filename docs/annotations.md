@@ -14,7 +14,7 @@ A Service tunes its balancer with `robotlb/*` annotations. An annotation always 
 | `robotlb/lb-proxy-mode` | `true` or `false`: send the PROXY protocol header to the targets. | `--default-lb-proxy-mode-enabled`, false |
 | `robotlb/lb-network` | Name of the private network to attach the balancer to. An empty value turns the default network off for this Service. | `--default-network` |
 | `robotlb/lb-private-ip` | IPv4 address of the balancer in its network. Read only when the balancer has a network. | Hetzner Cloud picks an address. |
-| `robotlb/lb-location` | Hetzner Cloud location, such as `fsn1`. Not empty. Used only when the balancer is created. | `--default-lb-location`, hel1 |
+| `robotlb/lb-location` | Hetzner Cloud location, such as `fsn1`. Not empty. Used only when the balancer is created. | `--default-lb-location`; when that is empty too, see [placement](behaviour.md#placement). |
 | `robotlb/balancer-type` | Hetzner Cloud balancer type, such as `lb21`. Not empty. | `--default-lb-type`, lb11 |
 | `robotlb/lb-algorithm` | `round-robin` or `least-connections`. | `--default-lb-algorithm`, least-connections |
 | `robotlb/ip-mode` | `VIP` or `Proxy`: the `ipMode` in the Service status. | `Proxy` with the PROXY protocol, else `--default-ip-mode` |

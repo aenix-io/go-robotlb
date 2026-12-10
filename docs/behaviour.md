@@ -139,7 +139,12 @@ A balancer labelled with another Service's UID is never taken, whatever its name
 
 ## Placement
 
-A new balancer is created in the location `robotlb/lb-location` names, else in `--default-lb-location`, which is `hel1` by default.
+A new balancer goes to the first of these that applies:
+
+1. the location in `robotlb/lb-location`, else in `--default-lb-location`, which is empty by default;
+2. the location of its Primary IP;
+3. the network zone of its private network, when all subnets of the network are in one zone; Hetzner Cloud picks a location there;
+4. `hel1`.
 
 When the Service joins a private network, a balancer outside the network's zones could not join it. So before the create, the controller looks the location up and checks that its network zone holds a subnet of the network. When it does not, or the location does not exist, the create is refused before any change: the event names the network and its zones and says to set `robotlb/lb-location`, or names the location that does not exist. Without a network, Hetzner Cloud checks the location when it creates the balancer.
 
