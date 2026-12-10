@@ -1,4 +1,8 @@
 package controller
 
-// NewBroadcaster is newBroadcaster for the tests.
-var NewBroadcaster = newBroadcaster
+// NewBroadcaster and NewRecorder are newBroadcaster and newRecorder for the
+// tests.
+var (
+	NewBroadcaster = newBroadcaster
+	NewRecorder    = newRecorder
+)

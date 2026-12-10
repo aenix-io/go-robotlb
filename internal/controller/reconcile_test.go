@@ -229,7 +229,6 @@ func requireFailed(t *testing.T, h *harness, name string, what ...string) record
 
 	e := requireEvents(t, h, controller.ReasonSyncFailed, 1)[0]
 	assert.Equal(t, corev1.EventTypeWarning, e.Type)
-	assert.Equal(t, controller.ActionReconcile, e.Action)
 
 	for _, text := range what {
 		assert.Contains(t, e.Note, text)
@@ -419,7 +418,6 @@ func TestTargetsTheLimitLeftOutRaiseOneEventNamingTheirCountAndTheType(t *testin
 
 	e := requireEvents(t, h, controller.ReasonTargetsDropped, 1)[0]
 	assert.Equal(t, corev1.EventTypeWarning, e.Type)
-	assert.Equal(t, controller.ActionReconcile, e.Action)
 	assert.Contains(t, e.Note, ": 4,")
 	assert.Contains(t, e.Note, "lb21")
 }
@@ -577,7 +575,6 @@ func TestRefusedTargetsRaiseAWarningWhenTheyAppearAndWhenTheirCountChanges(t *te
 
 	e := requireEvents(t, h, controller.ReasonTargetsMissing, 1)[0]
 	assert.Equal(t, corev1.EventTypeWarning, e.Type)
-	assert.Equal(t, controller.ActionReconcile, e.Action)
 	assert.Contains(t, e.Note, ": 2;")
 	assert.Contains(t, e.Note, "refused")
 
@@ -656,7 +653,7 @@ func TestRateLimitedReconcileDropsTheMemoSoThatARevertIsApplied(t *testing.T) {
 	assert.Equal(t, []string{"reconcile", "reconcile", "reconcile"}, h.balancers.Calls(), "the revert was skipped")
 }
 
-func TestPortsEventNoteIsCutToTheLimitOfTheEventsAPI(t *testing.T) {
+func TestPortsEventNoteIsCutToAtMost1024BytesOfValidUTF8(t *testing.T) {
 	t.Parallel()
 
 	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", func(svc *corev1.Service) {

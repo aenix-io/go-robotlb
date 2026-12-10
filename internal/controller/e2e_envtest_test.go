@@ -89,7 +89,9 @@ func startController(t *testing.T, namespace string, args ...string) *fakehcloud
 	require.NoError(t, err)
 
 	balancers := controller.NewBalancers(cfg, hetzner.WithClock(fakehcloud.NewClock(time.Now())))
-	require.NoError(t, controller.Setup(mgr, cfg, balancers))
+	recorder, stopEvents, err := controller.NewEventRecorder(apiServer, mgr.GetScheme())
+	require.NoError(t, err)
+	require.NoError(t, controller.Setup(mgr, cfg, balancers, recorder))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -99,6 +101,7 @@ func startController(t *testing.T, namespace string, args ...string) *fakehcloud
 	t.Cleanup(func() {
 		cancel()
 		assert.NoError(t, <-done)
+		stopEvents()
 	})
 
 	return fake

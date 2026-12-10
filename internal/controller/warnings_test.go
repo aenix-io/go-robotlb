@@ -200,7 +200,6 @@ func TestPendingCertificateRaisesOneNormalEventPerDomains(t *testing.T) {
 
 	e := requireEvents(t, h, reasonCertificatePending, 1)[0]
 	assert.Equal(t, corev1.EventTypeNormal, e.Type)
-	assert.Equal(t, controller.ActionReconcile, e.Action)
 	assert.Contains(t, e.Note, "a.example.com")
 
 	// A failure, and the retries of the issuance after it, announce

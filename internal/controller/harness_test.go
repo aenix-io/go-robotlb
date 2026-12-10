@@ -162,7 +162,6 @@ type recorded struct {
 	Regarding string
 	Type      string
 	Reason    string
-	Action    string
 	Note      string
 }
 
@@ -172,7 +171,7 @@ type fakeRecorder struct {
 	events []recorded
 }
 
-func (f *fakeRecorder) Eventf(regarding, _ runtime.Object, eventtype, reason, action, note string, args ...any) {
+func (f *fakeRecorder) Event(regarding runtime.Object, eventtype, reason, message string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -181,9 +180,15 @@ func (f *fakeRecorder) Eventf(regarding, _ runtime.Object, eventtype, reason, ac
 		name = object.GetNamespace() + "/" + object.GetName()
 	}
 
-	f.events = append(f.events, recorded{
-		Regarding: name, Type: eventtype, Reason: reason, Action: action, Note: fmt.Sprintf(note, args...),
-	})
+	f.events = append(f.events, recorded{Regarding: name, Type: eventtype, Reason: reason, Note: message})
+}
+
+func (f *fakeRecorder) Eventf(regarding runtime.Object, eventtype, reason, messageFmt string, args ...any) {
+	f.Event(regarding, eventtype, reason, fmt.Sprintf(messageFmt, args...))
+}
+
+func (f *fakeRecorder) AnnotatedEventf(regarding runtime.Object, _ map[string]string, eventtype, reason, messageFmt string, args ...any) {
+	f.Eventf(regarding, eventtype, reason, messageFmt, args...)
 }
 
 func (f *fakeRecorder) Events() []recorded {

@@ -337,3 +337,19 @@ func TestEveryReasonOfAServiceHasItsOwnShareOfTheEventRateLimit(t *testing.T) {
 	assert.Eventually(t, func() bool { return slices.Contains(sink.reasons(), controller.ReasonCertificateFailed) },
 		5*time.Second, 10*time.Millisecond, "the warnings of one reason used up the allowance of another")
 }
+
+func TestEventRecorderWritesNothingOnceStopped(t *testing.T) {
+	t.Parallel()
+
+	sink := &eventSink{}
+	recorder, stop := controller.NewRecorder(sink, scheme.Scheme)
+
+	recorder.Event(lbService("web"), corev1.EventTypeWarning, controller.ReasonTargetsMissing, "before the stop")
+	require.Eventually(t, func() bool { return slices.Contains(sink.reasons(), controller.ReasonTargetsMissing) }, 5*time.Second, 10*time.Millisecond)
+
+	stop()
+
+	recorder.Event(lbService("web"), corev1.EventTypeWarning, controller.ReasonCertificateFailed, "after the stop")
+	assert.Never(t, func() bool { return slices.Contains(sink.reasons(), controller.ReasonCertificateFailed) }, 300*time.Millisecond, 10*time.Millisecond,
+		"the recorder still writes after it was stopped")
+}

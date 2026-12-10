@@ -15,7 +15,7 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/tools/events"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -65,9 +65,8 @@ const (
 	// managed certificates of the service kept because something else uses
 	// them.
 	ReasonCertificateInUse = "LoadBalancerCertificateInUse"
-	// ActionReconcile is the action of every event the controller raises.
-	ActionReconcile = "Reconcile"
-	// MaxEventNote is the longest event note, in bytes, the events API takes.
+	// MaxEventNote is the longest note, in bytes, of an event the controller
+	// raises (M-K1).
 	MaxEventNote = 1024
 
 	conflictRetry = time.Second
@@ -90,7 +89,7 @@ const (
 type ServiceReconciler struct {
 	Client    client.Client
 	Balancers hetzner.Balancers
-	Recorder  events.EventRecorder
+	Recorder  record.EventRecorder
 	Config    *config.Config
 	Memo      *memo.Memo
 	// Metrics are the service gauges; nil keeps none.
@@ -206,10 +205,9 @@ func (r *ServiceReconciler) warn(svc *corev1.Service, reason, note string) {
 	r.event(svc, corev1.EventTypeWarning, reason, note)
 }
 
-// event raises an event about svc with note cut to the size the events API
-// takes.
+// event raises an event about svc with note cut to MaxEventNote bytes.
 func (r *ServiceReconciler) event(svc *corev1.Service, eventType, reason, note string) {
-	r.Recorder.Eventf(svc, nil, eventType, reason, ActionReconcile, "%s", truncate(note, MaxEventNote))
+	r.Recorder.Eventf(svc, eventType, reason, "%s", truncate(note, MaxEventNote))
 }
 
 // note is the event note for err: the error and what the user can do
