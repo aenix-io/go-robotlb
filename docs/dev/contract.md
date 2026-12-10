@@ -1,13 +1,13 @@
 # Contract
 
-What go-robotlb must do (`M-` items) and must never do (`N-` items). Tests are the specification: each item lists the Go tests that pin it, and a test name states the behaviour as a sentence.
+What go-robotlb must do (`M-` items) and must never do (`N-` items). Tests are the specification: each item lists the tests that pin it, and a test name states the behaviour as a sentence. A test is a Go test, or a case of the chart's helm-unittest suites written as its suite file and its `it:` name.
 
 Each item has a status line and a tests line:
 
 - `Status: covered`: the listed tests pin the whole item.
 - `Status: pending (<what is missing>)`: some or all of the item has no test yet; the tests line lists what exists, or `none`.
 
-`hack/check-contract.sh` checks this file against the tests; its header lists every way the check fails. It prints the pending items, and with `CONTRACT_STRICT=1` fails on them: before a release every item is covered.
+`hack/check-contract.sh` checks this file against the tests; its header lists every way the check fails. It prints the pending items, and with `CONTRACT_STRICT=1` fails on them: before a release every item is covered. With `CONTRACT_BASE` set to the base of a pull request, a test this file lists there must still be listed by some item as long as the test exists.
 
 Every `N-` item is also proven by mutation: the pull request that covers it shows that disabling the guard turns the listed test red.
 
@@ -384,3 +384,45 @@ Under leader election, a replica that is not the leader makes no Hetzner request
 Status: pending (phase 3)
 
 Tests: none
+
+## D. Deployment with the Helm chart
+
+### N-D1
+
+The chart renders no Secret: the Hetzner token stays in Secrets the operator owns.
+
+Status: covered
+
+Tests: `charts/robotlb/tests/secrets_test.yaml: renders no Secret with every optional object on and a token in envs`
+
+### N-D2
+
+The chart never puts the Hetzner token into the container's environment itself: with the token in a Secret listed in `existingSecrets`, the plain environment carries no `ROBOTLB_HCLOUD_TOKEN`.
+
+Status: covered
+
+Tests: `charts/robotlb/tests/deployment_test.yaml: never puts the Hetzner token in the plain environment`
+
+### N-D3
+
+Without leader election the chart renders no Role or RoleBinding for the lease.
+
+Status: covered
+
+Tests: `charts/robotlb/tests/leader_election_test.yaml: renders no lease Role or RoleBinding with leader election off`
+
+### N-D4
+
+More than one replica without leader election is refused at render time.
+
+Status: covered
+
+Tests: `charts/robotlb/tests/leader_election_test.yaml: refuses more than one replica with leader election off`
+
+### N-D5
+
+By default the chart renders nothing from `monitoring.coreos.com`.
+
+Status: covered
+
+Tests: `charts/robotlb/tests/monitoring_test.yaml: renders nothing from monitoring.coreos.com by default`

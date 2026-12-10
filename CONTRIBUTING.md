@@ -62,7 +62,7 @@ Before pushing, run the checks for the files you changed. Each command, or the w
 
 ## The Contract
 
-Tests are the specification. [docs/dev/contract.md](docs/dev/contract.md) lists every behaviour the controller must have (`M-` items) and every thing it must never do (`N-` items), each with the Go tests that pin it. `hack/check-contract.sh` checks the catalogue against the tests; its header lists every way the check fails. A new behaviour gets a catalogue item and a failing test before its implementation.
+Tests are the specification. [docs/dev/contract.md](docs/dev/contract.md) lists every behaviour the controller and its chart must have (`M-` items) and every thing they must never do (`N-` items), each with the Go tests or chart test cases that pin it. On a pull request, a test the base branch lists must stay listed under some item for as long as it exists. `hack/check-contract.sh` checks the catalogue against the tests; its header lists every way the check fails. A new behaviour gets a catalogue item and a failing test before its implementation.
 
 A test that pins a `N-` item must be shown to fail when the guard it protects is removed: the pull request carries a table of each mutation and the test that went red.
 
