@@ -108,7 +108,7 @@ func TestResultCarriesTheBalancerIDNameAndAddresses(t *testing.T) {
 		IPv6: balancer.PublicNet.IPv6.IP,
 	}, result.Balancer)
 	assert.NotEmpty(t, result.Balancer.IPv4)
-	assert.False(t, result.TargetsMissing)
+	assert.Zero(t, result.TargetsRefused)
 }
 
 // The status can show the address even while a later step fails.

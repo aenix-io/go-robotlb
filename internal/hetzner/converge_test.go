@@ -61,7 +61,7 @@ func TestTypeDowngradeRemovesUnplannedIPTargetsFirstAndAddsMissingOnesAfter(t *t
 	balancer := h.balancer(t, id)
 	assert.Equal(t, "lb-tiny", balancer.LoadBalancerType.Name)
 	assert.Equal(t, []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"}, ipTargets(&balancer))
-	assert.False(t, result.TargetsMissing)
+	assert.Zero(t, result.TargetsRefused)
 }
 
 func TestTypeDowngradeBelowTheServerAndLabelSelectorTargetsFailsWithHetznersErrorAndKeepsThem(t *testing.T) {
@@ -404,7 +404,7 @@ func TestIPTargetsNotPlannedAreRemovedAndMissingOnesAdded(t *testing.T) {
 
 	balancer := h.balancer(t, id)
 	assert.Equal(t, nodes, ipTargets(&balancer))
-	assert.False(t, result.TargetsMissing)
+	assert.Zero(t, result.TargetsRefused)
 }
 
 func TestServerAndLabelSelectorTargetsAreNeverRemoved(t *testing.T) {
@@ -441,7 +441,7 @@ func TestTargetsAreSortedDeduplicatedAndCutToTheLimitOfTheWantedType(t *testing.
 
 	balancer := h.balancer(t, id)
 	assert.Equal(t, []string{"198.51.100.1", "198.51.100.10", "198.51.100.2"}, ipTargets(&balancer))
-	assert.False(t, result.TargetsMissing)
+	assert.Zero(t, result.TargetsRefused)
 	assert.Equal(t, 1, result.TargetsDropped, "four distinct addresses for three places")
 
 	for _, request := range h.fake.Mutations() {
@@ -470,7 +470,7 @@ func TestServerAndLabelSelectorTargetsCountAgainstTheLimit(t *testing.T) {
 	assert.Equal(t, []string{"198.51.100.1", "198.51.100.2"}, ipTargets(&balancer))
 	assert.Contains(t, balancer.Targets, fakehcloud.ServerTarget(42))
 	assert.Equal(t, 2, result.TargetsDropped)
-	assert.False(t, result.TargetsMissing)
+	assert.Zero(t, result.TargetsRefused)
 	assert.Equal(t, 2, countCalls(h, http.MethodPost, "/actions/add_target"), "a target past the limit is never sent")
 }
 
@@ -487,7 +487,7 @@ func TestServerAndLabelSelectorTargetsFillingTheLimitLeaveNoRoomForIPTargets(t *
 	require.NoError(t, err)
 
 	assert.Equal(t, len(nodes), result.TargetsDropped)
-	assert.False(t, result.TargetsMissing)
+	assert.Zero(t, result.TargetsRefused)
 	assert.Empty(t, h.fake.Mutations())
 }
 
@@ -543,7 +543,7 @@ func TestTargetAlreadyDefinedCountsAsPresent(t *testing.T) {
 	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1"))
 	require.NoError(t, err)
 
-	assert.False(t, result.TargetsMissing)
+	assert.Zero(t, result.TargetsRefused)
 }
 
 func TestTargetRejectedWithAPermanentErrorIsLoggedAndSkipped(t *testing.T) {
@@ -564,7 +564,7 @@ func TestTargetRejectedWithAPermanentErrorIsLoggedAndSkipped(t *testing.T) {
 
 	balancer := h.balancer(t, id)
 	assert.Equal(t, []string{"198.51.100.2"}, ipTargets(&balancer))
-	assert.True(t, result.TargetsMissing)
+	assert.Equal(t, 1, result.TargetsRefused)
 	assert.Contains(t, h.logs.String(), "198.51.100.1")
 	assert.Contains(t, h.logs.String(), "ip_not_owned")
 }
@@ -592,7 +592,6 @@ func TestResultCountsTheTargetsHetznerRefused(t *testing.T) {
 	result, err = h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) { s.Targets = []string{"198.51.100.2"} }))
 	require.NoError(t, err)
 	assert.Zero(t, result.TargetsRefused)
-	assert.False(t, result.TargetsMissing)
 }
 
 func TestA429OnATargetEndsTheReconcileWithThePauseInsteadOfSkippingIt(t *testing.T) {
@@ -653,7 +652,7 @@ func TestEmptyTargetSetRemovesEveryIPTargetAndSucceeds(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Empty(t, h.balancer(t, id).Targets)
-	assert.False(t, result.TargetsMissing)
+	assert.Zero(t, result.TargetsRefused)
 }
 
 func TestMaxTargetsReturnsTheTargetLimitOfTheBalancerType(t *testing.T) {

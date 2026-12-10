@@ -248,7 +248,7 @@ func TestSpecsAPIWouldRefuseAreRejectedBeforeAnyRequest(t *testing.T) {
 		"check domain over 128": {withOptions(func(_ *hetzner.HTTPOptions, c *hetzner.HealthCheck) {
 			c.HTTP.Domain = strings.Repeat("d", 129)
 		})},
-		"check path over 256": {withOptions(func(_ *hetzner.HTTPOptions, c *hetzner.HealthCheck) { c.Path = "/" + strings.Repeat("p", 256) })},
+		"check path over 256":       {withOptions(func(_ *hetzner.HTTPOptions, c *hetzner.HealthCheck) { c.Path = "/" + strings.Repeat("p", 256) })},
 		"http check without a path": {withOptions(func(_ *hetzner.HTTPOptions, c *hetzner.HealthCheck) { c.Path = "" })},
 		"over 20 status codes": {withOptions(func(_ *hetzner.HTTPOptions, c *hetzner.HealthCheck) {
 			c.HTTP.StatusCodes = slices.Repeat([]string{"200"}, 21)

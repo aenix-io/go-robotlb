@@ -21,7 +21,7 @@ const (
 
 // obtain returns the balancer labelled with the service UID, else adopts
 // an unlabelled one under the legacy name or the name, else creates one.
-func (c *Client) obtain(ctx context.Context, spec *Spec) (*hcloud.LoadBalancer, error) {
+func (c *Client) obtain(ctx context.Context, spec *Spec, found *found) (*hcloud.LoadBalancer, error) {
 	labelled, err := c.owned(ctx, spec.ServiceUID)
 	if err != nil {
 		return nil, err
@@ -55,7 +55,7 @@ func (c *Client) obtain(ctx context.Context, spec *Spec) (*hcloud.LoadBalancer, 
 		}
 	}
 
-	return c.create(ctx, spec)
+	return c.create(ctx, spec, found)
 }
 
 func (c *Client) owned(ctx context.Context, serviceUID string) ([]*hcloud.LoadBalancer, error) {
@@ -176,26 +176,39 @@ func (c *Client) adopt(ctx context.Context, balancer *hcloud.LoadBalancer, servi
 	})
 }
 
-func (c *Client) create(ctx context.Context, spec *Spec) (*hcloud.LoadBalancer, error) {
+// create creates the balancer in its location, else in the location of
+// its Primary IPs, which the API requires them to share, else in its
+// network zone.
+func (c *Client) create(ctx context.Context, spec *Spec, found *found) (*hcloud.LoadBalancer, error) {
+	location, err := usablePrimaryIPs(spec, found)
+	if err != nil {
+		return nil, err
+	}
+
 	what := "create load balancer " + quote(spec.Name)
 	opts := hcloud.LoadBalancerCreateOpts{
 		Name:             spec.Name,
 		LoadBalancerType: &hcloud.LoadBalancerType{Name: spec.Type},
 		Algorithm:        &hcloud.LoadBalancerAlgorithm{Type: algorithmType(spec.Algorithm)},
-		Location:         &hcloud.Location{Name: spec.Location},
 		Labels:           map[string]string{OwnerLabel: spec.ServiceUID},
 		PublicInterface:  new(spec.PublicInterface),
+	}
+
+	switch {
+	case location != "":
+		opts.Location = &hcloud.Location{Name: location}
+	case spec.NetworkZone != "":
+		opts.NetworkZone = hcloud.NetworkZone(spec.NetworkZone)
+	}
+
+	if found.primaryIPv4 != nil || found.primaryIPv6 != nil {
+		opts.PublicNet = &hcloud.LoadBalancerCreateOptsPublicNet{IPv4: found.primaryIPv4, IPv6: found.primaryIPv6}
 	}
 
 	// Without a public interface the balancer needs its network from the
 	// start; the network step attaches it otherwise.
 	if !spec.PublicInterface {
-		network, _, err := c.wantedNetwork(ctx, spec.Network, spec.PrivateIP)
-		if err != nil {
-			return nil, err
-		}
-
-		opts.Network = network
+		opts.Network = found.network
 	}
 
 	created, err := fetch(ctx, c, what, func() (hcloud.LoadBalancerCreateResult, *hcloud.Response, error) {

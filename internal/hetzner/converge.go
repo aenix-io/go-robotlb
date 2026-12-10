@@ -10,27 +10,15 @@ import (
 )
 
 // converge brings the algorithm, type, network with its public interface,
-// services and targets of balancer to spec, in that order, records in
-// result what the targets step reports, and returns the wanted network.
-func (c *Client) converge(ctx context.Context, balancer *hcloud.LoadBalancer, spec *Spec, result *Result) (*hcloud.Network, error) {
-	var (
-		network *hcloud.Network
-		address net.IP
-		err     error
-	)
-
-	// The network comes first so that the private address is known
-	// whatever fails later.
-	if spec.Network != "" {
-		network, address, err = c.wantedNetwork(ctx, spec.Network, spec.PrivateIP)
-		if err != nil {
-			return nil, err
-		}
-	}
+// managed certificate, services, targets and reverse DNS of balancer to
+// spec, in that order, records in result what the steps report, and once
+// the services use the managed certificate deletes the service's others.
+func (c *Client) converge(ctx context.Context, balancer *hcloud.LoadBalancer, spec *Spec, found *found, result *Result) error {
+	result.PrimaryIPsNotApplied = notApplied(balancer, spec, found)
 
 	limit, err := c.MaxTargets(ctx, spec.Type)
 	if err != nil {
-		return network, err
+		return err
 	}
 
 	// Server and label selector targets take places in the type's limit too.
@@ -40,28 +28,92 @@ func (c *Client) converge(ctx context.Context, balancer *hcloud.LoadBalancer, sp
 
 	err = c.convergeAlgorithm(ctx, balancer, spec.Algorithm)
 	if err != nil {
-		return network, err
+		return err
 	}
 
 	err = c.convergeType(ctx, balancer, spec.Type, planned, limit)
 	if err != nil {
-		return network, err
+		return err
 	}
 
-	err = c.convergeInterfaces(ctx, balancer, spec.PublicInterface, network, address)
+	err = c.convergeInterfaces(ctx, balancer, spec.PublicInterface, found.network, found.address)
 	if err != nil {
-		return network, err
+		return err
 	}
 
-	err = c.convergeServices(ctx, balancer, spec.Services)
+	managed, err := c.convergeManagedCertificate(ctx, balancer, spec, found, result)
 	if err != nil {
-		return network, err
+		return err
+	}
+
+	err = c.convergeServices(ctx, balancer, spec.Services, certificatesOf(found.certificates, managed))
+	if err != nil {
+		return err
 	}
 
 	result.TargetsRefused, err = c.convergeTargets(ctx, balancer, planned)
-	result.TargetsMissing = result.TargetsRefused > 0
+	if err != nil {
+		return err
+	}
 
-	return network, err
+	err = c.convergeReverseDNS(ctx, balancer, spec)
+	if err != nil {
+		return err
+	}
+
+	if managed == 0 {
+		return nil
+	}
+
+	return c.deleteCertificates(ctx, found.managed, managed)
+}
+
+// notApplied returns the Primary IPs of spec, as it names them, that
+// balancer does not have, those that do not exist included. A balancer
+// takes Primary IPs only when it is created.
+func notApplied(balancer *hcloud.LoadBalancer, spec *Spec, found *found) []string {
+	var missing []string
+
+	for _, want := range []struct {
+		ref     string
+		primary *hcloud.PrimaryIP
+		have    int64
+	}{{spec.PrimaryIPv4, found.primaryIPv4, balancer.PublicNet.IPv4.ID}, {spec.PrimaryIPv6, found.primaryIPv6, balancer.PublicNet.IPv6.ID}} {
+		if want.ref != "" && (want.primary == nil || want.primary.ID != want.have) {
+			missing = append(missing, want.ref)
+		}
+	}
+
+	return missing
+}
+
+// convergeReverseDNS sets the reverse DNS of each public address that has
+// a wanted name it does not carry.
+func (c *Client) convergeReverseDNS(ctx context.Context, balancer *hcloud.LoadBalancer, spec *Spec) error {
+	if !balancer.PublicNet.Enabled {
+		return nil
+	}
+
+	for _, address := range []struct {
+		ip        net.IP
+		have, ptr string
+	}{
+		{balancer.PublicNet.IPv4.IP, balancer.PublicNet.IPv4.DNSPtr, spec.IPv4RDNS},
+		{balancer.PublicNet.IPv6.IP, balancer.PublicNet.IPv6.DNSPtr, spec.IPv6RDNS},
+	} {
+		if address.ptr == "" || address.ip == nil || address.have == address.ptr {
+			continue
+		}
+
+		err := c.act(ctx, "set the reverse DNS of "+address.ip.String()+" of load balancer "+quote(balancer.Name), func() (*hcloud.Action, *hcloud.Response, error) {
+			return c.api.LoadBalancer.ChangeDNSPtr(ctx, balancer, address.ip.String(), new(address.ptr))
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // plan returns the canonical forms of ips sorted as strings, without
