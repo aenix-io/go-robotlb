@@ -50,7 +50,7 @@ The controller manages only IP targets. Server and label selector targets added 
 
 Each balancer type holds a limited number of targets. The controller sorts and deduplicates the addresses and keeps as many as the type holds, less the server and label selector targets the balancer already has. The cut is the same from one reconcile to the next. When addresses are left out, the controller raises a `LoadBalancerTargetsDropped` event that says how many. A larger type in `robotlb/balancer-type` makes room.
 
-Hetzner Cloud can refuse a single target for good, for example an address it does not accept. The controller logs why, adds the other targets, and raises a `LoadBalancerTargetsMissing` event with the number of refused targets when targets first go missing and whenever that number changes. It tries again after 30 seconds, then after waits that double while targets stay missing, never longer than `--resync-interval`; a reconcile without missing targets, or a release, starts the wait over. When the balancer ends up with none of the targets it keeps, the reconcile fails.
+Hetzner Cloud can refuse a single target for good, for example an address it does not accept. The controller logs why, adds the other targets, and raises a `LoadBalancerTargetsMissing` event with the number of refused targets when targets go missing, whenever that number changes, and once per `--resync-interval` while they stay missing. It tries again after 30 seconds, then after waits that double while targets stay missing, never longer than `--resync-interval`; a reconcile without missing targets, or a release, starts the wait over. When the balancer ends up with none of the targets it keeps, the reconcile fails.
 
 ## Ports and health checks
 
@@ -118,16 +118,25 @@ Each entry carries the `ipMode` and every port of the Service, with the error of
 
 ## Events
 
-The controller raises Warning events on the Service, with the action `Reconcile`:
+The controller raises events on the Service through the core `v1` Events API, from the component `robotlb`; the chart's ClusterRole always grants creating and patching them.
 
-| Reason | When |
-| --- | --- |
-| `SyncLoadBalancerFailed` | A reconcile or a release failed. The note says why, with a hint when the fix is in the Service, for example for a balancer that belongs to another Service. |
-| `LoadBalancerTargetsDropped` | The balancer type holds fewer targets than the Service has target addresses, counting the balancer's server and label selector targets; the note says how many addresses were left out. |
-| `LoadBalancerTargetsMissing` | Hetzner Cloud refused some targets; the note gives their number, and the controller log says why. |
-| `LoadBalancerPortsNotExposed` | Some ports have no balancer service; the note lists them with the reason. |
+| Reason | Type | When |
+| --- | --- | --- |
+| `SyncLoadBalancerFailed` | Warning | A reconcile or a release failed, once per failed attempt. The note says why, with a hint when the fix is in the Service, for example for a balancer that belongs to another Service. |
+| `LoadBalancerPortsNotExposed` | Warning | Some ports have no balancer service; raised when the controller writes the status, and the note lists the ports with the reason. |
+| `LoadBalancerTargetsDropped` | Warning | The balancer type holds fewer targets than the Service has target addresses, counting the balancer's server and label selector targets; the note says how many addresses were left out. |
+| `LoadBalancerTargetsMissing` | Warning | Hetzner Cloud refused some targets; the note gives their number, and the controller log says why. |
+| `LoadBalancerPrimaryIPsNotApplied` | Warning | An existing balancer does not have the Primary IPs the Service names; a balancer takes Primary IPs only when it is created. |
+| `LoadBalancerSettingIgnored` | Warning | The Service asks for something its balancer does without, such as `spec.sessionAffinity: ClientIP`: Hetzner Cloud balancers have no client IP affinity. |
+| `LoadBalancerCertificatePending` | Normal | The managed certificate waits to be issued, and the HTTPS listeners that need it wait too. Raised once for its domains, unless the certificate failed first, and again for other domains or when a certificate is pending again after one was issued. |
+| `LoadBalancerCertificateFailed` | Warning | Hetzner Cloud cannot issue the managed certificate, or refused to create it or to retry its issuance; the note gives Hetzner Cloud's reason. |
+| `LoadBalancerCertificateInUse` | Warning | Managed certificates of the Service are kept because something else uses them; the note names them with their users. After a release it says they stay in the project. |
 
-An event note is at most 1024 bytes. The Hetzner Cloud token never appears in an event, a log line or an error. A failing Service gets no more events than reconcile attempts. After an error the attempts back off from 5 seconds to 5 minutes; after the Hetzner Cloud rate limit they wait for the [pause](#hetzner-cloud-api-budget) instead.
+`LoadBalancerTargetsDropped`, `LoadBalancerTargetsMissing`, `LoadBalancerPrimaryIPsNotApplied`, `LoadBalancerSettingIgnored`, `LoadBalancerCertificateFailed` and `LoadBalancerCertificateInUse` describe a condition that lasts. Such a Warning is raised when the condition appears or its note changes, then once per `--resync-interval` while it lasts, and never on the reconciles in between: neither on the retries of a backoff nor on those a watch event starts.
+
+A repeated note is counted on its event. A different note becomes an event of its own until ten different notes of one reason follow each other within ten minutes; from then on client-go combines them on one event that carries the latest note. client-go also limits the events about one object, and each reason of a Service has its own share: with a resync interval under five minutes, each reason slows to about one event every five minutes after a burst of at least 25.
+
+An event note is at most 1024 bytes. A Hetzner Cloud token of 16 characters or more never appears in an event, a log line or an error: it is replaced wherever it occurs. A shorter token is replaced only where no ASCII letter or digit stands right before or after it, so redacting it never changes other text. A failing Service gets no more `SyncLoadBalancerFailed` events than reconcile attempts. After an error the attempts back off from 5 seconds to 5 minutes; after the Hetzner Cloud rate limit they wait for the [pause](#hetzner-cloud-api-budget) instead.
 
 ## Balancer names and ownership
 
@@ -190,6 +199,8 @@ Hetzner Cloud limits the requests of a project per hour. The controller keeps it
 - A node heartbeat, or an EndpointSlice rebuilt on the same nodes, does not cause a reconcile that makes requests.
 - A balancer that already matches gets no request that changes it.
 
+The Hetzner Cloud calls of one reconcile or release run under a five minute deadline, so a call that hangs fails the reconcile instead of holding the controller; a reconcile that runs out of time still writes the status for the balancer it reached.
+
 Every request names go-robotlb and its version in the User-Agent. `locked`, `conflict` and `robot_unavailable` answers and 5xx errors are retried at most twice, after 1 and 2 seconds. Other errors, such as `invalid_input` or a 404, are not retried within the reconcile, and neither is a request that gets no answer within 30 seconds.
 
 When Hetzner Cloud answers 429, the controller stops sending requests for every Service until a pause ends. The pause lasts as long as Hetzner Cloud needs, by its rate limit headers, to give 60 requests back, and at least 10 seconds and at most 16 minutes. Without usable headers it starts at one minute and doubles for each 429 in a row, up to 16 minutes. Services resume spread over a quarter of the pause, so they do not all start at once. The [rate limit metrics](#probes-and-metrics) show how much of the budget is left and whether requests are paused.
@@ -206,6 +217,7 @@ With `--leader-elect`, which the chart sets from `leaderElection.enabled`, only 
 
 - controller-runtime's metrics of the `service` controller, such as `controller_runtime_reconcile_total` and `controller_runtime_reconcile_errors_total`, and of its work queue;
 - `hcloud_api_requests_total` by `code`, `method` and `api_endpoint`, `hcloud_api_request_duration_seconds` by `method`, and `hcloud_api_in_flight_requests`, for the requests to Hetzner Cloud;
+- `robotlb_balancers_managed`, `robotlb_services_targets_missing`, `robotlb_targets_dropped`, `robotlb_certificates_failed` and `robotlb_certificates_pending`, gauges of the served Services as their last successful reconcile left them: the Services that have a balancer, those whose balancer refused targets, the targets the limits of the balancer types left out, the Services whose managed certificate was refused, from the refusal until it is issued or its domains change, and the other Services whose managed certificate is not issued yet. A released Service no longer counts;
 - `robotlb_hetzner_ratelimit_limit`, `robotlb_hetzner_ratelimit_remaining`, `robotlb_hetzner_ratelimit_gate_closed`, `robotlb_hetzner_ratelimit_pause_seconds` and `robotlb_hetzner_ratelimit_exceeded_total`, for the rate limit of the Hetzner Cloud API. The [chart README](../charts/robotlb/README.md#metrics) says what each one means and how to alert on the remaining requests.
 
 The chart can expose the port with a Service and a Prometheus Operator ServiceMonitor; see the `metrics` values in the [chart README](../charts/robotlb/README.md).
