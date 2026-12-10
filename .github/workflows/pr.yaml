@@ -129,8 +129,6 @@ jobs:
           done
           exit "${missing}"
 
-      # pr-labels.yaml runs on pull_request_target and so loads the main
-      # branch copy of the module; the PR's own copy is tested here.
       - name: Unit-test the PR labeller
         run: node --test .github/scripts/pr-labels.test.js
 
