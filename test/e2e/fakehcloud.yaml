@@ -1,0 +1,58 @@
+# The fake Hetzner Cloud API: the controller reaches it in the cluster,
+# the tests through the NodePort kind publishes on the host.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fakehcloud
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fakehcloud
+  namespace: fakehcloud
+spec:
+  replicas: 1
+  # The fake keeps its state in memory: two pods behind the Service during
+  # a rolling update would each answer with half of it.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: fakehcloud
+  template:
+    metadata:
+      labels:
+        app: fakehcloud
+    spec:
+      containers:
+        - name: fakehcloud
+          image: fakehcloud:e2e
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /_fake/health
+              port: http
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fakehcloud
+  namespace: fakehcloud
+spec:
+  type: NodePort
+  selector:
+    app: fakehcloud
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      nodePort: 30080

@@ -1,5 +1,11 @@
 version: "2"
 
+run:
+  # The end-to-end tests only build with their tag; without it the linter
+  # would never see them.
+  build-tags:
+    - e2e
+
 linters:
   default: all
   disable:
