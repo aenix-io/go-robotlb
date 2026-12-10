@@ -18,7 +18,7 @@ const (
 	limitMetric     = "robotlb_hetzner_ratelimit_limit"
 	closedMetric    = "robotlb_hetzner_ratelimit_gate_closed"
 	pauseMetric     = "robotlb_hetzner_ratelimit_pause_seconds"
-	limitedMetric   = "robotlb_hetzner_ratelimited_total"
+	limitedMetric   = "robotlb_hetzner_ratelimit_exceeded_total"
 )
 
 // metrics returns the value of each metric registry gathers, by name.

@@ -85,7 +85,7 @@ func TestClientExportsTheRateLimitMetricsInItsMetricsRegistry(t *testing.T) {
 	assert.Zero(t, values["robotlb_hetzner_ratelimit_remaining"])
 	assert.InDelta(t, 1, values["robotlb_hetzner_ratelimit_gate_closed"], 0)
 	assert.InDelta(t, 60, values["robotlb_hetzner_ratelimit_pause_seconds"], 0)
-	assert.InDelta(t, 1, values["robotlb_hetzner_ratelimited_total"], 0)
+	assert.InDelta(t, 1, values["robotlb_hetzner_ratelimit_exceeded_total"], 0)
 }
 
 // Two clients in one process can share the controller's registry; the
@@ -122,5 +122,5 @@ func TestDuplicateMetricsRegistrationIsLoggedAndTheClientStillWorks(t *testing.T
 
 	values := gathered(t, registry)
 	assert.InDelta(t, 3600, values["robotlb_hetzner_ratelimit_limit"], 0, "the second client's answers reached the first one's metrics")
-	assert.InDelta(t, 1, values["robotlb_hetzner_ratelimited_total"], 0, "the second client's 429 was counted")
+	assert.InDelta(t, 1, values["robotlb_hetzner_ratelimit_exceeded_total"], 0, "the second client's 429 was counted")
 }

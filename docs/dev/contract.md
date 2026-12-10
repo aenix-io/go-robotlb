@@ -379,6 +379,14 @@ Status: covered
 
 Tests: `TestNetworkOrPrivateIPThatCannotBeUsedMakesNoChangeBeforeTheBalancerExists`, `TestPrimaryIPThatCannotBeUsedIsAnErrorNamingItBeforeAnyChange`, `TestPrimaryIPOutsideTheZoneOfTheNetworkIsAnErrorBeforeAnyChange`, `TestCertificateThatDoesNotExistIsAnErrorNamingItBeforeAnyChange`, `TestLookupThatFailsMakesNoChange`, `TestResultCarriesTheBalancerWhenALaterStepFails`
 
+### N-L14
+
+No balancer is created in a network zone where the network the service joins has no subnet. Before a create, the zone of the placement, whatever chose it (the location, the network zone, the Primary IP's location, the zone of the network or the `hel1` fallback), is checked against the zones of the network's subnets. When it is not among them, the create is refused before any mutating request, and the error names the network, its zones and `robotlb/lb-location`; a Primary IP outside them is refused as M-L6 says. The location is looked up for this check only. An existing balancer is never moved and never refused for it.
+
+Status: covered
+
+Tests: `TestCreateWhosePlacementIsOutsideTheZonesOfItsNetworkIsRefusedBeforeAnyChange`, `TestExistingBalancerOutsideTheZonesOfItsNetworkIsNeitherMovedNorRefused`, `TestLocationIsLookedUpOnlyToCreateABalancerInANetwork`, `TestPrimaryIPOutsideTheZoneOfTheNetworkIsAnErrorBeforeAnyChange`
+
 ## H. Hetzner API budget and errors
 
 ### M-H1
@@ -391,7 +399,7 @@ Tests: `TestTemporaryErrorsAreRetriedTwiceAfterOneAndTwoSeconds`, `TestTemporary
 
 ### M-H2
 
-The Hetzner client exports on the metrics registry it is given the rate limit of the latest answer that reports it, `robotlb_hetzner_ratelimit_limit` and `robotlb_hetzner_ratelimit_remaining`; whether the gate is closed, `robotlb_hetzner_ratelimit_gate_closed` as 1 or 0; the pause left, `robotlb_hetzner_ratelimit_pause_seconds`; and the 429 answers, `robotlb_hetzner_ratelimited_total`, which the requests the gate holds back do not count in. An answer without the rate limit headers leaves the last values. When the registry already holds these metrics the client logs it and works without them, and the registry keeps exporting those of the client that registered them first.
+The Hetzner client exports on the metrics registry it is given the rate limit of the latest answer that reports it, `robotlb_hetzner_ratelimit_limit` and `robotlb_hetzner_ratelimit_remaining`; whether the gate is closed, `robotlb_hetzner_ratelimit_gate_closed` as 1 or 0; the pause left, `robotlb_hetzner_ratelimit_pause_seconds`; and the 429 answers, `robotlb_hetzner_ratelimit_exceeded_total`, which the requests the gate holds back do not count in. An answer without the rate limit headers leaves the last values. When the registry already holds these metrics the client logs it and works without them, and the registry keeps exporting those of the client that registered them first.
 
 Status: covered
 
