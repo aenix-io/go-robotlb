@@ -7,7 +7,7 @@ Each item has a status line and a tests line:
 - `Status: covered`: the listed tests pin the whole item.
 - `Status: pending (<what is missing>)`: some or all of the item has no test yet; the tests line lists what exists, or `none`.
 
-`hack/check-contract.sh` checks this file against the tests; its header lists every way the check fails. It prints the pending items, and with `CONTRACT_STRICT=1` fails on them: before a release every item is covered. With `CONTRACT_BASE` set to the base of a pull request, a test this file lists there must still be listed by some item as long as the test exists.
+`hack/check-contract.sh` checks this file against the tests; its header lists every way the check fails. It prints the pending items, and with `CONTRACT_STRICT=1` fails on them: before a release every item is covered. With `CONTRACT_BASE` set to the base of a pull request, a test this file lists there must still be listed by some item as long as the test exists, and every item it has there must still be in it. An item's ID stays for good: a promise that no longer holds is rewritten under its ID, not removed.
 
 Every `N-` item is also proven by mutation: the pull request that covers it shows that disabling the guard turns the listed test red.
 
