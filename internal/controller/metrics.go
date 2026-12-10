@@ -33,8 +33,8 @@ func NewServiceMetrics(registry prometheus.Registerer) *ServiceMetrics {
 		balancers: gauge(registry, "robotlb_balancers_managed", "Services that have a load balancer."),
 		missing:   gauge(registry, "robotlb_services_targets_missing", "Services whose load balancer refused some of their targets."),
 		dropped:   gauge(registry, "robotlb_targets_dropped", "Wanted IP targets the limit of the balancer type left out, summed over the services."),
-		pending:   gauge(registry, "robotlb_certificates_pending", "Services whose managed certificate is not issued yet."),
-		failed:    gauge(registry, "robotlb_certificates_failed", "Services whose managed certificate cannot be issued."),
+		pending:   gauge(registry, "robotlb_certificates_pending", "Services whose managed certificate is not issued yet and has not failed."),
+		failed:    gauge(registry, "robotlb_certificates_failed", "Services whose managed certificate failed or was refused, until it is issued or the domains change."),
 		services:  map[types.UID]serviceState{},
 	}
 }
@@ -55,8 +55,8 @@ func gauge(registry prometheus.Registerer, name, help string) prometheus.Gauge {
 	return fresh
 }
 
-// observe counts the service with uid as result left it, failed while its
-// managed certificate counts as refused.
+// observe counts the service with uid as result left it, failed while the
+// issuance of its managed certificate counts as failed.
 func (m *ServiceMetrics) observe(uid types.UID, result *hetzner.Result, failed bool) {
 	if m == nil {
 		return

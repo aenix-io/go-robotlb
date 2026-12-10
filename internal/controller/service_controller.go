@@ -116,8 +116,8 @@ type history struct {
 	// announced are the managed domains whose pending certificate was
 	// announced; empty once it is issued.
 	announced string
-	// failed is whether the certificate for failedDomains counts as
-	// refused.
+	// failed is whether the issuance of the certificate for failedDomains
+	// counts as failed.
 	failed        bool
 	failedDomains string
 }
@@ -376,9 +376,9 @@ func (seen *history) announce(result *hetzner.Result, domains string) bool {
 	return announce
 }
 
-// refused reports whether the managed certificate for domains counts as
-// refused: from a refusal until it is issued or the domains change, a retry
-// pending after the refusal included.
+// refused reports whether the issuance of the managed certificate for
+// domains counts as failed: from a failure or refusal until it is issued or
+// the domains change, a retry pending after it included.
 func (seen *history) refused(result *hetzner.Result, domains string) bool {
 	switch {
 	case result.CertificateFailed != "":
