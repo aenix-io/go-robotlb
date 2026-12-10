@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -398,4 +399,43 @@ func TestClientWithoutAnEndpointCallsThePublicAPI(t *testing.T) {
 	_, err := hetzner.New(token).MaxTargets(ctx, "lb11")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "https://api.hetzner.cloud/v1/")
+}
+
+func TestRequestTimeoutIsThirtySecondsByDefault(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, 30*time.Second, hetzner.RequestTimeout())
+	assert.Equal(t, time.Second, hetzner.RequestTimeout(hetzner.WithRequestTimeout(time.Second)))
+}
+
+// An answer that never comes must not hold the reconcile, and with it the
+// Service's work queue, for good.
+func TestAnswerThatNeverComesFailsTheRequestAtTheTimeout(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+	// Cleanups run last first: the hanging connections go before Close
+	// waits for them.
+	t.Cleanup(server.CloseClientConnections)
+
+	client := hetzner.New(token, hetzner.WithEndpoint(server.URL), hetzner.WithRequestTimeout(50*time.Millisecond))
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := client.MaxTargets(context.WithoutCancel(t.Context()), "lb11")
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		var netErr net.Error
+
+		require.ErrorAs(t, err, &netErr)
+		assert.True(t, netErr.Timeout(), "the request failed, but not by its timeout: %v", err)
+	case <-time.After(5 * time.Second):
+		assert.Fail(t, "the request was still waiting after 5 seconds")
+	}
 }
