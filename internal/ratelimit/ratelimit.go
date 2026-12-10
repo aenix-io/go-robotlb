@@ -62,7 +62,7 @@ func New(next http.RoundTripper, now func() time.Time) *Gate {
 			Help: "Requests per hour the Hetzner Cloud budget holds, from the latest answer that says.",
 		}),
 		limited: prometheus.NewCounter(prometheus.CounterOpts{
-			Name: "robotlb_hetzner_ratelimited_total",
+			Name: "robotlb_hetzner_ratelimit_exceeded_total",
 			Help: "Answers Hetzner Cloud gave with 429.",
 		}),
 	}
