@@ -27,11 +27,6 @@ linters:
             - pkg: "github.com/pkg/errors"
               desc: use github.com/cockroachdb/errors, which keeps stack traces and marks
         json:
-          files:
-            - $all
-            # The one file still on v1; this exception goes when it moves
-            # to encoding/json/v2.
-            - "!**/internal/memo/memo.go"
           deny:
             - pkg: "encoding/json$"
               desc: use encoding/json/v2, and encoding/json/jsontext to stream
