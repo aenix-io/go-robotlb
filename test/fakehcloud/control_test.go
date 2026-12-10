@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
+	"github.com/hetznercloud/hcloud-go/v2/hcloud/schema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -531,12 +532,12 @@ func TestControlSetsTheIssuanceOfAManagedCertificateWithItsReason(t *testing.T) 
 	require.NotNil(t, certificate.Status.Error)
 	assert.Equal(t, "no DNS record", certificate.Status.Error.Message)
 
-	require.Equal(t, http.StatusNoContent, call(t, http.MethodPost, issuance, map[string]any{"status": "completed"}, nil))
+	require.Equal(t, http.StatusNoContent, call(t, http.MethodPost, issuance, map[string]any{"status": "completed", "reason": "stale"}, nil))
 
 	certificate, _, err = api.Certificate.GetByID(t.Context(), seeded.ID)
 	require.NoError(t, err)
 	assert.Equal(t, hcloud.CertificateStatusTypeCompleted, certificate.Status.Issuance)
-	assert.Nil(t, certificate.Status.Error, "an issued certificate carries no error")
+	assert.Nil(t, certificate.Status.Error, "an issued certificate carries no error, whatever the reason")
 
 	for name, body := range map[string]map[string]any{
 		"unknown status": {"status": "almost"},
@@ -547,4 +548,8 @@ func TestControlSetsTheIssuanceOfAManagedCertificateWithItsReason(t *testing.T) 
 
 	assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+"/_fake/certificates/999/issuance",
 		map[string]any{"status": "completed"}, nil), "a certificate that does not exist")
+	var refused schema.ErrorResponse
+	assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+"/_fake/certificates/web/issuance",
+		map[string]any{"status": "completed"}, &refused), "an ID that is not a number")
+	assert.Contains(t, refused.Error.Message, `"web"`, "the refusal names the ID it could not read")
 }

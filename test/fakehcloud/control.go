@@ -3,9 +3,8 @@ package fakehcloud
 import (
 	json "encoding/json/v2"
 	"net/http"
+	"strconv"
 	"strings"
-
-	"github.com/hetznercloud/hcloud-go/v2/hcloud/schema"
 )
 
 // ControlPrefix is where Handler serves the fake's own endpoints.
@@ -52,21 +51,35 @@ func (f *FaultSpec) Fault() Fault {
 // another process drives the fake through. A body with a key the endpoint
 // does not know is refused with 400 json_error.
 //
-//	GET    /_fake/health      200
-//	POST   /_fake/balancers   a schema.LoadBalancer to seed, under a free ID; answers {"id": n}
-//	GET    /_fake/balancers   every balancer
-//	POST   /_fake/networks    {"name": ...} with a name; answers {"id": n}
-//	POST   /_fake/types       {"name": ..., "maxTargets": n}; a new name, n of 1 or more
-//	POST   /_fake/faults      a FaultSpec with a status from 400 to 599
-//	POST   /_fake/actions     {"runningPolls": n}, as KeepActionsRunning
-//	GET    /_fake/journal     the journal of API requests
-//	DELETE /_fake/journal     clears the journal
+//	GET    /_fake/health                       200
+//	POST   /_fake/balancers                    a schema.LoadBalancer to seed, under a free ID; answers {"id": n}
+//	GET    /_fake/balancers                    every balancer
+//	POST   /_fake/certificates                 a schema.Certificate to seed, as AddCertificate; answers {"id": n}
+//	GET    /_fake/certificates                 every certificate, with its users
+//	POST   /_fake/certificates/{id}/issuance   {"status": ..., "reason": ...}, as SetCertificateIssuance; the reason of a failed one is its error message
+//	POST   /_fake/primary_ips                  a schema.PrimaryIP to seed, as AddPrimaryIP; answers {"id": n}
+//	POST   /_fake/networks                     {"name": ...} with a name; answers {"id": n}
+//	POST   /_fake/types                        {"name": ..., "maxTargets": n}; a new name, n of 1 or more
+//	POST   /_fake/faults                       a FaultSpec with a status from 400 to 599
+//	POST   /_fake/actions                      {"runningPolls": n}, as KeepActionsRunning
+//	GET    /_fake/journal                      the journal of API requests
+//	DELETE /_fake/journal                      clears the journal
 func (s *Server) Handler() http.Handler {
 	control := http.NewServeMux()
 	control.HandleFunc("GET /_fake/health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	control.HandleFunc("POST /_fake/balancers", s.seedBalancer)
 	control.HandleFunc("GET /_fake/balancers", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, s.Balancers())
+	})
+	control.HandleFunc("POST /_fake/certificates", func(w http.ResponseWriter, r *http.Request) {
+		seed(w, r, s.addCertificate)
+	})
+	control.HandleFunc("GET /_fake/certificates", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.Certificates())
+	})
+	control.HandleFunc("POST /_fake/certificates/{id}/issuance", s.setIssuanceOf)
+	control.HandleFunc("POST /_fake/primary_ips", func(w http.ResponseWriter, r *http.Request) {
+		seed(w, r, s.addPrimaryIP)
 	})
 	control.HandleFunc("POST /_fake/networks", s.seedNetwork)
 	control.HandleFunc("POST /_fake/types", s.seedType)
@@ -108,12 +121,18 @@ func decodeControl(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func (s *Server) seedBalancer(w http.ResponseWriter, r *http.Request) {
-	var seed schema.LoadBalancer
-	if !decodeControl(w, r, &seed) {
+	seed(w, r, s.addBalancer)
+}
+
+// seed decodes a T from the request body, seeds it with add and answers
+// its ID, or 400 when add refuses it.
+func seed[T any](w http.ResponseWriter, r *http.Request, add func(*T) (int64, error)) {
+	var item T
+	if !decodeControl(w, r, &item) {
 		return
 	}
 
-	seeded, err := s.addBalancer(&seed)
+	seeded, err := add(&item)
 	if err != nil {
 		invalidInput("%v", err).write(w)
 
@@ -121,6 +140,29 @@ func (s *Server) seedBalancer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]int64{idKey: seeded})
+}
+
+func (s *Server) setIssuanceOf(w http.ResponseWriter, r *http.Request) {
+	var issuance struct {
+		Status string `json:"status"`
+		Reason string `json:"reason"`
+	}
+	if !decodeControl(w, r, &issuance) {
+		return
+	}
+
+	id, err := strconv.ParseInt(r.PathValue(idKey), 10, 64)
+	if err == nil {
+		err = s.setIssuance(id, issuance.Status, issuance.Reason)
+	}
+
+	if err != nil {
+		invalidInput("%v", err).write(w)
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) seedNetwork(w http.ResponseWriter, r *http.Request) {

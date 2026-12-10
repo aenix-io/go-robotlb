@@ -25,21 +25,30 @@ const (
 // the creation time. It returns the ID, and panics when another
 // certificate has the seed's ID or the ID is one claimID refuses.
 func (s *Server) AddCertificate(seed *schema.Certificate) int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if _, taken := s.certificates[seed.ID]; taken {
-		panic(errors.Errorf("certificate %d exists", seed.ID))
-	}
-
-	certificate := deepCopy(seed)
-
-	id, err := s.claimID(certificate.ID)
+	id, err := s.addCertificate(seed)
 	if err != nil {
 		panic(err)
 	}
 
-	certificate.ID = id
+	return id
+}
+
+func (s *Server) addCertificate(seed *schema.Certificate) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, taken := s.certificates[seed.ID]; taken {
+		return 0, errors.Errorf("certificate %d exists", seed.ID)
+	}
+
+	certificate := deepCopy(seed)
+
+	var err error
+
+	certificate.ID, err = s.claimID(certificate.ID)
+	if err != nil {
+		return 0, err
+	}
 
 	if certificate.Type == "" {
 		certificate.Type = certificateUploaded
@@ -59,7 +68,7 @@ func (s *Server) AddCertificate(seed *schema.Certificate) int64 {
 
 	s.certificates[certificate.ID] = &certificate
 
-	return certificate.ID
+	return certificate.ID, nil
 }
 
 // Certificate returns a copy of the certificate with id.
@@ -86,6 +95,12 @@ func (s *Server) Certificates() []schema.Certificate {
 // SetCertificateIssuance sets the issuance status of the managed
 // certificate with id: pending, completed or failed.
 func (s *Server) SetCertificateIssuance(certificateID int64, status string) error {
+	return s.setIssuance(certificateID, status, "")
+}
+
+// setIssuance sets the issuance as SetCertificateIssuance does; reason,
+// when the issuance failed, is the message of its error.
+func (s *Server) setIssuance(certificateID int64, status, reason string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -99,6 +114,9 @@ func (s *Server) SetCertificateIssuance(certificateID int64, status string) erro
 	}
 
 	certificate.Status = &schema.CertificateStatusRef{Issuance: status}
+	if status == issuanceFailed && reason != "" {
+		certificate.Status.Error = &schema.Error{Message: reason}
+	}
 
 	return nil
 }
