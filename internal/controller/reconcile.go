@@ -24,18 +24,9 @@ import (
 
 // reconcile converges the balancer of svc, which the controller serves.
 func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) (ctrl.Result, error) {
-	// The finalizer goes on before any balancer exists, so none outlives
-	// its service unreleased.
-	if !controllerutil.ContainsFinalizer(svc, Finalizer) {
-		err := r.patchFinalizers(ctx, svc, func() { controllerutil.AddFinalizer(svc, Finalizer) })
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-
-	settings, err := annotations.Parse(svc, r.Config)
-	if err != nil {
-		return ctrl.Result{}, errors.Wrap(err, "failed to read the annotations")
+	settings, paused, err := r.settings(ctx, svc)
+	if err != nil || paused {
+		return ctrl.Result{}, err
 	}
 
 	if len(settings.Listeners) == 0 {
@@ -85,6 +76,29 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 	log.FromContext(ctx).Info("load balancer reconciled", "balancer", result.Balancer.Name, "targets", len(ips))
 
 	return ctrl.Result{RequeueAfter: requeue}, nil
+}
+
+// settings parses the annotations of svc and adds the finalizer, unless
+// svc is paused: a paused svc gets no finalizer and loses its memo record,
+// since its balancer may be changed by hand meanwhile.
+func (r *ServiceReconciler) settings(ctx context.Context, svc *corev1.Service) (*annotations.Settings, bool, error) {
+	settings, err := annotations.Parse(svc, r.Config)
+	if err == nil && settings.Paused {
+		r.Memo.Forget(svc.UID)
+
+		return nil, true, nil
+	}
+
+	// The finalizer goes on before any balancer exists, so none outlives
+	// its service unreleased.
+	if !controllerutil.ContainsFinalizer(svc, Finalizer) {
+		finalizerErr := r.patchFinalizers(ctx, svc, func() { controllerutil.AddFinalizer(svc, Finalizer) })
+		if finalizerErr != nil {
+			return nil, false, finalizerErr
+		}
+	}
+
+	return settings, false, errors.Wrap(err, "failed to read the annotations")
 }
 
 func (r *ServiceReconciler) spec(svc *corev1.Service, settings *annotations.Settings, ips []string) *hetzner.Spec {
