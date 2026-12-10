@@ -29,6 +29,7 @@ The rules below are how go-robotlb behaves. Check each against the Services in t
 5. Health check settings outside what the Hetzner Cloud API takes are refused: interval 3 to 60 seconds, timeout 1 to 60 seconds, retries 1 to 5. A variable outside these ranges stops the controller from starting, and an annotation outside them gives the Service an event and no change.
 6. Besides `robotlb`, the controller serves the class `robotlb.aenix.io/hetzner` by default, and Services without a class while `--handle-unclassed` is on, which it is by default. `--lb-class` sets the other class. Changing `--lb-class` or turning `--handle-unclassed` off later releases the Services the controller stops serving and deletes their balancers.
 7. The status of a released Service is cleared only when the Service has no class and is released because `--handle-unclassed` was turned off. For a Service that stops being a `LoadBalancer`, or whose class is no longer served after a change of `--lb-class`, the controller leaves the status alone, and a deleted Service goes away with it.
+8. A new balancer for a Service with a private network is created only in a location whose zone holds a subnet of the network; elsewhere the create is refused, see [placement](behaviour.md#placement). A balancer that already exists, or that go-robotlb adopts, is never refused or moved for its zone.
 
 ## Before switching
 
