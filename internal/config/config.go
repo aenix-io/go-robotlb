@@ -138,7 +138,7 @@ func Bind(flags *pflag.FlagSet) (*viper.Viper, error) {
 	flags.String(keyDefaultLBRetries, "3", "health check retries, 1 to 5")
 	flags.String(keyDefaultLBTimeout, "10", "health check timeout in seconds, 1 to 60")
 	flags.String(keyDefaultLBInterval, "15", "health check interval in seconds, 3 to 60")
-	flags.String(keyDefaultLBLocation, "hel1", "Hetzner location of new balancers")
+	flags.String(keyDefaultLBLocation, "", "Hetzner location of new balancers; empty puts one in the location of its Primary IP, else the zone of its network, else hel1")
 	flags.String(keyDefaultLBType, "lb11", "Hetzner balancer type")
 	flags.String(keyDefaultLBAlgorithm, string(hetzner.AlgorithmLeastConnections), "balancer algorithm: round-robin or least-connections")
 	flags.Bool(keyDefaultLBProxyMode, false, "speak the PROXY protocol to targets")

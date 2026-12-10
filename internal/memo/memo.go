@@ -4,7 +4,9 @@
 //
 // The fingerprint ignores finalizers and the deletion timestamp, so the
 // caller must handle a service's deletion before it consults the memo, and
-// must Forget a service when it releases it or fails to reconcile it.
+// must Forget a service when it releases it or fails to reconcile it. It
+// may leave out only annotations that no reconcile of an existing balancer
+// reads: a change to one it leaves out waits for the record to expire.
 package memo
 
 import (
