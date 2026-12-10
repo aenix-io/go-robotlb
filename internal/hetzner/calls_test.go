@@ -115,7 +115,7 @@ func TestCreateLabelUpdateAndDeleteAreRetriedOnTemporaryErrors(t *testing.T) {
 		id := h.fake.AddBalancer(owned("uid-1"))
 		h.fake.Fail(fault(http.MethodDelete, balancerPath(id), "robot_unavailable", http.StatusServiceUnavailable, 2))
 
-		require.NoError(t, h.client.Release(t.Context(), "uid-1"))
+		require.NoError(t, h.release(t, "uid-1"))
 
 		assert.Empty(t, h.fake.Balancers())
 		assert.Equal(t, 3, countCalls(h, http.MethodDelete, balancerPath(id)))
@@ -256,7 +256,7 @@ func TestNoRequestReachesHetznerWhileTheRateLimitPauseLasts(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, 40*time.Second, pause)
 
-	err = h.client.Release(t.Context(), "uid-2")
+	err = h.release(t, "uid-2")
 	requireClass(t, err, hetzner.ErrRateLimited)
 
 	_, err = h.client.MaxTargets(t.Context(), "lb31")
@@ -325,7 +325,7 @@ func TestHetznerTokenIsNeverInErrorsOrLogs(t *testing.T) {
 	failures = append(failures, err)
 
 	h.fake.Fail(fault(http.MethodDelete, "", "protected", http.StatusForbidden, 1))
-	err = h.client.Release(t.Context(), "uid-2")
+	err = h.release(t, "uid-2")
 	require.Error(t, err)
 	failures = append(failures, err)
 

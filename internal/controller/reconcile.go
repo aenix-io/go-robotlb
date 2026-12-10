@@ -243,7 +243,7 @@ func describePorts(ports []corev1.PortStatus) string {
 
 // release deletes the balancers of svc and gives the service up.
 func (r *ServiceReconciler) release(ctx context.Context, svc *corev1.Service) error {
-	err := r.Balancers.Release(ctx, string(svc.UID))
+	_, err := r.Balancers.Release(ctx, string(svc.UID))
 	if err != nil {
 		return errors.Wrap(err, "failed to release the load balancer")
 	}

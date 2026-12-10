@@ -371,7 +371,7 @@ func TestReleaseDeletesEveryBalancerLabelledWithTheServiceUID(t *testing.T) {
 	foreign := h.fake.AddBalancer(owned("uid-2"))
 	stranger := h.fake.AddBalancer(unlabelled("web", targetsOf("198.51.100.1")...))
 
-	require.NoError(t, h.client.Release(t.Context(), "uid-1"))
+	require.NoError(t, h.release(t, "uid-1"))
 
 	all := h.fake.Balancers()
 	remaining := make([]int64, 0, len(all))
@@ -394,7 +394,7 @@ func TestReleaseDeletesLabelledBalancersPastTheFirstPageOfTheList(t *testing.T) 
 		h.fake.AddBalancer(seed)
 	}
 
-	require.NoError(t, h.client.Release(t.Context(), "uid-1"))
+	require.NoError(t, h.release(t, "uid-1"))
 
 	assert.Empty(t, h.fake.Balancers())
 }
@@ -404,7 +404,7 @@ func TestReleaseWithoutABalancerSucceeds(t *testing.T) {
 
 	h := newHarness(t)
 
-	require.NoError(t, h.client.Release(t.Context(), "uid-1"))
+	require.NoError(t, h.release(t, "uid-1"))
 	assert.Empty(t, h.fake.Mutations())
 }
 
@@ -415,7 +415,7 @@ func TestReleaseNeverLooksUpOrDeletesABalancerByName(t *testing.T) {
 	h.fake.AddBalancer(unlabelled("web.shop", targetsOf("198.51.100.1")...))
 	h.fake.AddBalancer(unlabelled("web", targetsOf("198.51.100.1")...))
 
-	require.NoError(t, h.client.Release(t.Context(), "uid-1"))
+	require.NoError(t, h.release(t, "uid-1"))
 
 	assert.NotEmpty(t, h.fake.Journal())
 
@@ -437,7 +437,7 @@ func TestReleaseStillDeletesTheOtherBalancersWhenOneCannotBeDeleted(t *testing.T
 	kept := h.fake.AddBalancer(protected)
 	h.fake.AddBalancer(owned("uid-1"))
 
-	err := h.client.Release(t.Context(), "uid-1")
+	err := h.release(t, "uid-1")
 
 	require.Error(t, err)
 	assert.Equal(t, kept, h.only(t).ID)

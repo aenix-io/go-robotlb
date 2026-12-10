@@ -213,6 +213,26 @@ type Result struct {
 	// cannot be issued: its issuance failed, or Hetzner refused to create
 	// it or to retry the issuance.
 	CertificateFailed string
+	// CertificatesInUse are the superseded managed certificates of the
+	// service that something else still uses; they stay until it is free.
+	CertificatesInUse []CertificateInUse
+}
+
+// ReleaseResult is the outcome of a Release.
+type ReleaseResult struct {
+	// CertificatesInUse are the managed certificates of the service that
+	// something else still uses; they stay.
+	CertificatesInUse []CertificateInUse
+}
+
+// CertificateInUse is a managed certificate of the service that was not
+// deleted because something still uses it.
+type CertificateInUse struct {
+	Name string
+	// UsedBy lists the users Hetzner reports, each as its type and ID,
+	// such as "load_balancer 42"; it is empty when Hetzner refused the
+	// delete without naming them.
+	UsedBy []string
 }
 
 // Balancers is the Hetzner Cloud side of the controller. Its calls wait
@@ -227,9 +247,9 @@ type Balancers interface {
 	// that order.
 	Reconcile(ctx context.Context, spec *Spec) (Result, error)
 	// Release deletes every balancer labelled with serviceUID, then every
-	// managed certificate labelled with it. It never looks anything up by
-	// name.
-	Release(ctx context.Context, serviceUID string) error
+	// managed certificate labelled with it that nothing else uses. It
+	// never looks anything up by name.
+	Release(ctx context.Context, serviceUID string) (ReleaseResult, error)
 	// MaxTargets returns how many targets a balancer of lbType holds.
 	MaxTargets(ctx context.Context, lbType string) (int, error)
 }
@@ -373,10 +393,10 @@ func (c *Client) Reconcile(ctx context.Context, spec *Spec) (Result, error) {
 // managed certificates labelled with it, which the balancers no longer
 // use. It tries each balancer and returns the errors of those it could
 // not delete, except that the rate limit stops it at once.
-func (c *Client) Release(ctx context.Context, serviceUID string) error {
+func (c *Client) Release(ctx context.Context, serviceUID string) (ReleaseResult, error) {
 	balancers, err := c.owned(ctx, serviceUID)
 	if err != nil {
-		return err
+		return ReleaseResult{}, err
 	}
 
 	var failed []error
@@ -392,7 +412,7 @@ func (c *Client) Release(ctx context.Context, serviceUID string) error {
 		}
 
 		if errors.Is(err, ErrRateLimited) {
-			return err
+			return ReleaseResult{}, err
 		}
 
 		if err != nil {
@@ -401,10 +421,10 @@ func (c *Client) Release(ctx context.Context, serviceUID string) error {
 	}
 
 	if len(failed) > 0 {
-		return errors.Join(failed...)
+		return ReleaseResult{}, errors.Join(failed...)
 	}
 
-	return c.deleteManagedCertificates(ctx, serviceUID, 0)
+	return ReleaseResult{}, c.deleteManagedCertificates(ctx, serviceUID, 0)
 }
 
 // MaxTargets returns how many targets a balancer of lbType holds. Types do

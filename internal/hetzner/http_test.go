@@ -566,7 +566,7 @@ func TestReleaseDeletesOnlyTheManagedCertificatesLabelledWithTheService(t *testi
 	labelledUpload := h.fake.AddCertificate(&schema.Certificate{Name: "web.shop-by-hand", Labels: map[string]string{hetzner.OwnerLabel: "uid-1"}})
 	h.fake.AddBalancer(owned("uid-1"))
 
-	require.NoError(t, h.client.Release(t.Context(), "uid-1"))
+	require.NoError(t, h.release(t, "uid-1"))
 
 	_, ok := h.fake.Certificate(ours)
 	assert.False(t, ok, "the service's managed certificate outlived the release")
@@ -710,7 +710,7 @@ func TestReleaseDeletesTheManagedCertificatesOnlyOnceEveryBalancerOfTheServiceIs
 	h.fake.AddBalancer(second)
 	h.fake.Fail(fault(http.MethodDelete, balancerPath(stuck), "forbidden", http.StatusForbidden, 1))
 
-	require.Error(t, h.client.Release(t.Context(), "uid-1"))
+	require.Error(t, h.release(t, "uid-1"))
 
 	for _, request := range h.fake.Mutations() {
 		assert.False(t, strings.HasPrefix(request.Path, "/certificates"), "%s %s while a balancer stays", request.Method, request.Path)
@@ -720,7 +720,7 @@ func TestReleaseDeletesTheManagedCertificatesOnlyOnceEveryBalancerOfTheServiceIs
 	require.True(t, ok)
 	require.Len(t, h.fake.Balancers(), 1)
 
-	require.NoError(t, h.client.Release(t.Context(), "uid-1"), "the next release retries the balancer and the certificates")
+	require.NoError(t, h.release(t, "uid-1"), "the next release retries the balancer and the certificates")
 	assert.Empty(t, h.fake.Balancers())
 
 	_, ok = h.fake.Certificate(certificate)
@@ -826,7 +826,7 @@ func TestReleaseFailsWhenTheManagedCertificatesCannotBeListed(t *testing.T) {
 	h.fake.AddBalancer(owned("uid-1"))
 	h.fake.Fail(fault(http.MethodGet, "/certificates", "forbidden", http.StatusForbidden, 0))
 
-	require.Error(t, h.client.Release(t.Context(), "uid-1"))
+	require.Error(t, h.release(t, "uid-1"))
 
 	_, ok := h.fake.Certificate(certificate)
 	assert.True(t, ok)

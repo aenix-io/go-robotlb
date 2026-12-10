@@ -242,7 +242,7 @@ func TestPrimaryIPsAreNeverChangedOrDeleted(t *testing.T) {
 
 	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) { s.PrimaryIPv4 = "edge-v4" }))
 	require.NoError(t, err)
-	require.NoError(t, h.client.Release(t.Context(), "uid-1"))
+	require.NoError(t, h.release(t, "uid-1"))
 
 	for _, request := range h.fake.Journal() {
 		if strings.HasPrefix(request.Path, "/primary_ips") {
@@ -529,4 +529,20 @@ func TestPlacementFallbackNeverMovesAnExistingBalancer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, h.fake.Mutations())
 	assert.Equal(t, "ash", h.only(t).Location.Name)
+}
+
+func TestPrimaryIPOutsideTheZoneOfTheNetworkIsAnErrorBeforeAnyChange(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.AddNetworkInZones("private", "us-east")
+	primaryIPs(h, "nbg1")
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+		s.Location, s.Network, s.PrimaryIPv4 = "", "private", "edge-v4"
+	}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `"edge-v4"`)
+	assert.Contains(t, err.Error(), `"private"`)
+	assert.Empty(t, h.fake.Mutations())
 }

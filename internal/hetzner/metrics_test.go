@@ -1,6 +1,8 @@
 package hetzner_test
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -64,4 +66,28 @@ func TestClientExportsTheRateLimitMetricsInItsMetricsRegistry(t *testing.T) {
 	assert.InDelta(t, 1, values["robotlb_hetzner_ratelimit_gate_closed"], 0)
 	assert.InDelta(t, 60, values["robotlb_hetzner_ratelimit_pause_seconds"], 0)
 	assert.InDelta(t, 1, values["robotlb_hetzner_ratelimited_total"], 0)
+}
+
+// Two clients in one process can share the controller's registry; the
+// second cannot register the same metrics, logs that, and still works.
+func TestDuplicateMetricsRegistrationIsLoggedAndTheClientStillWorks(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+
+	registry := prometheus.NewRegistry()
+	logs := &bytes.Buffer{}
+	logger := slog.New(slog.NewJSONHandler(logs, nil))
+
+	hetzner.New(token, hetzner.WithEndpoint(server.URL), hetzner.WithMetrics(registry), hetzner.WithLogger(logger))
+	assert.Empty(t, logs.String(), "the first registration succeeds")
+
+	second := hetzner.New(token, hetzner.WithEndpoint(server.URL), hetzner.WithMetrics(registry), hetzner.WithLogger(logger))
+	assert.Contains(t, logs.String(), "rate limit metrics")
+
+	limit, err := second.MaxTargets(t.Context(), "lb11")
+	require.NoError(t, err)
+	assert.Equal(t, 25, limit)
 }

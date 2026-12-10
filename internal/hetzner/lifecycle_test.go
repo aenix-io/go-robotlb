@@ -39,12 +39,13 @@ func certificateExists(h *harness, id int64) bool {
 }
 
 // otherBalancer seeds a balancer of another service whose https service
-// uses certificate.
-func otherBalancer(h *harness, certificate int64) {
+// uses certificate, and returns its ID.
+func otherBalancer(h *harness, certificate int64) int64 {
 	other := owned("uid-2")
 	other.Name = "shop.other"
 	other.Services = []schema.LoadBalancerService{httpsSchema(certificate)}
-	h.fake.AddBalancer(other)
+
+	return h.fake.AddBalancer(other)
 }
 
 func TestSupersededManagedCertificateAnotherBalancerUsesIsKeptUntilItIsFree(t *testing.T) {
@@ -56,21 +57,24 @@ func TestSupersededManagedCertificateAnotherBalancerUsesIsKeptUntilItIsFree(t *t
 	seed := owned("uid-1", targetsOf(nodes...)...)
 	seed.Services = append(seed.Services, httpsSchema(old))
 	h.fake.AddBalancer(seed)
-	otherBalancer(h, old)
+	other := otherBalancer(h, old)
 
 	spec := newSpec("uid-1", withManagedCertificate("web.example.com"))
 
-	_, err := h.client.Reconcile(t.Context(), spec)
+	result, err := h.client.Reconcile(t.Context(), spec)
 	require.NoError(t, err, "a certificate in use elsewhere does not fail the reconcile")
 	assert.Empty(t, deletedCertificates(h), "a certificate another balancer uses was deleted")
 	assert.True(t, certificateExists(h, old))
+	assert.Equal(t, []hetzner.CertificateInUse{{Name: "web.shop-old", UsedBy: []string{"load_balancer " + strconv.FormatInt(other, 10)}}},
+		result.CertificatesInUse)
 
-	require.NoError(t, h.client.Release(t.Context(), "uid-2"))
+	require.NoError(t, h.release(t, "uid-2"))
 	h.fake.ResetJournal()
 
-	_, err = h.client.Reconcile(t.Context(), spec)
+	result, err = h.client.Reconcile(t.Context(), spec)
 	require.NoError(t, err)
 	assert.Equal(t, []string{certificatePath(old)}, deletedCertificates(h), "the certificate was not deleted once free")
+	assert.Empty(t, result.CertificatesInUse)
 }
 
 func TestSupersededManagedCertificateHetznerReportsInUseIsKeptAndRetriedLater(t *testing.T) {
@@ -86,9 +90,11 @@ func TestSupersededManagedCertificateHetznerReportsInUseIsKeptAndRetriedLater(t 
 
 	spec := newSpec("uid-1", withManagedCertificate("web.example.com"))
 
-	_, err := h.client.Reconcile(t.Context(), spec)
+	result, err := h.client.Reconcile(t.Context(), spec)
 	require.NoError(t, err, "resource_in_use on a superseded certificate does not fail the reconcile")
 	assert.True(t, certificateExists(h, old))
+	require.Len(t, result.CertificatesInUse, 1)
+	assert.Equal(t, "web.shop-old", result.CertificatesInUse[0].Name)
 
 	_, err = h.client.Reconcile(t.Context(), spec)
 	require.NoError(t, err)
@@ -149,11 +155,14 @@ func TestReleaseKeepsAManagedCertificateAnotherBalancerUsesAndSucceeds(t *testin
 	shared := h.fake.AddCertificate(managed("uid-1", "web.shop-shared", "completed", "shared.example.com"))
 	free := h.fake.AddCertificate(managed("uid-1", "web.shop-free", "completed", "web.example.com"))
 	h.fake.AddBalancer(owned("uid-1"))
-	otherBalancer(h, shared)
+	other := otherBalancer(h, shared)
 
-	require.NoError(t, h.client.Release(t.Context(), "uid-1"), "a certificate in use elsewhere does not fail the release")
+	result, err := h.client.Release(t.Context(), "uid-1")
+	require.NoError(t, err, "a certificate in use elsewhere does not fail the release")
 	assert.Equal(t, []string{certificatePath(free)}, deletedCertificates(h))
 	assert.True(t, certificateExists(h, shared))
+	assert.Equal(t, []hetzner.CertificateInUse{{Name: "web.shop-shared", UsedBy: []string{"load_balancer " + strconv.FormatInt(other, 10)}}},
+		result.CertificatesInUse)
 }
 
 func TestReleaseKeepsAManagedCertificateHetznerReportsInUseAndSucceeds(t *testing.T) {
@@ -165,9 +174,12 @@ func TestReleaseKeepsAManagedCertificateHetznerReportsInUseAndSucceeds(t *testin
 	h.fake.AddBalancer(owned("uid-1"))
 	h.fake.Fail(fault(http.MethodDelete, certificatePath(busy), "resource_in_use", http.StatusUnprocessableEntity, 0))
 
-	require.NoError(t, h.client.Release(t.Context(), "uid-1"))
+	result, err := h.client.Release(t.Context(), "uid-1")
+	require.NoError(t, err)
 	assert.True(t, certificateExists(h, busy))
 	assert.False(t, certificateExists(h, free), "a certificate in use stopped the release of the others")
+	assert.Equal(t, []hetzner.CertificateInUse{{Name: "web.shop-busy"}}, result.CertificatesInUse,
+		"Hetzner's answer names no user")
 }
 
 // A spec may list a listener on port 80 next to the redirect that will
@@ -282,4 +294,24 @@ func TestRedirectingServiceThatListensOnPort80ItselfIsRejected(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "port 80")
 	assert.Empty(t, h.fake.Journal())
+}
+
+func TestPort80ListenerIsNotAddedAgainWhileTheRedirectHoldsThePort(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	certificate := h.fake.AddCertificate(&schema.Certificate{Name: "web-cert"})
+	redirecting := httpsSchema(certificate)
+	redirecting.HTTP.RedirectHTTP = true
+
+	seed := owned("uid-1", targetsOf(nodes...)...)
+	seed.Services = []schema.LoadBalancerService{redirecting}
+	h.fake.AddBalancer(seed)
+
+	redirect := httpsService("web-cert")
+	redirect.HTTP.RedirectHTTP = true
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withServices(tcpService(80, 30080), redirect)))
+	require.NoError(t, err)
+	assert.Empty(t, h.fake.Mutations(), "the listener on port 80 came back while the redirect holds the port")
 }
