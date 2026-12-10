@@ -1,6 +1,7 @@
 package fakehcloud_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -177,4 +178,22 @@ func TestFakeNeverLeavesABalancerWithoutAnInterface(t *testing.T) {
 	balancer, ok := fake.Balancer(private)
 	require.True(t, ok)
 	assert.True(t, balancer.PublicNet.Enabled)
+}
+
+func TestFakeNeverGivesACreatedBalancerTheIDOfASeededOne(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	for id := range int64(10) {
+		fake.AddBalancer(&schema.LoadBalancer{ID: id + 1, Name: fmt.Sprintf("seeded-%d", id+1)})
+	}
+
+	created, _, err := client(t, fake).LoadBalancer.Create(t.Context(), hcloud.LoadBalancerCreateOpts{
+		Name:             "web",
+		LoadBalancerType: &hcloud.LoadBalancerType{Name: "lb11"},
+		Location:         &hcloud.Location{Name: "hel1"},
+	})
+	require.NoError(t, err)
+	assert.Greater(t, created.LoadBalancer.ID, int64(10))
+	assert.Len(t, fake.Balancers(), 11, "no seeded balancer was replaced")
 }
