@@ -460,3 +460,37 @@ func TestFakeSeedsANetworkWithACloudSubnetInEachZone(t *testing.T) {
 
 	assert.Equal(t, []hcloud.NetworkZone{"eu-central", "us-east"}, zones)
 }
+
+func TestFakeAnswersALocationByNameWithItsNetworkZone(t *testing.T) {
+	t.Parallel()
+
+	api := client(t, fakehcloud.New())
+
+	location, _, err := api.Location.GetByName(t.Context(), "nbg1")
+	require.NoError(t, err)
+	require.NotNil(t, location)
+	assert.Equal(t, hcloud.NetworkZone("eu-central"), location.NetworkZone)
+
+	missing, _, err := api.Location.GetByName(t.Context(), "nowhere1")
+	require.NoError(t, err)
+	assert.Nil(t, missing)
+
+	all, err := api.Location.All(t.Context())
+	require.NoError(t, err)
+	assert.Len(t, all, 6, "a list without a name holds every location")
+}
+
+// A balancer of the default location can join a network seeded by name.
+func TestFakeSeedsANetworkByNameWithACloudSubnetInTheZoneOfItsDefaultLocation(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	fake.AddNetwork("private")
+
+	network, _, err := client(t, fake).Network.GetByName(t.Context(), "private")
+	require.NoError(t, err)
+	require.NotNil(t, network)
+	require.Len(t, network.Subnets, 1)
+	assert.Equal(t, hcloud.NetworkSubnetTypeCloud, network.Subnets[0].Type)
+	assert.Equal(t, hcloud.NetworkZone("eu-central"), network.Subnets[0].NetworkZone)
+}

@@ -37,7 +37,7 @@ func TestPrivateBalancerIsCreatedInItsNetworkWithoutAPublicInterface(t *testing.
 	t.Parallel()
 
 	h := newHarness(t)
-	network := h.fake.AddNetwork("private")
+	network := h.fake.AddNetworkInZones("private", "eu-central")
 
 	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", private("private", "")))
 	require.NoError(t, err)
@@ -182,7 +182,7 @@ func TestPrivateBalancerThatAlreadyMatchesGetsNoMutatingCall(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	h.fake.AddNetwork("private")
+	h.fake.AddNetworkInZones("private", "eu-central")
 	spec := newSpec("uid-1", private("private", "10.0.0.77"))
 
 	_, err := h.client.Reconcile(t.Context(), spec)

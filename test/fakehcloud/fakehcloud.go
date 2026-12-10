@@ -1,8 +1,8 @@
 // Package fakehcloud is an in-memory Hetzner Cloud API: the load balancer,
-// load balancer type, network, Primary IP, certificate and action
-// endpoints, served by an http.Handler for the real hcloud-go client. It
-// keeps a journal of every request, can be seeded with existing resources,
-// and answers scripted faults.
+// load balancer type, location, network, Primary IP, certificate and
+// action endpoints, served by an http.Handler for the real hcloud-go
+// client. It keeps a journal of every request, can be seeded with existing
+// resources, and answers scripted faults.
 package fakehcloud
 
 import (
@@ -122,6 +122,7 @@ func New() *Server {
 	server.mux.HandleFunc("DELETE /load_balancers/{id}", server.deleteBalancer)
 	server.mux.HandleFunc("POST /load_balancers/{id}/actions/{command}", server.balancerAction)
 	server.mux.HandleFunc("GET /load_balancer_types", server.listTypes)
+	server.mux.HandleFunc("GET /locations", listLocations)
 	server.mux.HandleFunc("GET /networks", server.listNetworks)
 	server.mux.HandleFunc("GET /actions", server.listActions)
 	server.mux.HandleFunc("GET /primary_ips", server.listPrimaryIPs)
@@ -233,11 +234,22 @@ func (s *Server) AddType(name string, maxTargets int) error {
 	return nil
 }
 
-// AddNetwork adds a private network and returns its ID. Names need not be
+const (
+	euCentral   = "eu-central"
+	subnetCloud = "cloud"
+)
+
+// defaultSubnet is the subnet of a network seeded by name.
+func defaultSubnet() schema.NetworkSubnet {
+	return schema.NetworkSubnet{Type: subnetCloud, IPRange: "10.0.0.0/24", NetworkZone: euCentral}
+}
+
+// AddNetwork adds a private network with a cloud subnet in eu-central, the
+// zone of the default location, and returns its ID. Names need not be
 // unique, so a test can seed an ambiguous one, but it panics on an empty
-// name.
+// name. AddNetworkInZones without zones adds one without a subnet.
 func (s *Server) AddNetwork(name string) int64 {
-	id, err := s.addNetwork(name)
+	id, err := s.addNetwork(name, defaultSubnet())
 	if err != nil {
 		panic(err)
 	}
@@ -246,11 +258,11 @@ func (s *Server) AddNetwork(name string) int64 {
 }
 
 // AddNetworkInZones adds a private network as AddNetwork does, with one
-// cloud subnet in each of zones, and returns its ID.
+// cloud subnet in each of zones instead, and returns its ID.
 func (s *Server) AddNetworkInZones(name string, zones ...string) int64 {
 	subnets := make([]schema.NetworkSubnet, 0, len(zones))
 	for i, zone := range zones {
-		subnets = append(subnets, schema.NetworkSubnet{Type: "cloud", IPRange: fmt.Sprintf("10.0.%d.0/24", i), NetworkZone: zone})
+		subnets = append(subnets, schema.NetworkSubnet{Type: subnetCloud, IPRange: fmt.Sprintf("10.0.%d.0/24", i), NetworkZone: zone})
 	}
 
 	id, err := s.addNetwork(name, subnets...)
@@ -529,6 +541,13 @@ func (s *Server) listTypes(w http.ResponseWriter, r *http.Request) {
 	writePage(w, r, "load_balancer_types", found)
 }
 
+func listLocations(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	found := slices.DeleteFunc(locations(), func(l schema.Location) bool { return name != "" && l.Name != name })
+
+	writePage(w, r, "locations", found)
+}
+
 func (s *Server) listNetworks(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -649,8 +668,6 @@ func deepCopy[T any](value *T) T {
 // locations are the Hetzner Cloud locations and their network zones; the
 // first location of a zone is where a balancer created in the zone goes.
 func locations() []schema.Location {
-	const euCentral = "eu-central"
-
 	all := []schema.Location{
 		{Name: "fsn1", NetworkZone: euCentral},
 		{Name: "nbg1", NetworkZone: euCentral},

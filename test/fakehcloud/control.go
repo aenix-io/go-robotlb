@@ -58,7 +58,7 @@ func (f *FaultSpec) Fault() Fault {
 //	GET    /_fake/certificates                 every certificate, with its users
 //	POST   /_fake/certificates/{id}/issuance   {"status": ..., "reason": ...}, as SetCertificateIssuance; the reason of a failed one is its error message
 //	POST   /_fake/primary_ips                  a schema.PrimaryIP to seed, as AddPrimaryIP; answers {"id": n}
-//	POST   /_fake/networks                     {"name": ...} with a name; answers {"id": n}
+//	POST   /_fake/networks                     {"name": ...} with a name, as AddNetwork; answers {"id": n}
 //	POST   /_fake/types                        {"name": ..., "maxTargets": n}; a new name, n of 1 or more
 //	POST   /_fake/faults                       a FaultSpec with a status from 400 to 599
 //	POST   /_fake/actions                      {"runningPolls": n}, as KeepActionsRunning
@@ -173,7 +173,7 @@ func (s *Server) seedNetwork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	seeded, err := s.addNetwork(seed.Name)
+	seeded, err := s.addNetwork(seed.Name, defaultSubnet())
 	if err != nil {
 		invalidInput("%v", err).write(w)
 

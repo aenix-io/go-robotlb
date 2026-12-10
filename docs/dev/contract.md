@@ -253,7 +253,7 @@ Tests: `TestPrimaryIPAnnotationsAreAnIDOrAName`, `TestRDNSAnnotationsAreDNSNames
 
 ### M-L7
 
-The settings tell a `robotlb/lb-location` annotation from the configured `default-lb-location`, even when both name the same location. A create request always names a location or a network zone. A new balancer is created in the location the service asks for; else in the network zone it asks for, at the location of its Primary IP when it has one; else at the location of its Primary IP; else in the network zone of the network it asks for, when every subnet of that network is in one zone; else in `hel1`. An existing balancer is never moved.
+The settings tell a `robotlb/lb-location` annotation from the configured `default-lb-location`, even when both name the same location. A create request always names a location or a network zone. A new balancer is created in the location the service asks for; else in the network zone it asks for, at the location of its Primary IP when it has one; else at the location of its Primary IP; else in the network zone of the network it asks for, when every subnet of that network is in one zone; else in `hel1`. N-L14 may refuse that placement. An existing balancer is never moved.
 
 Status: pending (controller: where a balancer without the annotation is created)
 
@@ -381,11 +381,11 @@ Tests: `TestNetworkOrPrivateIPThatCannotBeUsedMakesNoChangeBeforeTheBalancerExis
 
 ### N-L14
 
-No balancer is created in a network zone where the network the service joins has no subnet. Before a create, the zone of the placement, whatever chose it (the location, the network zone, the Primary IP's location, the zone of the network or the `hel1` fallback), is checked against the zones of the network's subnets. When it is not among them, the create is refused before any mutating request, and the error names the network, its zones and `robotlb/lb-location`; a Primary IP outside them is refused as M-L6 says. The location is looked up for this check only. An existing balancer is never moved and never refused for it.
+No balancer is created in a network zone where the network the service joins has no subnet. Before a create, the zone of the placement, whatever chose it (the location, the network zone, the Primary IP's location, the zone of the network or the `hel1` fallback), is checked against the zones of the network's subnets. When it is not among them, the create is refused before any mutating request, and the error names the network, its zones and `robotlb/lb-location`; a Primary IP outside them is refused as M-L6 says. When the service joins a network, a location that does not exist is refused the same way, with an error that names it. The location is looked up for this check only. An existing balancer is never moved and never refused for it.
 
 Status: covered
 
-Tests: `TestCreateWhosePlacementIsOutsideTheZonesOfItsNetworkIsRefusedBeforeAnyChange`, `TestExistingBalancerOutsideTheZonesOfItsNetworkIsNeitherMovedNorRefused`, `TestLocationIsLookedUpOnlyToCreateABalancerInANetwork`, `TestPrimaryIPOutsideTheZoneOfTheNetworkIsAnErrorBeforeAnyChange`
+Tests: `TestCreateWhosePlacementIsOutsideTheZonesOfItsNetworkIsRefusedBeforeAnyChange`, `TestExistingBalancerOutsideTheZonesOfItsNetworkIsNeitherMovedNorRefused`, `TestLocationIsLookedUpOnlyToCreateABalancerInANetwork`, `TestLocationLookupThatFailsMakesNoChange`, `TestEarlierPlacementWinsOverTheZoneOfTheNetwork`, `TestPrimaryIPOutsideTheZoneOfTheNetworkIsAnErrorBeforeAnyChange`
 
 ## H. Hetzner API budget and errors
 
