@@ -19,6 +19,7 @@ A Service tunes its balancer with `robotlb/*` annotations. An annotation always 
 | `robotlb/lb-algorithm` | `round-robin` or `least-connections`. | `--default-lb-algorithm`, least-connections |
 | `robotlb/ip-mode` | `VIP` or `Proxy`: the `ipMode` in the Service status. | `Proxy` with the PROXY protocol, else `--default-ip-mode` |
 | `robotlb/lb-public-interface` | `true` or `false`. `false` gives a balancer without a public address, reachable only in its network. | `true` |
+| `robotlb/paused` | `true` or `false`. `true` makes the controller leave the Service alone, see [pausing a Service](#pausing-a-service). | `false` |
 
 Booleans in annotations are exactly `true` or `false`, and integers are decimal.
 
@@ -39,10 +40,18 @@ With a network, from `robotlb/lb-network` or `--default-network`, the balancer i
 
 `robotlb/lb-public-interface: "false"` needs a network. The Service status then carries the balancer's private address. Without a network the Service is rejected. A change of `robotlb/lb-private-ip`, or of `robotlb/lb-network` when Hetzner Cloud keeps the balancer in one network at a time, turns the public interface on while the balancer moves, since a balancer is never left without an interface; see [private-only balancers](behaviour.md#private-only-balancers).
 
+## Pausing a Service
+
+`robotlb/paused: "true"` makes the controller leave the Service alone. It makes no Hetzner Cloud request for it, writes no status, raises no event and adds no finalizer, whatever the other annotations say, even ones it would reject. Changes made to the balancer by hand stay while the pause lasts.
+
+A pause stops reconciles only. A finalizer the Service already has stays, so deleting a paused Service, or making it stop being served, still deletes its balancer. When the pause ends, the next reconcile is a full one and brings the balancer's settings back to what the Service asks for.
+
 ## Invalid annotations
 
 When an annotation does not parse or is out of range, the controller makes no Hetzner Cloud request for the Service. It raises a `SyncLoadBalancerFailed` Warning event whose note names every rejected annotation with its value, and retries after 5 seconds, then with a delay that doubles up to 5 minutes. The balancer and the Service status stay as they were until the annotations are fixed.
 
-Some values can be checked only against Hetzner Cloud: the network of `robotlb/lb-network`, whether `robotlb/lb-private-ip` lies in it, the type and the location. They are checked during the reconcile, after requests have been made, and the event does not name the annotation. For a Service that has no balancer yet and keeps its public interface, an error about the network or the private IP comes after the balancer is created.
+Some values can be checked only against Hetzner Cloud, and their event names the value that failed rather than the annotation. The network of `robotlb/lb-network`, and whether `robotlb/lb-private-ip` lies in it, are checked before any balancer is created or changed. When the Service joins a network, the location of a new balancer must exist and lie in a zone where the network has a subnet, see [placement](behaviour.md#placement); without a network, Hetzner Cloud checks the location when it creates the balancer. The type is checked by Hetzner Cloud during the reconcile.
+
+A Service with `spec.loadBalancerSourceRanges`, or with a non-empty `service.beta.kubernetes.io/load-balancer-source-ranges` annotation, is rejected the same way, together with any invalid annotations: Hetzner Cloud firewalls do not apply to load balancers, so the ranges could not be enforced. Any ranges are refused, `0.0.0.0/0` included, and an empty annotation is ignored. A balancer the Service already has stays as it was, open to every address, until the ranges are removed.
 
 A Service that is being deleted is still released when its annotations do not parse: the controller deletes its balancer and removes the finalizer.
