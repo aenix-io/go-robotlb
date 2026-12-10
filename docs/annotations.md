@@ -63,9 +63,9 @@ With a network, from `robotlb/lb-network` or `--default-network`, the balancer i
 `robotlb/lb-protocol` sets the protocol of every port of the Service. With `https` the balancer terminates TLS with one of two kinds of certificate, never both:
 
 - the certificates `robotlb/http-certificates` names, which must exist in the Hetzner Cloud project. One that does not is an error that names it, and no balancer is created or changed until it exists.
-- a managed certificate for the domains in `robotlb/http-managed-certificate-domains`, which the controller asks Hetzner Cloud to issue.
+- a managed certificate for the domains in `robotlb/http-managed-certificate-domains`, which the controller asks Hetzner Cloud to issue; see [managed certificates](behaviour.md#managed-certificates).
 
-`robotlb/http-redirect-http: "true"` puts the redirect on the Service's port 443, which must be a TCP port with a `nodePort`. A port 80 of the Service serves plain HTTP, without certificates, until the redirect takes the port over. Every other port speaks `https` without a redirect.
+`robotlb/http-redirect-http: "true"` puts the redirect on the Service's port 443, which must be a TCP port with a `nodePort`. A port 80 of the Service serves plain HTTP, without certificates, until the redirect takes the port over; see [port 80 and the redirect](behaviour.md#port-80-and-the-redirect). Every other port speaks `https` without a redirect.
 
 `robotlb/http-sticky-sessions: "true"` works with `http` and `https`. The cookie name and lifetime are optional.
 
