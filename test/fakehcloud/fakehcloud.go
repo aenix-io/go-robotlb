@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -266,7 +267,7 @@ func (s *Server) AddNetworkInZones(name string, zones ...string) int64 {
 // round_robin, a public interface with addresses, empty labels and the
 // creation time, and a service without a health check gets the one a
 // created service has. It returns the ID, and panics when another balancer
-// has the seed's ID.
+// has the seed's ID or the ID is one claimID refuses.
 func (s *Server) AddBalancer(seed *schema.LoadBalancer) int64 {
 	id, err := s.addBalancer(seed)
 	if err != nil {
@@ -320,11 +321,13 @@ func (s *Server) addBalancer(seed *schema.LoadBalancer) (int64, error) {
 	}
 
 	balancer := clone(seed)
-	if balancer.ID == 0 {
-		balancer.ID = s.newID()
-	}
 
-	s.nextID = max(s.nextID, balancer.ID)
+	var err error
+
+	balancer.ID, err = s.claimID(balancer.ID)
+	if err != nil {
+		return 0, err
+	}
 
 	if balancer.LoadBalancerType.Name == "" {
 		balancer.LoadBalancerType.Name = defaultType
@@ -418,6 +421,27 @@ func (s *Server) newID() int64 {
 	s.nextID++
 
 	return s.nextID
+}
+
+// maxSeedID is the largest ID a seed may take, so that the IDs the fake
+// hands out after it never wrap.
+const maxSeedID = math.MaxInt64 - 1<<32
+
+// claimID returns seedID, or a new ID when it is 0, and keeps the IDs
+// handed out later above it. It refuses a seedID above maxSeedID. caller
+// holds mu.
+func (s *Server) claimID(seedID int64) (int64, error) {
+	if seedID == 0 {
+		return s.newID(), nil
+	}
+
+	if seedID > maxSeedID {
+		return 0, errors.Errorf("ID %d leaves no room for the IDs after it; a seed takes %d at most", seedID, maxSeedID)
+	}
+
+	s.nextID = max(s.nextID, seedID)
+
+	return seedID, nil
 }
 
 // caller holds mu.
@@ -563,9 +587,15 @@ func writePage[T any](w http.ResponseWriter, r *http.Request, key string, items 
 		perPage = defaultPerPage
 	}
 
-	lastPage := max(1, (len(items)+perPage-1)/perPage)
-	start := min(len(items), (page-1)*perPage)
-	end := min(len(items), start+perPage)
+	// Written so that no page or per_page a client sends overflows.
+	lastPage := max(1, (len(items)-1)/perPage+1)
+	start := len(items)
+
+	if page <= lastPage {
+		start = (page - 1) * perPage
+	}
+
+	end := start + min(perPage, len(items)-start)
 
 	pagination := schema.MetaPagination{Page: page, PerPage: perPage, LastPage: lastPage, TotalEntries: len(items)}
 	if page > 1 {

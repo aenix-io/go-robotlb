@@ -22,7 +22,7 @@ const (
 // AddPrimaryIP seeds a copy of seed. Zero fields get defaults: an ID, type
 // ipv4, an address of the type, location hel1, no assignee, empty labels
 // and the creation time. It returns the ID, and panics when another
-// Primary IP has the seed's ID.
+// Primary IP has the seed's ID or the ID is one claimID refuses.
 func (s *Server) AddPrimaryIP(seed *schema.PrimaryIP) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -32,11 +32,13 @@ func (s *Server) AddPrimaryIP(seed *schema.PrimaryIP) int64 {
 	}
 
 	primary := deepCopy(seed)
-	if primary.ID == 0 {
-		primary.ID = s.newID()
+
+	id, err := s.claimID(primary.ID)
+	if err != nil {
+		panic(err)
 	}
 
-	s.nextID = max(s.nextID, primary.ID)
+	primary.ID = id
 
 	if primary.Type == "" {
 		primary.Type = primaryIPv4

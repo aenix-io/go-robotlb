@@ -23,7 +23,7 @@ const (
 // AddCertificate seeds a copy of seed. Zero fields get defaults: an ID,
 // type uploaded, a managed certificate already issued, empty labels and
 // the creation time. It returns the ID, and panics when another
-// certificate has the seed's ID.
+// certificate has the seed's ID or the ID is one claimID refuses.
 func (s *Server) AddCertificate(seed *schema.Certificate) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -33,11 +33,13 @@ func (s *Server) AddCertificate(seed *schema.Certificate) int64 {
 	}
 
 	certificate := deepCopy(seed)
-	if certificate.ID == 0 {
-		certificate.ID = s.newID()
+
+	id, err := s.claimID(certificate.ID)
+	if err != nil {
+		panic(err)
 	}
 
-	s.nextID = max(s.nextID, certificate.ID)
+	certificate.ID = id
 
 	if certificate.Type == "" {
 		certificate.Type = certificateUploaded

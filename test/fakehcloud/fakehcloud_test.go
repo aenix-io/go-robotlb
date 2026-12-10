@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -389,14 +390,18 @@ func TestFakeRefusesToSeedAnIDThatLeavesNoRoomForTheIDsAfterIt(t *testing.T) {
 	}
 }
 
-func TestFakeAnswersAPageFarPastTheLastOneWithAnEmptyList(t *testing.T) {
-	t.Parallel()
+// typesPage is a page of the balancer types the fake answers.
+type typesPage struct {
+	schema.LoadBalancerTypeListResponse
 
-	server := httptest.NewServer(fakehcloud.New())
-	t.Cleanup(server.Close)
+	Meta schema.Meta `json:"meta"`
+}
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
-		server.URL+"/load_balancer_types?page=4611686018427387904&per_page=4", nil)
+// listTypes asks server for the page of balancer types query names.
+func listTypes(t *testing.T, server *httptest.Server, query string) typesPage {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/load_balancer_types?"+query, nil)
 	require.NoError(t, err)
 
 	resp, err := http.DefaultClient.Do(req)
@@ -404,11 +409,37 @@ func TestFakeAnswersAPageFarPastTheLastOneWithAnEmptyList(t *testing.T) {
 
 	defer func() { require.NoError(t, resp.Body.Close()) }()
 
-	var page schema.LoadBalancerTypeListResponse
+	var page typesPage
 
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, json.UnmarshalRead(resp.Body, &page))
-	assert.Empty(t, page.LoadBalancerTypes)
+	require.NotNil(t, page.Meta.Pagination)
+
+	return page
+}
+
+func TestFakeAnswersAPageFarPastTheLastOneWithAnEmptyList(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(fakehcloud.New())
+	t.Cleanup(server.Close)
+
+	assert.Empty(t, listTypes(t, server, "page=4611686018427387904&per_page=4").LoadBalancerTypes)
+}
+
+func TestFakeNamesTheLastPageOfAListThatFillsItExactly(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(fakehcloud.New())
+	t.Cleanup(server.Close)
+
+	total := listTypes(t, server, "").Meta.Pagination.TotalEntries
+	require.Positive(t, total)
+
+	page := listTypes(t, server, "per_page="+strconv.Itoa(total))
+	assert.Len(t, page.LoadBalancerTypes, total)
+	assert.Equal(t, 1, page.Meta.Pagination.LastPage)
+	assert.Zero(t, page.Meta.Pagination.NextPage)
 }
 
 func TestFakeSeedsANetworkWithACloudSubnetInEachZone(t *testing.T) {
