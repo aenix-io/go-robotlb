@@ -55,8 +55,9 @@ func gauge(registry prometheus.Registerer, name, help string) prometheus.Gauge {
 	return fresh
 }
 
-// observe counts the service with uid as result left it.
-func (m *ServiceMetrics) observe(uid types.UID, result *hetzner.Result) {
+// observe counts the service with uid as result left it, failed while its
+// managed certificate counts as refused.
+func (m *ServiceMetrics) observe(uid types.UID, result *hetzner.Result, failed bool) {
 	if m == nil {
 		return
 	}
@@ -71,8 +72,8 @@ func (m *ServiceMetrics) observe(uid types.UID, result *hetzner.Result) {
 
 	now := serviceState{
 		missing: result.TargetsRefused > 0,
-		pending: result.CertificatePending && result.CertificateFailed == "",
-		failed:  result.CertificateFailed != "",
+		pending: result.CertificatePending && !failed,
+		failed:  failed,
 		dropped: result.TargetsDropped,
 	}
 	m.services[uid] = now

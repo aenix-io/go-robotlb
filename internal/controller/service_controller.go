@@ -3,6 +3,8 @@ package controller
 import (
 	"cmp"
 	"context"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +58,13 @@ const (
 	// ReasonSettingIgnored is the reason of the Warning event for what a
 	// service asks that its balancer does without.
 	ReasonSettingIgnored = "LoadBalancerSettingIgnored"
+	// ReasonCertificatePending is the reason of the Normal event that
+	// announces a managed certificate waiting to be issued.
+	ReasonCertificatePending = "LoadBalancerCertificatePending"
+	// ReasonCertificateInUse is the reason of the Warning event for
+	// managed certificates of the service kept because something else uses
+	// them.
+	ReasonCertificateInUse = "LoadBalancerCertificateInUse"
 	// ActionReconcile is the action of every event the controller raises.
 	ActionReconcile = "Reconcile"
 	// MaxEventNote is the longest event note, in bytes, the events API takes.
@@ -92,25 +101,36 @@ type ServiceReconciler struct {
 	// zero is reconcileTimeout.
 	HetznerTimeout time.Duration
 
-	mu     sync.Mutex
-	misses map[types.UID]misses
+	mu        sync.Mutex
+	histories map[types.UID]*history
 }
 
-// misses is what the reconciles in a row that left targets of a service
-// missing, or its managed certificate not issued, saw.
-type misses struct {
-	// targetRetries counts the reconciles in a row that left targets
-	// missing, refused how many the last of them left missing.
-	targetRetries, refused int
-	// certificateRetries counts the reconciles in a row that left the
-	// certificate not issued, failure why it last could not be.
-	certificateRetries int
-	failure            string
+// history is what the reconciles of a service saw that the next ones
+// need.
+type history struct {
+	// targetRetries and certificateRetries count the reconciles in a row
+	// that left targets refused and the managed certificate not issued.
+	targetRetries, certificateRetries int
+	// warned holds, by reason, the Warning of each condition that lasts:
+	// its note and when it was last raised.
+	warned map[string]warning
+	// announced are the managed domains whose pending certificate was
+	// announced; empty once it is issued.
+	announced string
+	// failed is whether the certificate for failedDomains counts as
+	// refused.
+	failed        bool
+	failedDomains string
 }
 
-// errBalancerStaysOpen marks the error of a service that has a balancer and
-// asks for source ranges.
-var errBalancerStaysOpen = errors.New("the balancer stays reachable from everywhere")
+type warning struct {
+	note string
+	at   time.Time
+}
+
+// errBalancerIgnoresRanges marks the error of a service that has a
+// balancer and asks for source ranges.
+var errBalancerIgnoresRanges = errors.New("the balancer ignores the source ranges")
 
 // Reconcile releases the balancer of a Service the controller owns and no
 // longer serves, and converges the balancer of a Service it serves.
@@ -182,10 +202,14 @@ func (r *ServiceReconciler) failed(ctx context.Context, svc *corev1.Service, err
 	return ctrl.Result{}, errors.New(r.redact(err.Error()))
 }
 
-// warn raises a Warning event about svc with note cut to the size the
-// events API takes.
 func (r *ServiceReconciler) warn(svc *corev1.Service, reason, note string) {
-	r.Recorder.Eventf(svc, nil, corev1.EventTypeWarning, reason, ActionReconcile, "%s", truncate(note, MaxEventNote))
+	r.event(svc, corev1.EventTypeWarning, reason, note)
+}
+
+// event raises an event about svc with note cut to the size the events API
+// takes.
+func (r *ServiceReconciler) event(svc *corev1.Service, eventType, reason, note string) {
+	r.Recorder.Eventf(svc, nil, eventType, reason, ActionReconcile, "%s", truncate(note, MaxEventNote))
 }
 
 // note is the event note for err: the error and what the user can do
@@ -201,8 +225,8 @@ func (r *ServiceReconciler) note(svc *corev1.Service, err error) string {
 			", otherwise set the " + annotations.Balancer + " annotation to give this service another name"
 	case errors.Is(err, hetzner.ErrBalancerUnrecognisableWithoutNodes):
 		note += "; it is recognised once the service has a target node"
-	case errors.Is(err, errBalancerStaysOpen):
-		note += "; the load balancer the service has stays reachable from everywhere and is no longer updated until the ranges are removed"
+	case errors.Is(err, errBalancerIgnoresRanges):
+		note += "; the load balancer the service has ignores the ranges and is no longer updated until they are removed"
 	}
 
 	return note
@@ -262,45 +286,110 @@ func truncate(text string, limit int) string {
 	return text[:cut]
 }
 
-// retry records one more reconcile of the service with uid that left
-// refused targets missing or its managed certificate not issued. It returns
-// how soon to try again: each of the two backs off on its own, from 30
-// seconds doubled for every reconcile in a row it lasted, at most the resync
-// interval, which a target or certificate Hetzner refuses for good would
-// otherwise turn into a request every 30 seconds, and the sooner wait wins.
-// It also reports whether the number of missing targets changed, and
-// whether the certificate's failure did.
-func (r *ServiceReconciler) retry(uid types.UID, result *hetzner.Result) (time.Duration, bool, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	if r.misses == nil {
-		r.misses = map[types.UID]misses{}
+// historyOf returns the history of the service with uid; the caller holds
+// mu.
+func (r *ServiceReconciler) historyOf(uid types.UID) *history {
+	if r.histories == nil {
+		r.histories = map[types.UID]*history{}
 	}
 
-	seen := r.misses[uid]
-	next := misses{}
+	seen, ok := r.histories[uid]
+	if !ok {
+		seen = &history{warned: map[string]warning{}}
+		r.histories[uid] = seen
+	}
+
+	return seen
+}
+
+// retry records a reconcile of the service seen describes and returns how
+// soon to try again. Refused targets and a certificate not issued each
+// back off on their own, from 30 seconds doubled for every reconcile in a
+// row they lasted, at most the resync interval, which a target or
+// certificate Hetzner refuses for good would otherwise turn into a request
+// every 30 seconds; the sooner wait wins.
+func (r *ServiceReconciler) retry(seen *history, result *hetzner.Result) time.Duration {
 	wait := r.Config.ResyncInterval
 
 	if result.TargetsRefused > 0 {
 		wait = min(wait, r.backoff(seen.targetRetries))
-		next.targetRetries, next.refused = seen.targetRetries+1, result.TargetsRefused
+		seen.targetRetries++
+	} else {
+		seen.targetRetries = 0
 	}
 
-	// The last failure stays while a retried issuance is pending again, so the
-	// same failure after it is no new one; it goes once the certificate is
-	// issued.
 	if result.CertificatePending {
 		wait = min(wait, r.backoff(seen.certificateRetries))
-		next.certificateRetries, next.failure = seen.certificateRetries+1, cmp.Or(result.CertificateFailed, seen.failure)
+		seen.certificateRetries++
+	} else {
+		seen.certificateRetries = 0
 	}
 
-	r.misses[uid] = next
+	return wait
+}
 
-	refusedChanged := result.TargetsRefused > 0 && result.TargetsRefused != seen.refused
-	failureChanged := result.CertificateFailed != "" && result.CertificateFailed != seen.failure
+// due returns, by reason, the Warnings to raise at now for notes: a note
+// that differs from the last one of its reason, or one whose last Warning
+// is a resync interval old. An empty note ends its condition, so the next
+// one is new; a reason notes lacks keeps what it had.
+func (seen *history) due(notes map[string]string, now time.Time, interval time.Duration) map[string]string {
+	raise := map[string]string{}
 
-	return wait, refusedChanged, failureChanged
+	for reason, note := range notes {
+		last, warned := seen.warned[reason]
+
+		switch {
+		case note == "":
+			delete(seen.warned, reason)
+		case warned && last.note == note && now.Sub(last.at) < interval:
+		default:
+			seen.warned[reason] = warning{note: note, at: now}
+			raise[reason] = note
+		}
+	}
+
+	return raise
+}
+
+// warnDue raises the Warnings of notes that due lets through at now.
+func (r *ServiceReconciler) warnDue(svc *corev1.Service, notes map[string]string, now time.Time) {
+	r.mu.Lock()
+	raise := r.historyOf(svc.UID).due(notes, now, r.Config.ResyncInterval)
+	r.mu.Unlock()
+
+	for _, reason := range slices.Sorted(maps.Keys(raise)) {
+		r.warn(svc, reason, raise[reason])
+	}
+}
+
+// announce reports whether the pending managed certificate for domains is
+// to be announced: once, unless it failed first, and again for other
+// domains or after it was issued.
+func (seen *history) announce(result *hetzner.Result, domains string) bool {
+	if !result.CertificatePending {
+		seen.announced = ""
+
+		return false
+	}
+
+	announce := result.CertificateFailed == "" && seen.announced != domains
+	seen.announced = domains
+
+	return announce
+}
+
+// refused reports whether the managed certificate for domains counts as
+// refused: from a refusal until it is issued or the domains change, a retry
+// pending after the refusal included.
+func (seen *history) refused(result *hetzner.Result, domains string) bool {
+	switch {
+	case result.CertificateFailed != "":
+		seen.failed, seen.failedDomains = true, domains
+	case !result.CertificatePending || seen.failedDomains != domains:
+		seen.failed = false
+	}
+
+	return seen.failed
 }
 
 // backoff is 30 seconds doubled for each of the retries before, at most the
@@ -318,12 +407,11 @@ func (r *ServiceReconciler) backoff(retries int) time.Duration {
 	return min(wait, r.Config.ResyncInterval)
 }
 
-// forgetMisses starts the backoff of the service with uid over.
-func (r *ServiceReconciler) forgetMisses(uid types.UID) {
+func (r *ServiceReconciler) forget(uid types.UID) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	delete(r.misses, uid)
+	delete(r.histories, uid)
 }
 
 // hetznerContext returns ctx bounded by the deadline of the Hetzner calls
