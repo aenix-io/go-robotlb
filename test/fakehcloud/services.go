@@ -45,13 +45,7 @@ func addService(balancer *schema.LoadBalancer, body []byte) *apiError {
 		ListenPort:      *req.ListenPort,
 		DestinationPort: *req.DestinationPort,
 		Proxyprotocol:   req.Proxyprotocol != nil && *req.Proxyprotocol,
-		HealthCheck: &schema.LoadBalancerServiceHealthCheck{
-			Protocol: protocolTCP,
-			Port:     *req.DestinationPort,
-			Interval: defaultInterval,
-			Timeout:  defaultTimeout,
-			Retries:  defaultRetries,
-		},
+		HealthCheck:     defaultHealthCheck(*req.DestinationPort),
 	}
 
 	if check := req.HealthCheck; check != nil {
@@ -124,6 +118,18 @@ func deleteService(balancer *schema.LoadBalancer, body []byte) *apiError {
 	balancer.Services = slices.Delete(balancer.Services, i, i+1)
 
 	return nil
+}
+
+// defaultHealthCheck is the check the API gives a service created
+// without one.
+func defaultHealthCheck(port int) *schema.LoadBalancerServiceHealthCheck {
+	return &schema.LoadBalancerServiceHealthCheck{
+		Protocol: protocolTCP,
+		Port:     port,
+		Interval: defaultInterval,
+		Timeout:  defaultTimeout,
+		Retries:  defaultRetries,
+	}
 }
 
 func applyHealthCheck(check *schema.LoadBalancerServiceHealthCheck, protocol *string, port, interval, timeout, retries *int) {

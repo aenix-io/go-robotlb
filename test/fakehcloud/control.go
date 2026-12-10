@@ -49,12 +49,13 @@ func (f *FaultSpec) Fault() Fault {
 }
 
 // Handler serves the API, and under ControlPrefix the endpoints a test in
-// another process drives the fake through:
+// another process drives the fake through. A body with a key the endpoint
+// does not know is refused with 400 json_error.
 //
 //	GET    /_fake/health      200
 //	POST   /_fake/balancers   a schema.LoadBalancer to seed, under a free ID; answers {"id": n}
 //	GET    /_fake/balancers   every balancer
-//	POST   /_fake/networks    {"name": ...}; answers {"id": n}
+//	POST   /_fake/networks    {"name": ...} with a name; answers {"id": n}
 //	POST   /_fake/types       {"name": ..., "maxTargets": n}; a new name, n of 1 or more
 //	POST   /_fake/faults      a FaultSpec with a status from 400 to 599
 //	POST   /_fake/actions     {"runningPolls": n}, as KeepActionsRunning
@@ -126,9 +127,18 @@ func (s *Server) seedNetwork(w http.ResponseWriter, r *http.Request) {
 	var seed struct {
 		Name string `json:"name"`
 	}
-	if decodeControl(w, r, &seed) {
-		writeJSON(w, http.StatusCreated, map[string]int64{idKey: s.AddNetwork(seed.Name)})
+	if !decodeControl(w, r, &seed) {
+		return
 	}
+
+	seeded, err := s.addNetwork(seed.Name)
+	if err != nil {
+		invalidInput("%v", err).write(w)
+
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]int64{idKey: seeded})
 }
 
 func (s *Server) seedType(w http.ResponseWriter, r *http.Request) {
@@ -156,8 +166,9 @@ func (s *Server) scriptFault(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if spec.Status < http.StatusBadRequest || spec.Status > maxErrorStatus || spec.Times < 0 {
-		invalidInput("a fault needs a status from 400 to 599 and times of 0 or more").write(w)
+	err := checkFault(spec.Status, spec.Times)
+	if err != nil {
+		invalidInput("%v", err).write(w)
 
 		return
 	}

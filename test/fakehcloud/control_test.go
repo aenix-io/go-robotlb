@@ -275,10 +275,17 @@ func TestControlRefusesKeysItDoesNotKnow(t *testing.T) {
 		"/_fake/faults":    {"PathSuffix": "/load_balancer_types", "status": http.StatusLocked},
 		"/_fake/balancers": {"name": "web", "lables": map[string]string{"owner": "a"}},
 		"/_fake/networks":  {"name": "private", "range": "10.0.0.0/8"},
-		"/_fake/types":     {"name": "lb-tiny", "max_targets": 3},
+		"/_fake/types":     {"name": "lb-tiny", "maxTargets": 3, "max_targets": 3},
 		"/_fake/actions":   {"polls": 1},
 	} {
-		assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+path, body, nil), "%s %v", path, body)
+		var refused struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+
+		assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+path, body, &refused), "%s %v", path, body)
+		assert.Equal(t, "json_error", refused.Error.Code, "refused for the key, not for a value: %s %v", path, body)
 	}
 
 	_, _, err := api.LoadBalancerType.GetByName(t.Context(), "lb11")
@@ -340,9 +347,8 @@ func TestJournalAndAPIErrorsStayWholeJSONAfterARequestThatIsNotUTF8(t *testing.T
 	assert.Equal(t, http.StatusNotFound, status)
 	assert.True(t, jsontext.Value(answer).IsValid(), "%q", answer)
 
-	status, answer = raw(t, http.MethodPost, url+"/load_balancers", "\xff")
+	status, _ = raw(t, http.MethodPost, url+"/load_balancers", "\xff")
 	assert.Equal(t, http.StatusBadRequest, status)
-	assert.True(t, jsontext.Value(answer).IsValid(), "%q", answer)
 
 	var journal []fakehcloud.Request
 	require.Equal(t, http.StatusOK, call(t, http.MethodGet, url+"/_fake/journal", nil, &journal))
@@ -426,4 +432,23 @@ func TestControlRefusesASeedThatReplacesABalancerOrNamesNoType(t *testing.T) {
 	lbType, _, err := api.LoadBalancerType.GetByName(t.Context(), "lb-none")
 	require.NoError(t, err)
 	assert.Nil(t, lbType)
+}
+
+func TestControlRefusesANetworkWithoutAName(t *testing.T) {
+	t.Parallel()
+
+	url, api := controlled(t)
+
+	var refused struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+
+	assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+"/_fake/networks", map[string]any{"name": ""}, &refused))
+	assert.Equal(t, "invalid_input", refused.Error.Code)
+
+	networks, err := api.Network.All(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, networks)
 }

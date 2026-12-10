@@ -7,6 +7,7 @@ package fakehcloud
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"io"
@@ -132,11 +133,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	request := Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Body: string(body), UserAgent: r.UserAgent()}
 
-	s.mu.Lock()
-	s.journal = append(s.journal, request)
-	fault := s.takeFault(request)
-	s.mu.Unlock()
-
+	fault := s.record(request)
 	if fault != nil {
 		maps.Copy(w.Header(), fault.Header)
 
@@ -157,11 +154,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-// Fail adds a fault; faults are tried in the order they were added.
+// Fail adds a fault; faults are tried in the order they were added. It
+// panics on negative Times and on a Status outside 400 to 599.
 func (s *Server) Fail(fault Fault) {
+	err := checkFault(fault.Status, fault.Times)
+	if err != nil {
+		panic(err)
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	fault.Header = fault.Header.Clone()
 	s.faults = append(s.faults, &fault)
 }
 
@@ -216,22 +220,24 @@ func (s *Server) AddType(name string, maxTargets int) error {
 }
 
 // AddNetwork adds a private network and returns its ID. Names need not be
-// unique, so a test can seed an ambiguous one.
+// unique, so a test can seed an ambiguous one, but it panics on an empty
+// name.
 func (s *Server) AddNetwork(name string) int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	id := s.newID()
-	s.networks = append(s.networks, schema.Network{ID: id, Name: name, IPRange: "10.0.0.0/16", Created: createdAt()})
+	id, err := s.addNetwork(name)
+	if err != nil {
+		panic(err)
+	}
 
 	return id
 }
 
-// AddBalancer seeds a copy of seed as is, without the API's checks, so a
-// test can set up states the API would refuse to create, such as two
-// balancers of one name. Zero fields get defaults: an ID, type lb11,
-// location hel1, round_robin, and a public interface with addresses. It
-// returns the ID, and panics when another balancer has the seed's ID.
+// AddBalancer seeds a copy of seed without the API's checks, so a test can
+// set up states the API would refuse to create, such as two balancers of
+// one name. Zero fields get defaults: an ID, type lb11, location hel1,
+// round_robin, a public interface with addresses, empty labels and the
+// creation time, and a service without a health check gets the one a
+// created service has. It returns the ID, and panics when another balancer
+// has the seed's ID.
 func (s *Server) AddBalancer(seed *schema.LoadBalancer) int64 {
 	id, err := s.addBalancer(seed)
 	if err != nil {
@@ -260,6 +266,20 @@ func (s *Server) Balancers() []schema.LoadBalancer {
 	defer s.mu.Unlock()
 
 	return s.sortedBalancers()
+}
+
+func (s *Server) addNetwork(name string) (int64, error) {
+	if name == "" {
+		return 0, errors.New("a network needs a name")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	id := s.newID()
+	s.networks = append(s.networks, schema.Network{ID: id, Name: name, IPRange: "10.0.0.0/16", Created: createdAt()})
+
+	return id, nil
 }
 
 func (s *Server) addBalancer(seed *schema.LoadBalancer) (int64, error) {
@@ -301,6 +321,13 @@ func (s *Server) addBalancer(seed *schema.LoadBalancer) (int64, error) {
 		balancer.Labels = map[string]string{}
 	}
 
+	for i := range balancer.Services {
+		svc := &balancer.Services[i]
+		if svc.HealthCheck == nil {
+			svc.HealthCheck = defaultHealthCheck(svc.DestinationPort)
+		}
+	}
+
 	if balancer.Created.IsZero() {
 		balancer.Created = createdAt()
 	}
@@ -308,6 +335,17 @@ func (s *Server) addBalancer(seed *schema.LoadBalancer) (int64, error) {
 	s.balancers[balancer.ID] = &balancer
 
 	return balancer.ID, nil
+}
+
+// record journals request and returns the fault that answers it, if any.
+// A matcher may panic, so the lock is released by defer.
+func (s *Server) record(request Request) *Fault {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.journal = append(s.journal, request)
+
+	return s.takeFault(request)
 }
 
 // caller holds mu.
@@ -337,7 +375,7 @@ func (s *Server) sortedBalancers() []schema.LoadBalancer {
 		all = append(all, clone(balancer))
 	}
 
-	slices.SortFunc(all, func(a, b schema.LoadBalancer) int { return int(a.ID - b.ID) })
+	slices.SortFunc(all, func(a, b schema.LoadBalancer) int { return cmp.Compare(a.ID, b.ID) })
 
 	return all
 }
@@ -458,6 +496,16 @@ func LabelSelectorTarget(selector string) schema.LoadBalancerTarget {
 		Type:          "label_selector",
 		LabelSelector: &schema.LoadBalancerTargetLabelSelector{Selector: selector},
 	}
+}
+
+// checkFault refuses a fault the API could not answer with: a status that
+// is not an error, or a negative number of times.
+func checkFault(status, times int) error {
+	if times < 0 || status < http.StatusBadRequest || status > maxErrorStatus {
+		return errors.Errorf("a fault needs a status from 400 to 599 and times of 0 or more, not status %d and times %d", status, times)
+	}
+
+	return nil
 }
 
 func createdAt() time.Time {
