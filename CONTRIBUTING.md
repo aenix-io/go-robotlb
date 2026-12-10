@@ -45,6 +45,7 @@ Before pushing, run the checks for the files you changed. Each command, or the w
 | `*.go`, `go.mod`, `go.sum` | `go.mod` and `go.sum` are tidy | `go mod tidy -diff` |
 | `docs/dev/contract.md`, `*_test.go`, `charts/robotlb/tests/*_test.yaml` | the contract check | `make check-contract` |
 | `*.go`, `go.mod`, `go.sum` | every test, the envtest suites included, against a control plane `setup-envtest` downloads | `make test-envtest` |
+| `*.go`, `go.mod`, `go.sum`, `charts/robotlb/**`, `test/e2e/**`, `Containerfile`, `Containerfile.fakehcloud`, `.containerignore` | the chart on a kind cluster against the fake Hetzner Cloud API, with both images built from the tree; needs docker, kubectl and helm | `make test-e2e` |
 | `hack/*.sh`, `charts/robotlb/**` | the `*_test.sh` next to each script | `make test-scripts` |
 | `hack/*.sh` | shellcheck | `shellcheck hack/*.sh` |
 | `charts/robotlb/**` | the helm-unittest suites | `make helm-test` |

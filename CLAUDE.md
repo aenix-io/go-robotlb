@@ -38,6 +38,9 @@ go test -run '^TestName$' ./internal/config/
 # Run every test including the envtest suites (downloads a control plane)
 make test-envtest
 
+# Run the end-to-end tests: the chart on kind against the fake Hetzner Cloud API
+make test-e2e
+
 # Check the contract catalogue against the tests
 make check-contract
 
@@ -67,6 +70,7 @@ make container
 | `internal/memo` | the fingerprint of each service's last successful reconcile, so an unchanged service costs no Hetzner request until its resync |
 | `test/fakehcloud` | in-memory Hetzner Cloud API for tests: a request journal, seeding, scripted faults, and a manual clock, also driven over HTTP under `/_fake/` |
 | `cmd/fakehcloud` | serves `test/fakehcloud` as its own process; image built from `Containerfile.fakehcloud` |
+| `test/e2e` | end-to-end tests with the `e2e` build tag: the chart on kind against `cmd/fakehcloud` in the same cluster, run through `make test-e2e` |
 
 ### Configuration
 
