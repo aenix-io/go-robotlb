@@ -47,7 +47,7 @@ func TestTypeDowngradeRemovesUnplannedIPTargetsFirstAndAddsMissingOnesAfter(t *t
 	t.Parallel()
 
 	h := newHarness(t)
-	h.fake.AddType("lb-tiny", 3)
+	require.NoError(t, h.fake.AddType("lb-tiny", 3))
 	id := h.fake.AddBalancer(owned("uid-1", targetsOf("198.51.100.1", "198.51.100.2", "198.51.100.4", "198.51.100.5", "192.0.2.10")...))
 
 	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
@@ -68,7 +68,7 @@ func TestTypeDowngradeBelowTheServerAndLabelSelectorTargetsFailsWithHetznersErro
 	t.Parallel()
 
 	h := newHarness(t)
-	h.fake.AddType("lb-tiny", 3)
+	require.NoError(t, h.fake.AddType("lb-tiny", 3))
 	kept := []schema.LoadBalancerTarget{
 		fakehcloud.ServerTarget(41),
 		fakehcloud.ServerTarget(42),
@@ -430,7 +430,7 @@ func TestTargetsAreSortedDeduplicatedAndCutToTheLimitOfTheWantedType(t *testing.
 	t.Parallel()
 
 	h := newHarness(t)
-	h.fake.AddType("lb-tiny", 3)
+	require.NoError(t, h.fake.AddType("lb-tiny", 3))
 	id := h.fake.AddBalancer(owned("uid-1"))
 
 	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
@@ -455,7 +455,7 @@ func TestServerAndLabelSelectorTargetsCountAgainstTheLimit(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	h.fake.AddType("lb-tiny", 3)
+	require.NoError(t, h.fake.AddType("lb-tiny", 3))
 	seed := owned("uid-1", fakehcloud.ServerTarget(42))
 	seed.LoadBalancerType = schema.LoadBalancerType{Name: "lb-tiny"}
 	id := h.fake.AddBalancer(seed)
@@ -478,7 +478,7 @@ func TestServerAndLabelSelectorTargetsFillingTheLimitLeaveNoRoomForIPTargets(t *
 	t.Parallel()
 
 	h := newHarness(t)
-	h.fake.AddType("lb-tiny", 3)
+	require.NoError(t, h.fake.AddType("lb-tiny", 3))
 	seed := owned("uid-1", fakehcloud.ServerTarget(41), fakehcloud.ServerTarget(42), fakehcloud.LabelSelectorTarget("role=edge"))
 	seed.LoadBalancerType = schema.LoadBalancerType{Name: "lb-tiny"}
 	h.fake.AddBalancer(seed)
@@ -495,7 +495,7 @@ func TestTypeDowngradeLeavesRoomForServerAndLabelSelectorTargets(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	h.fake.AddType("lb-tiny", 3)
+	require.NoError(t, h.fake.AddType("lb-tiny", 3))
 	servers := []schema.LoadBalancerTarget{fakehcloud.ServerTarget(42), fakehcloud.ServerTarget(43)}
 	id := h.fake.AddBalancer(owned("uid-1", append(slices.Clone(servers), targetsOf(nodes...)...)...))
 
@@ -515,7 +515,7 @@ func TestTargetsPastTheLimitStayTheSameFromOneReconcileToTheNext(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	h.fake.AddType("lb-tiny", 3)
+	require.NoError(t, h.fake.AddType("lb-tiny", 3))
 	h.fake.AddBalancer(owned("uid-1"))
 	all := []string{"198.51.100.5", "198.51.100.4", "198.51.100.3", "198.51.100.2", "198.51.100.1"}
 

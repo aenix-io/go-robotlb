@@ -7,6 +7,7 @@ package fakehcloud
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"io"
 	"maps"
@@ -18,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cockroachdb/errors"
 	"github.com/hetznercloud/hcloud-go/v2/hcloud/schema"
 )
 
@@ -102,7 +104,7 @@ func New() *Server {
 		name       string
 		maxTargets int
 	}{{defaultType, 25}, {"lb21", 75}, {"lb31", 150}} {
-		server.AddType(lbType.name, lbType.maxTargets)
+		server.types = append(server.types, schema.LoadBalancerType{ID: server.newID(), Name: lbType.name, MaxTargets: lbType.maxTargets})
 	}
 
 	server.mux.HandleFunc("GET /load_balancers", server.listBalancers)
@@ -194,12 +196,18 @@ func (s *Server) ResetJournal() {
 	s.journal = nil
 }
 
-// AddType adds a balancer type.
-func (s *Server) AddType(name string, maxTargets int) {
+// AddType adds a balancer type, or fails when one of that name exists.
+func (s *Server) AddType(name string, maxTargets int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if _, ok := s.typeByName(name); ok {
+		return errors.Errorf("a balancer type named %q exists", name)
+	}
+
 	s.types = append(s.types, schema.LoadBalancerType{ID: s.newID(), Name: name, MaxTargets: maxTargets})
+
+	return nil
 }
 
 // AddNetwork adds a private network and returns its ID. Names need not be
@@ -227,6 +235,8 @@ func (s *Server) AddBalancer(seed *schema.LoadBalancer) int64 {
 	if balancer.ID == 0 {
 		balancer.ID = s.newID()
 	}
+
+	s.nextID = max(s.nextID, balancer.ID)
 
 	if balancer.LoadBalancerType.Name == "" {
 		balancer.LoadBalancerType.Name = defaultType
@@ -471,7 +481,9 @@ func writePage[T any](w http.ResponseWriter, r *http.Request, key string, items 
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.MarshalWrite(w, body)
+	// A journalled path or body may hold bytes that are not UTF-8; they
+	// go out as U+FFFD instead of cutting the answer after its status.
+	_ = json.MarshalWrite(w, body, jsontext.AllowInvalidUTF8(true))
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
