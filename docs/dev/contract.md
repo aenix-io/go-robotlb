@@ -229,35 +229,35 @@ Tests: `TestPublicInterfaceIsOnByDefault`, `TestPublicInterfaceCanBeTurnedOffInA
 
 ### M-L4
 
-`robotlb/lb-protocol` is `tcp` (the default), `http` or `https` and applies to every listener. `robotlb/http-certificates` lists certificate IDs or names and `robotlb/http-managed-certificate-domains` lowercase DNS names, a leading `*.` allowed; both are comma-separated, spaces around an entry trimmed, and no entry empty. `robotlb/http-redirect-http` and `robotlb/http-sticky-sessions` are `true` or `false`, `robotlb/http-cookie-name` is an HTTP token and `robotlb/http-cookie-lifetime` a positive number of seconds. Without them a listener speaks TCP without certificates, redirect or sticky sessions.
+`robotlb/lb-protocol` is `tcp` (the default), `http` or `https` and applies to every listener. `robotlb/http-certificates` lists certificate IDs or names and `robotlb/http-managed-certificate-domains` lowercase DNS names, a leading `*.` allowed; both are comma-separated, spaces around an entry trimmed, and no entry empty. `robotlb/http-redirect-http` and `robotlb/http-sticky-sessions` are `true` or `false`, `robotlb/http-cookie-name` is an HTTP token and `robotlb/http-cookie-lifetime` a positive number of seconds. Without them a listener speaks TCP without certificates, redirect or sticky sessions. Each listener becomes a balancer service of that protocol: an `https` service terminates TLS with the certificates the service names by ID or name and may redirect HTTP to HTTPS, and `http` and `https` services may use sticky sessions with a cookie name and lifetime. A setting left empty means the API's default, so a service that matches gets no call and one that differs in any setting is updated. A certificate that does not exist is an error that names it before any change, and settings the API refuses, its limits included, are rejected before any request.
 
 Status: pending (the listeners stay TCP until the Hetzner layer gives a balancer service a protocol, certificates, redirect and sticky sessions and the controller maps these settings onto it)
 
-Tests: `TestListenerProtocolAnnotationIsTCPHTTPOrHTTPS`, `TestCertificatesAnnotationListsIDsOrNamesSeparatedByCommas`, `TestManagedCertificateDomainsAreDNSNamesOrWildcards`, `TestRedirectHTTPAnnotationIsExactlyTrueOrFalse`, `TestStickySessionsAnnotationIsExactlyTrueOrFalse`, `TestCookieNameAnnotationIsAToken`, `TestCookieLifetimeAnnotationIsAPositiveNumberOfSeconds`, `TestServiceWithoutAnnotationsTakesTheConfiguredDefaults`, `TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges`
+Tests: `TestListenerProtocolAnnotationIsTCPHTTPOrHTTPS`, `TestCertificatesAnnotationListsIDsOrNamesSeparatedByCommas`, `TestManagedCertificateDomainsAreDNSNamesOrWildcards`, `TestRedirectHTTPAnnotationIsExactlyTrueOrFalse`, `TestStickySessionsAnnotationIsExactlyTrueOrFalse`, `TestCookieNameAnnotationIsAToken`, `TestCookieLifetimeAnnotationIsAPositiveNumberOfSeconds`, `TestServiceWithoutAnnotationsTakesTheConfiguredDefaults`, `TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges`, `TestHTTPSServiceIsAddedWithItsCertificatesRedirectAndStickySessions`, `TestHTTPSServiceThatMatchesWithTheAPIsDefaultsGetsNoCall`, `TestEveryHTTPSettingThatDiffersIsUpdatedNeverDeletedOrAddedAgain`, `TestCertificateThatDoesNotExistIsAnErrorNamingItBeforeAnyChange`, `TestSpecsAPIWouldRefuseAreRejectedBeforeAnyRequest`, `TestSpecsAtTheAPIsLimitsAreAccepted`, `TestCertificateNamedByEveryListenerIsLookedUpOnce`
 
 ### M-L5
 
-`robotlb/lb-check-protocol` (`tcp`, `http` or `https`) replaces the automatic health check with one of each listener's node port over that protocol; it is how a service with PROXY protocol gets a TCP check. `robotlb/lb-check-path` starts with `/`, `robotlb/lb-check-domain` is a lowercase DNS name, `robotlb/lb-check-status-codes` lists codes of three digits or `?` separated by commas, and `robotlb/lb-check-tls` is `true` or `false`. Without any `robotlb/lb-check-*` annotation the automatic check is unchanged.
+`robotlb/lb-check-protocol` (`tcp`, `http` or `https`) replaces the automatic health check with one of each listener's node port over that protocol; it is how a service with PROXY protocol gets a TCP check. `robotlb/lb-check-path` starts with `/`, `robotlb/lb-check-domain` is a lowercase DNS name, `robotlb/lb-check-status-codes` lists codes of three digits or `?` separated by commas, and `robotlb/lb-check-tls` is `true` or `false`. Without any `robotlb/lb-check-*` annotation the automatic check is unchanged. An HTTP health check sends the domain, accepts the status codes, by default `2??` and `3??`, and speaks TLS for `https`, which the API has as an HTTP check with TLS; a check that differs in any of them is updated.
 
 Status: pending (the listeners keep the automatic check until the Hetzner layer gives a health check https, a domain, status codes and TLS and the controller maps the override onto it)
 
-Tests: `TestCheckProtocolAnnotationIsTCPHTTPOrHTTPS`, `TestCheckPathAnnotationStartsWithASlash`, `TestCheckDomainAnnotationIsADNSName`, `TestCheckStatusCodesAreThreeDigitsOrQuestionMarks`, `TestCheckTLSAnnotationIsExactlyTrueOrFalse`, `TestAutomaticHealthCheckIsUnchangedWithoutCheckAnnotations`, `TestServiceWithoutAnnotationsTakesTheConfiguredDefaults`, `TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges`
+Tests: `TestCheckProtocolAnnotationIsTCPHTTPOrHTTPS`, `TestCheckPathAnnotationStartsWithASlash`, `TestCheckDomainAnnotationIsADNSName`, `TestCheckStatusCodesAreThreeDigitsOrQuestionMarks`, `TestCheckTLSAnnotationIsExactlyTrueOrFalse`, `TestAutomaticHealthCheckIsUnchangedWithoutCheckAnnotations`, `TestServiceWithoutAnnotationsTakesTheConfiguredDefaults`, `TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges`, `TestHTTPSServiceIsAddedWithItsCertificatesRedirectAndStickySessions`, `TestEveryHTTPSettingThatDiffersIsUpdatedNeverDeletedOrAddedAgain`
 
 ### M-L6
 
-`robotlb/lb-primary-ipv4` and `robotlb/lb-primary-ipv6` name a Primary IP by its ID, a positive decimal, or by its name, which is not empty and has no spaces; a new balancer takes them. `robotlb/lb-ipv4-rdns` and `robotlb/lb-ipv6-rdns` are lowercase DNS names for the reverse DNS of the public addresses; without them the reverse DNS is left as it is.
+`robotlb/lb-primary-ipv4` and `robotlb/lb-primary-ipv6` name a Primary IP by its ID, a positive decimal, or by its name, which is not empty and has no spaces; a new balancer takes them. `robotlb/lb-ipv4-rdns` and `robotlb/lb-ipv6-rdns` are lowercase DNS names for the reverse DNS of the public addresses; without them the reverse DNS is left as it is. A Primary IP that does not exist, is assigned, is blocked, is of the other family, is bound to another location or network zone, or is wanted on a balancer without a public interface is an error that names it, before any change. An existing balancer keeps its addresses, and the reconcile reports the wanted Primary IPs it does not have. The reverse DNS of the public addresses is set when it differs from the name; without a public interface it is not touched.
 
 Status: pending (Hetzner layer: creation with the Primary IPs and the reverse DNS of the addresses)
 
-Tests: `TestPrimaryIPAnnotationsAreAnIDOrAName`, `TestRDNSAnnotationsAreDNSNames`, `TestServiceWithoutAnnotationsTakesTheConfiguredDefaults`, `TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges`
+Tests: `TestPrimaryIPAnnotationsAreAnIDOrAName`, `TestRDNSAnnotationsAreDNSNames`, `TestServiceWithoutAnnotationsTakesTheConfiguredDefaults`, `TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges`, `TestBalancerIsCreatedOnThePrimaryIPsGivenByNameOrID`, `TestPrimaryIPThatCannotBeUsedIsAnErrorNamingItBeforeAnyChange`, `TestExistingBalancerWithoutTheWantedPrimaryIPsIsReportedAndLeftAlone`, `TestExistingBalancerReportsAWantedPrimaryIPThatDoesNotExist`, `TestExistingBalancerOnTheWantedPrimaryIPsReportsNothing`, `TestReverseDNSOfThePublicAddressesIsSetOnce`, `TestEmptyReverseDNSLeavesItAsItIs`, `TestReverseDNSIsNotTouchedWithoutAPublicInterface`
 
 ### M-L7
 
-The settings tell a `robotlb/lb-location` annotation from the configured `default-lb-location`, even when both name the same location.
+The settings tell a `robotlb/lb-location` annotation from the configured `default-lb-location`, even when both name the same location. A new balancer is created in the location the service asks for, or, without one, in its network zone; with a Primary IP and no location it goes to the location of the Primary IP. An existing balancer is never moved.
 
 Status: pending (controller and Hetzner layer: where a balancer without the annotation is created)
 
-Tests: `TestLocationAnnotationIsToldApartFromTheConfiguredDefault`, `TestLocationTypeAndBalancerNameAnnotationsAreTakenVerbatim`
+Tests: `TestLocationAnnotationIsToldApartFromTheConfiguredDefault`, `TestLocationTypeAndBalancerNameAnnotationsAreTakenVerbatim`, `TestBalancerIsCreatedInTheNetworkZoneWhenNoLocationIsGiven`, `TestLocationWinsOverTheNetworkZone`, `TestBalancerInANetworkZoneGoesToTheLocationOfItsPrimaryIP`, `TestBalancerWithoutLocationOrNetworkZoneGoesToTheLocationOfItsPrimaryIP`, `TestPlacementOfAnExistingBalancerIsNeverChanged`
 
 ### M-L8
 
@@ -266,6 +266,14 @@ Tests: `TestLocationAnnotationIsToldApartFromTheConfiguredDefault`, `TestLocatio
 Status: pending (controller: the warning becomes an event)
 
 Tests: `TestClientIPSessionAffinityIsAcceptedWithAWarning`
+
+### M-L9
+
+An `https` service without certificates terminates TLS with the managed certificate for the service's domains. The certificate is labelled `robotlb/service-uid`, named after the balancer, and created when no certificate labelled for the service has those domains; the services take it once it is issued. Until then the reconcile reports it pending without failing; a failed issuance is reported with Hetzner's error and retried once per reconcile, never while an issuance runs. A certificate for other domains is replaced: the new one is created, the services move to it once it is issued, and then the old one is deleted. A release deletes the managed certificates labelled with the service.
+
+Status: pending (Hetzner layer: managed certificates; controller: the domains from the settings and the report as an event)
+
+Tests: `TestManagedCertificateIsCreatedLabelledAndNamedAfterTheBalancer`, `TestManagedCertificateIsMatchedByItsDomainsInAnyOrder`, `TestManagedCertificateForOtherDomainsGetsANameOfItsOwn`, `TestServiceWithoutManagedCertificateDomainsLooksUpNoManagedCertificate`, `TestHTTPSServiceWithoutHTTPOptionsUsesTheManagedCertificate`, `TestIssuedManagedCertificateIsPutOnTheHTTPSServicesAndReused`, `TestManagedCertificateForOtherDomainsIsReplacedOnceTheNewOneIsIssued`, `TestHTTPSServiceWaitingForTheManagedCertificateKeepsItsCertificatesAndTakesItsOtherSettings`, `TestRedirectIsTurnedOnWithTheCurrentCertificatesWhileTheManagedOneIsPending`, `TestHTTPSServiceIsNeitherAddedNorConvertedBeforeTheManagedCertificateIsIssued`, `TestFailedIssuanceIsReportedWithoutFailingTheReconcile`, `TestFailedIssuanceIsRetriedOncePerReconcileAndNeverWhileItRuns`, `TestRefusedManagedCertificateRequestIsReportedAndStopsNothingElse`, `TestReleaseDeletesOnlyTheManagedCertificatesLabelledWithTheService`, `TestReleaseFailsWhenTheManagedCertificatesCannotBeListed`
 
 ### N-L1
 
@@ -338,6 +346,38 @@ A service with `spec.loadBalancerSourceRanges`, or with a non-empty `service.bet
 Status: covered
 
 Tests: `TestLoadBalancerSourceRangesAreRefusedAsUnenforceable`, `TestSourceRangesAnnotationIsRefusedLikeTheSpecField`, `TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges`, `TestInvalidAnnotationsRaiseAnEventNamingTheKeysAndCallNoHetzner`
+
+### N-L10
+
+A Primary IP is never changed, unassigned or deleted: whether it outlives its deleted balancer is decided by its own `auto_delete`, which the controller never sets.
+
+Status: pending (Hetzner layer)
+
+Tests: `TestPrimaryIPsAreNeverChangedOrDeleted`
+
+### N-L11
+
+While a service of the balancer redirects HTTP to HTTPS, port 80, which the redirect holds, is never deleted as an unwanted service. A service on port 80 that the spec no longer wants is deleted, and a redirect that moves is turned off, before a redirect is turned on.
+
+Status: pending (Hetzner layer)
+
+Tests: `TestPort80OfARedirectToHTTPSIsNeverDeleted`, `TestPort80IsKeptWhileTheRedirectThatTakesItWaitsForTheManagedCertificate`, `TestPort80IsKeptWhileANewRedirectWaitsForTheManagedCertificate`, `TestRedirectIsTurnedOnWithTheCurrentCertificatesWhileTheManagedOneIsPending`, `TestTurningARedirectOnDeletesTheServiceOnPort80First`, `TestMovingTheRedirectTurnsItOffBeforeItIsTurnedOn`
+
+### N-L12
+
+A certificate that is not labelled with the service's UID is never deleted, and no certificate is deleted while a balancer of the service still uses it.
+
+Status: pending (Hetzner layer)
+
+Tests: `TestReleaseDeletesOnlyTheManagedCertificatesLabelledWithTheService`, `TestReleaseDeletesTheManagedCertificatesOnlyOnceEveryBalancerOfTheServiceIsGone`, `TestManagedCertificateForOtherDomainsIsReplacedOnceTheNewOneIsIssued`
+
+### N-L13
+
+No balancer is created, adopted or changed before the network, the private IP, the Primary IPs and the certificates the service asks for are known to be usable; a failing later step still reports the balancer, so that its address can be published.
+
+Status: pending (Hetzner layer)
+
+Tests: `TestNetworkOrPrivateIPThatCannotBeUsedMakesNoChangeBeforeTheBalancerExists`, `TestPrimaryIPThatCannotBeUsedIsAnErrorNamingItBeforeAnyChange`, `TestCertificateThatDoesNotExistIsAnErrorNamingItBeforeAnyChange`, `TestLookupThatFailsMakesNoChange`, `TestResultCarriesTheBalancerWhenALaterStepFails`
 
 ## H. Hetzner API budget and errors
 

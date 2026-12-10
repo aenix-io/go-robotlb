@@ -12,9 +12,9 @@ import (
 // updates those on wanted ports that differ, and adds the missing ones. A
 // service on a wanted port is never deleted and added again.
 func (c *Client) convergeServices(ctx context.Context, balancer *hcloud.LoadBalancer, services []Service) error {
-	wanted := make(map[int]Service, len(services))
-	for _, svc := range services {
-		wanted[svc.ListenPort] = svc
+	wanted := make(map[int]*Service, len(services))
+	for i := range services {
+		wanted[services[i].ListenPort] = &services[i]
 	}
 
 	present := map[int]bool{}
@@ -29,8 +29,8 @@ func (c *Client) convergeServices(ctx context.Context, balancer *hcloud.LoadBala
 		switch {
 		case !ok:
 			err = c.deleteService(ctx, balancer, existing.ListenPort)
-		case !matches(existing, &svc):
-			err = c.updateService(ctx, balancer, &svc)
+		case !matches(existing, svc):
+			err = c.updateService(ctx, balancer, svc)
 		}
 
 		if err != nil {
@@ -38,12 +38,12 @@ func (c *Client) convergeServices(ctx context.Context, balancer *hcloud.LoadBala
 		}
 	}
 
-	for _, svc := range services {
-		if present[svc.ListenPort] {
+	for i := range services {
+		if present[services[i].ListenPort] {
 			continue
 		}
 
-		err := c.addService(ctx, balancer, &svc)
+		err := c.addService(ctx, balancer, &services[i])
 		if err != nil {
 			return err
 		}
@@ -62,12 +62,13 @@ func check(spec *Spec) error {
 	}
 
 	seen := make(map[int]bool, len(spec.Services))
-	for _, svc := range spec.Services {
-		if seen[svc.ListenPort] {
-			return errors.Errorf("two services listen on port %d", svc.ListenPort)
+	for i := range spec.Services {
+		port := spec.Services[i].ListenPort
+		if seen[port] {
+			return errors.Errorf("two services listen on port %d", port)
 		}
 
-		seen[svc.ListenPort] = true
+		seen[port] = true
 	}
 
 	return nil

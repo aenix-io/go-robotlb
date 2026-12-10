@@ -55,24 +55,59 @@ const (
 	HealthCheckHTTP HealthCheckProtocol = "http"
 )
 
-// HealthCheck is the health check of one balancer service.
+// HealthCheck is the health check of one balancer service. An HTTPS check
+// is an HTTP one with TLS, as the API has it.
 type HealthCheck struct {
 	Protocol HealthCheckProtocol
 	Port     int
 	// Path is the HTTP path; empty for TCP.
-	Path     string
+	Path string
+	// HTTP is a stub.
+	HTTP     *HTTPCheck
 	Interval time.Duration
 	Timeout  time.Duration
 	Retries  int
 }
 
-// Service is one TCP port a balancer listens on and the node port it
-// forwards to.
+// HTTPCheck is a stub.
+type HTTPCheck struct {
+	Domain      string
+	StatusCodes []string
+	TLS         bool
+}
+
+// ServiceProtocol is what a balancer service speaks to clients.
+type ServiceProtocol string
+
+const (
+	// ServiceTCP forwards TCP connections; the empty protocol is TCP too.
+	ServiceTCP ServiceProtocol = "tcp"
+	// ServiceHTTP balances HTTP requests.
+	ServiceHTTP ServiceProtocol = "http"
+	// ServiceHTTPS terminates TLS and balances HTTP requests.
+	ServiceHTTPS ServiceProtocol = "https"
+)
+
+// Service is one port a balancer listens on and the node port it forwards
+// to.
 type Service struct {
+	// Protocol is a stub.
+	Protocol        ServiceProtocol
 	ListenPort      int
 	DestinationPort int
 	ProxyProtocol   bool
-	HealthCheck     HealthCheck
+	// HTTP is a stub.
+	HTTP        *HTTPOptions
+	HealthCheck HealthCheck
+}
+
+// HTTPOptions is a stub.
+type HTTPOptions struct {
+	Certificates   []string
+	RedirectHTTP   bool
+	StickySessions bool
+	CookieName     string
+	CookieLifetime time.Duration
 }
 
 // Spec is the balancer a service should have.
@@ -86,9 +121,21 @@ type Spec struct {
 	// carry and be adopted under; empty when there is none.
 	LegacyName string
 	// Location is used only to create the balancer.
-	Location  string
-	Type      string
-	Algorithm Algorithm
+	Location string
+	// NetworkZone is a stub.
+	NetworkZone string
+	// PrimaryIPv4 is a stub.
+	PrimaryIPv4 string
+	// PrimaryIPv6 is a stub.
+	PrimaryIPv6 string
+	// IPv4RDNS is a stub.
+	IPv4RDNS string
+	// IPv6RDNS is a stub.
+	IPv6RDNS string
+	// ManagedCertificateDomains is a stub.
+	ManagedCertificateDomains []string
+	Type                      string
+	Algorithm                 Algorithm
 	// PublicInterface is whether the balancer has a public interface;
 	// without one it needs Network.
 	PublicInterface bool
@@ -132,6 +179,12 @@ type Result struct {
 	// TargetsDropped is how many of the wanted IP targets the limit of the
 	// balancer type left out.
 	TargetsDropped int
+	// PrimaryIPsNotApplied is a stub.
+	PrimaryIPsNotApplied []string
+	// CertificatePending is a stub.
+	CertificatePending bool
+	// CertificateFailed is a stub.
+	CertificateFailed string
 }
 
 // Balancers is the Hetzner Cloud side of the controller. Its calls wait

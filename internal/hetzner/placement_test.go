@@ -1,0 +1,412 @@
+package hetzner_test
+
+import (
+	json "encoding/json/v2"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/hetznercloud/hcloud-go/v2/hcloud/schema"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/aenix-io/go-robotlb/internal/hetzner"
+	"github.com/aenix-io/go-robotlb/test/fakehcloud"
+)
+
+// createRequest returns the body of the one balancer create request.
+func createRequest(t *testing.T, h *harness) schema.LoadBalancerCreateRequest {
+	t.Helper()
+
+	var found []schema.LoadBalancerCreateRequest
+
+	for _, request := range h.fake.Mutations() {
+		if request.Method == http.MethodPost && request.Path == "/load_balancers" {
+			var body schema.LoadBalancerCreateRequest
+
+			require.NoError(t, json.Unmarshal([]byte(request.Body), &body))
+			found = append(found, body)
+		}
+	}
+
+	require.Len(t, found, 1, "create requests")
+
+	return found[0]
+}
+
+func TestBalancerIsCreatedInTheNetworkZoneWhenNoLocationIsGiven(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+		s.Location, s.NetworkZone = "", "us-east"
+	}))
+	require.NoError(t, err)
+
+	create := createRequest(t, h)
+	assert.Nil(t, create.Location)
+	require.NotNil(t, create.NetworkZone)
+	assert.Equal(t, "us-east", *create.NetworkZone)
+	assert.Equal(t, "ash", h.only(t).Location.Name)
+}
+
+func TestLocationWinsOverTheNetworkZone(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+		s.Location, s.NetworkZone = "nbg1", "us-east"
+	}))
+	require.NoError(t, err)
+
+	create := createRequest(t, h)
+	assert.Nil(t, create.NetworkZone)
+	require.NotNil(t, create.Location)
+	assert.Equal(t, "nbg1", *create.Location)
+}
+
+func TestPlacementOfAnExistingBalancerIsNeverChanged(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.AddBalancer(owned("uid-1", targetsOf(nodes...)...))
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+		s.Location, s.NetworkZone = "ash", "us-east"
+	}))
+	require.NoError(t, err)
+	assert.Empty(t, h.fake.Mutations())
+	assert.Equal(t, "hel1", h.only(t).Location.Name)
+}
+
+// primaryIPs seeds a free IPv4 Primary IP named edge-v4 and an IPv6 one
+// named edge-v6, both in location, and returns their IDs.
+func primaryIPs(h *harness, location string) (int64, int64) {
+	v4 := h.fake.AddPrimaryIP(&schema.PrimaryIP{Name: "edge-v4", IP: "198.51.100.40", Location: schema.Location{Name: location}})
+	v6 := h.fake.AddPrimaryIP(&schema.PrimaryIP{Name: "edge-v6", Type: "ipv6", IP: "2001:db8:40::1", Location: schema.Location{Name: location}})
+
+	return v4, v6
+}
+
+func TestBalancerIsCreatedOnThePrimaryIPsGivenByNameOrID(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	v4, v6 := primaryIPs(h, "hel1")
+
+	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+		s.PrimaryIPv4, s.PrimaryIPv6 = "edge-v4", strconv.FormatInt(v6, 10)
+	}))
+	require.NoError(t, err)
+
+	create := createRequest(t, h)
+	require.NotNil(t, create.PublicNet)
+	assert.Equal(t, v4, create.PublicNet.IPv4)
+	assert.Equal(t, v6, create.PublicNet.IPv6)
+	assert.Equal(t, "198.51.100.40", result.Balancer.IPv4)
+	assert.Equal(t, "2001:db8:40::1", result.Balancer.IPv6)
+	assert.Empty(t, result.PrimaryIPsNotApplied)
+
+	for _, family := range []string{"ipv4", "ipv6"} {
+		h := newHarness(t)
+		v4, v6 := primaryIPs(h, "hel1")
+
+		_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+			if family == "ipv4" {
+				s.PrimaryIPv4 = "edge-v4"
+			} else {
+				s.PrimaryIPv6 = "edge-v6"
+			}
+		}))
+		require.NoError(t, err, family)
+
+		create := createRequest(t, h)
+		require.NotNil(t, create.PublicNet, "the %s Primary IP alone was not taken", family)
+
+		if family == "ipv4" {
+			assert.Equal(t, v4, create.PublicNet.IPv4)
+		} else {
+			assert.Equal(t, v6, create.PublicNet.IPv6)
+		}
+	}
+}
+
+func TestBalancerInANetworkZoneGoesToTheLocationOfItsPrimaryIP(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	primaryIPs(h, "nbg1")
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+		s.Location, s.NetworkZone, s.PrimaryIPv4 = "", "eu-central", "edge-v4"
+	}))
+	require.NoError(t, err)
+
+	create := createRequest(t, h)
+	require.NotNil(t, create.Location)
+	assert.Equal(t, "nbg1", *create.Location)
+	assert.Equal(t, "nbg1", h.only(t).Location.Name)
+}
+
+func TestPrimaryIPThatCannotBeUsedIsAnErrorNamingItBeforeAnyChange(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		seed *schema.PrimaryIP
+		edit func(*hetzner.Spec)
+	}{
+		"missing":                 {nil, func(s *hetzner.Spec) { s.PrimaryIPv4 = "edge" }},
+		"assigned":                {&schema.PrimaryIP{Name: "edge", AssigneeID: new(int64(9)), AssigneeType: "server"}, func(s *hetzner.Spec) { s.PrimaryIPv4 = "edge" }},
+		"blocked":                 {&schema.PrimaryIP{Name: "edge", Blocked: true}, func(s *hetzner.Spec) { s.PrimaryIPv4 = "edge" }},
+		"of the other family":     {&schema.PrimaryIP{Name: "edge", Type: "ipv6"}, func(s *hetzner.Spec) { s.PrimaryIPv4 = "edge" }},
+		"in another location":     {&schema.PrimaryIP{Name: "edge", Location: schema.Location{Name: "fsn1"}}, func(s *hetzner.Spec) { s.PrimaryIPv4 = "edge" }},
+		"in another network zone": {&schema.PrimaryIP{Name: "edge", Location: schema.Location{Name: "ash"}}, func(s *hetzner.Spec) { s.Location, s.NetworkZone, s.PrimaryIPv4 = "", "eu-central", "edge" }},
+		"in another location than the IPv4 one": {&schema.PrimaryIP{Name: "edge", Type: "ipv6", Location: schema.Location{Name: "fsn1"}}, func(s *hetzner.Spec) {
+			s.Location, s.NetworkZone, s.PrimaryIPv4, s.PrimaryIPv6 = "", "eu-central", "edge-v4", "edge"
+		}},
+		"without a public interface": {&schema.PrimaryIP{Name: "edge"}, func(s *hetzner.Spec) {
+			s.PrimaryIPv4, s.PublicInterface, s.Network = "edge", false, "private"
+		}},
+	} {
+		h := newHarness(t)
+		h.fake.AddNetwork("private")
+		h.fake.AddPrimaryIP(&schema.PrimaryIP{Name: "edge-v4", IP: "198.51.100.40", Location: schema.Location{Name: "nbg1"}})
+
+		if tc.seed != nil {
+			h.fake.AddPrimaryIP(tc.seed)
+		}
+
+		_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", tc.edit))
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), `"edge"`, name)
+		assert.Empty(t, h.fake.Mutations(), name)
+	}
+}
+
+func TestExistingBalancerWithoutTheWantedPrimaryIPsIsReportedAndLeftAlone(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	primaryIPs(h, "hel1")
+	h.fake.AddBalancer(owned("uid-1", targetsOf(nodes...)...))
+
+	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+		s.PrimaryIPv4, s.PrimaryIPv6 = "edge-v4", "edge-v6"
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"edge-v4", "edge-v6"}, result.PrimaryIPsNotApplied)
+	assert.Empty(t, h.fake.Mutations())
+}
+
+func TestExistingBalancerReportsAWantedPrimaryIPThatDoesNotExist(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.AddBalancer(owned("uid-1", targetsOf(nodes...)...))
+
+	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) { s.PrimaryIPv4 = "gone" }))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gone"}, result.PrimaryIPsNotApplied)
+	assert.Empty(t, h.fake.Mutations())
+}
+
+func TestExistingBalancerOnTheWantedPrimaryIPsReportsNothing(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	primaryIPs(h, "hel1")
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+		s.PrimaryIPv4, s.PrimaryIPv6 = "edge-v4", "edge-v6"
+	}))
+	require.NoError(t, err)
+
+	h.fake.ResetJournal()
+
+	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+		s.PrimaryIPv4, s.PrimaryIPv6 = "edge-v4", "edge-v6"
+	}))
+	require.NoError(t, err)
+	assert.Empty(t, result.PrimaryIPsNotApplied)
+	assert.Empty(t, h.fake.Mutations())
+}
+
+func TestPrimaryIPsAreNeverChangedOrDeleted(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	v4, _ := primaryIPs(h, "hel1")
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) { s.PrimaryIPv4 = "edge-v4" }))
+	require.NoError(t, err)
+	require.NoError(t, h.client.Release(t.Context(), "uid-1"))
+
+	for _, request := range h.fake.Journal() {
+		if strings.HasPrefix(request.Path, "/primary_ips") {
+			assert.Equal(t, http.MethodGet, request.Method, "%s %s", request.Method, request.Path)
+		}
+	}
+
+	_, ok := h.fake.PrimaryIP(v4)
+	assert.True(t, ok, "the Primary IP went with the balancer")
+}
+
+func TestReverseDNSOfThePublicAddressesIsSetOnce(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	id := h.fake.AddBalancer(owned("uid-1", targetsOf(nodes...)...))
+	withRDNS := func(s *hetzner.Spec) { s.IPv4RDNS, s.IPv6RDNS = "web.example.com", "web6.example.com" }
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withRDNS))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"change_dns_ptr", "change_dns_ptr"}, commands(h.fake.Journal()))
+
+	balancer := h.balancer(t, id)
+	assert.Equal(t, "web.example.com", balancer.PublicNet.IPv4.DNSPtr)
+	assert.Equal(t, "web6.example.com", balancer.PublicNet.IPv6.DNSPtr)
+
+	h.fake.ResetJournal()
+
+	_, err = h.client.Reconcile(t.Context(), newSpec("uid-1", withRDNS))
+	require.NoError(t, err)
+	assert.Empty(t, h.fake.Mutations())
+}
+
+func TestEmptyReverseDNSLeavesItAsItIs(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	seed := owned("uid-1", targetsOf(nodes...)...)
+	seed.PublicNet = schema.LoadBalancerPublicNet{
+		Enabled: true,
+		IPv4:    schema.LoadBalancerPublicNetIPv4{IP: "203.0.113.9", DNSPtr: "set-by-hand.example.com"},
+		IPv6:    schema.LoadBalancerPublicNetIPv6{IP: "2001:db8::9", DNSPtr: "set-by-hand.example.com"},
+	}
+	h.fake.AddBalancer(seed)
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1"))
+	require.NoError(t, err)
+	assert.Empty(t, h.fake.Mutations())
+}
+
+func TestReverseDNSIsNotTouchedWithoutAPublicInterface(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	network := h.fake.AddNetwork("private")
+	privateBalancer(h, schema.LoadBalancerPrivateNet{Network: network, IP: "10.0.0.9"})
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", private("private", ""), func(s *hetzner.Spec) {
+		s.IPv4RDNS = "web.example.com"
+	}))
+	require.NoError(t, err)
+	assert.NotContains(t, commands(h.fake.Journal()), "change_dns_ptr")
+}
+
+func TestNetworkOrPrivateIPThatCannotBeUsedMakesNoChangeBeforeTheBalancerExists(t *testing.T) {
+	t.Parallel()
+
+	for name, edit := range map[string]func(*hetzner.Spec){
+		"missing network":          withNetwork("missing", ""),
+		"private IP outside it":    withNetwork("private", "192.0.2.10"),
+		"private IP that is not":   withNetwork("private", "ten"),
+		"private balancer missing": private("missing", ""),
+	} {
+		h := newHarness(t)
+		h.fake.AddNetwork("private")
+
+		_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", edit))
+		require.Error(t, err, name)
+		assert.Empty(t, h.fake.Mutations(), name)
+		assert.Empty(t, h.fake.Balancers(), name)
+	}
+}
+
+func TestResultCarriesTheBalancerWhenALaterStepFails(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.Fail(fault(http.MethodPost, "/actions/add_service", "invalid_input", http.StatusBadRequest, 0))
+
+	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1"))
+	require.Error(t, err)
+
+	balancer := h.only(t)
+	assert.Equal(t, balancer.ID, result.Balancer.ID)
+	assert.Equal(t, balancer.PublicNet.IPv4.IP, result.Balancer.IPv4)
+
+	for name, step := range map[string]func(*harness) (*hetzner.Spec, fakehcloud.Fault){
+		"updating a service": func(*harness) (*hetzner.Spec, fakehcloud.Fault) {
+			return newSpec("uid-1", withServices(tcpService(80, 30081))),
+				fault(http.MethodPost, "/actions/update_service", "invalid_input", http.StatusBadRequest, 0)
+		},
+		"deleting a service": func(*harness) (*hetzner.Spec, fakehcloud.Fault) {
+			return newSpec("uid-1", withServices(tcpService(8080, 30080))),
+				fault(http.MethodPost, "/actions/delete_service", "invalid_input", http.StatusBadRequest, 0)
+		},
+		"setting the reverse DNS": func(*harness) (*hetzner.Spec, fakehcloud.Fault) {
+			return newSpec("uid-1", func(s *hetzner.Spec) { s.IPv4RDNS = "web.example.com" }),
+				fault(http.MethodPost, "/actions/change_dns_ptr", "invalid_input", http.StatusBadRequest, 0)
+		},
+		"deleting a replaced certificate": func(h *harness) (*hetzner.Spec, fakehcloud.Fault) {
+			old := h.fake.AddCertificate(managed("uid-1", "web.shop-old", "completed", "old.example.com"))
+			h.fake.AddCertificate(managed("uid-1", "web.shop-new", "completed", "web.example.com"))
+
+			return newSpec("uid-1", withManagedCertificate("web.example.com")),
+				fault(http.MethodDelete, "/certificates/"+strconv.FormatInt(old, 10), "invalid_input", http.StatusBadRequest, 0)
+		},
+	} {
+		h := newHarness(t)
+		id := h.fake.AddBalancer(owned("uid-1", targetsOf(nodes...)...))
+		spec, failure := step(h)
+		h.fake.Fail(failure)
+
+		result, err := h.client.Reconcile(t.Context(), spec)
+		require.Error(t, err, name)
+		assert.Equal(t, id, result.Balancer.ID, name)
+	}
+}
+
+func TestBalancerWithoutLocationOrNetworkZoneGoesToTheLocationOfItsPrimaryIP(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	primaryIPs(h, "nbg1")
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+		s.Location, s.NetworkZone, s.PrimaryIPv4 = "", "", "edge-v4"
+	}))
+	require.NoError(t, err)
+
+	create := createRequest(t, h)
+	require.NotNil(t, create.Location)
+	assert.Equal(t, "nbg1", *create.Location)
+}
+
+func TestLookupThatFailsMakesNoChange(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		path string
+		edit func(*hetzner.Spec)
+	}{
+		"Primary IP":           {"/primary_ips", func(s *hetzner.Spec) { s.PrimaryIPv4 = "edge-v4" }},
+		"certificate by name":  {"/certificates", withServices(tcpService(80, 30080), httpsService("web-cert"))},
+		"managed certificates": {"/certificates", withManagedCertificate("web.example.com")},
+	} {
+		h := newHarness(t)
+		primaryIPs(h, "hel1")
+		h.fake.AddCertificate(&schema.Certificate{Name: "web-cert"})
+		h.fake.AddBalancer(owned("uid-1", targetsOf(nodes...)...))
+		h.fake.Fail(fault(http.MethodGet, tc.path, "forbidden", http.StatusForbidden, 0))
+
+		_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", tc.edit))
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "forbidden", name)
+		assert.Empty(t, h.fake.Mutations(), name)
+	}
+}
