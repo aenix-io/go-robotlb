@@ -2,6 +2,7 @@ package fakehcloud_test
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -228,4 +229,129 @@ func TestFakeRefusesToSeedABalancerOverAnother(t *testing.T) {
 	balancer, ok := fake.Balancer(id)
 	require.True(t, ok)
 	assert.Equal(t, "first", balancer.Name)
+}
+
+func TestFakeKeepsAFaultApartFromLaterChangesToItsHeader(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	header := http.Header{"Ratelimit-Limit": {"3600"}}
+	fake.Fail(fakehcloud.Fault{
+		Match:  fakehcloud.Call(http.MethodGet, "/load_balancer_types"),
+		Times:  1,
+		Status: http.StatusLocked,
+		Header: header,
+	})
+	header.Set("Ratelimit-Limit", "1")
+
+	_, resp, err := client(t, fake).LoadBalancerType.GetByName(t.Context(), "lb11")
+	require.Error(t, err)
+	assert.Equal(t, 3600, resp.Meta.Ratelimit.Limit)
+}
+
+func TestFakeRefusesAFaultWithNegativeTimesOrAStatusThatIsNotAnError(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+
+	for _, fault := range []fakehcloud.Fault{
+		{Times: -1, Status: http.StatusLocked},
+		{},
+		{Status: http.StatusOK},
+		{Status: 399},
+		{Status: 600},
+	} {
+		assert.PanicsWithError(t,
+			fmt.Sprintf("a fault needs a status from 400 to 599 and times of 0 or more, not status %d and times %d", fault.Status, fault.Times),
+			func() { fake.Fail(fault) }, "%+v", fault)
+	}
+
+	_, _, err := client(t, fake).LoadBalancerType.GetByName(t.Context(), "lb11")
+	require.NoError(t, err, "no refused fault was added")
+}
+
+// A panic in a caller's matcher fails its request without leaving the
+// fake locked.
+func TestFakeStaysUsableAfterAFaultMatcherPanics(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	fake.Fail(fakehcloud.Fault{Match: func(fakehcloud.Request) bool { panic("matcher") }, Status: http.StatusLocked})
+
+	_, _, err := client(t, fake).LoadBalancerType.GetByName(t.Context(), "lb11")
+	require.Error(t, err)
+
+	done := make(chan struct{})
+
+	go func() {
+		fake.Journal()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fake stayed locked after the matcher panicked")
+	}
+}
+
+func TestFakeRefusesANetworkWithoutAName(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+
+	assert.PanicsWithError(t, "a network needs a name", func() { fake.AddNetwork("") })
+
+	networks, err := client(t, fake).Network.All(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, networks)
+}
+
+func TestFakeListsBalancersByIDWhateverTheirDistance(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	fake.AddBalancer(&schema.LoadBalancer{ID: math.MaxInt64, Name: "last"})
+	fake.AddBalancer(&schema.LoadBalancer{ID: -1, Name: "first"})
+
+	// Balancers are kept in a map, so each call may start from either
+	// order; a hundred calls miss a wrong comparator about once in half a
+	// million runs.
+	for range 100 {
+		balancers := fake.Balancers()
+		require.Len(t, balancers, 2)
+		require.Equal(t, []int64{-1, math.MaxInt64}, []int64{balancers[0].ID, balancers[1].ID})
+	}
+}
+
+// The API reports a health check on every service; a seed without one
+// gets the default check a created service has.
+func TestFakeGivesASeededServiceWithoutAHealthCheckTheDefaultOne(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	id := fake.AddBalancer(&schema.LoadBalancer{
+		Name: "web",
+		Services: []schema.LoadBalancerService{
+			{Protocol: "tcp", ListenPort: 80, DestinationPort: 30080},
+			{
+				Protocol: "tcp", ListenPort: 443, DestinationPort: 30443,
+				HealthCheck: &schema.LoadBalancerServiceHealthCheck{Protocol: "tcp", Port: 30443, Interval: 5, Timeout: 3, Retries: 2},
+			},
+		},
+	})
+
+	_, _, err := client(t, fake).LoadBalancer.UpdateService(t.Context(), &hcloud.LoadBalancer{ID: id}, 80,
+		hcloud.LoadBalancerUpdateServiceOpts{HealthCheck: &hcloud.LoadBalancerUpdateServiceOptsHealthCheck{Retries: new(5)}})
+	require.NoError(t, err)
+
+	balancer, ok := fake.Balancer(id)
+	require.True(t, ok)
+	require.Len(t, balancer.Services, 2)
+	require.NotNil(t, balancer.Services[0].HealthCheck)
+	assert.Equal(t, "tcp", balancer.Services[0].HealthCheck.Protocol)
+	assert.Equal(t, 30080, balancer.Services[0].HealthCheck.Port)
+	assert.Equal(t, 5, balancer.Services[0].HealthCheck.Retries)
+	assert.Equal(t, &schema.LoadBalancerServiceHealthCheck{Protocol: "tcp", Port: 30443, Interval: 5, Timeout: 3, Retries: 2},
+		balancer.Services[1].HealthCheck, "a seeded check is kept")
 }
