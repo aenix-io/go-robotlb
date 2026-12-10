@@ -418,10 +418,17 @@ func (c *Client) Reconcile(ctx context.Context, spec *Spec) (Result, error) {
 // returns the others in the result. It tries each balancer and returns
 // the errors of those it could not delete, except that the rate limit
 // stops it at once.
-func (c *Client) Release(ctx context.Context, serviceUID string, _ func(addresses []string) error) (ReleaseResult, error) {
+func (c *Client) Release(ctx context.Context, serviceUID string, beforeDelete func(addresses []string) error) (ReleaseResult, error) {
 	balancers, err := c.owned(ctx, serviceUID)
 	if err != nil {
 		return ReleaseResult{}, err
+	}
+
+	if beforeDelete != nil {
+		err = beforeDelete(addresses(balancers))
+		if err != nil {
+			return ReleaseResult{}, err
+		}
 	}
 
 	var failed []error
