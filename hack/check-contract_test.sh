@@ -10,6 +10,9 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 guard="${script_dir}/check-contract.sh"
 
+# Each case sets what it needs; nothing comes from the caller.
+unset CONTRACT_BASE CONTRACT_STRICT
+
 fail=0
 
 # new_repo <contract>: a repo with the contract at docs/dev/contract.md and
@@ -101,6 +104,68 @@ check 1 "a Test function outside a _test.go file does not count" "${repo}" "M-X1
 repo="$(new_repo "${covered}")"
 git -C "${repo}" config submodule.recurse true
 check 0 "submodule.recurse in the git config does not break the lookup" "${repo}"
+
+# chart_repo <contract>: new_repo plus a helm-unittest suite with two cases,
+# one of them quoted.
+chart_repo() {
+  local repo
+  repo="$(new_repo "$1")"
+  mkdir -p "${repo}/charts/demo/tests"
+  printf 'suite: demo\ntests:\n  - it: renders no Secret\n    asserts: []\n  - it: "rejects two, three or more replicas"\n    asserts: []\n' \
+    > "${repo}/charts/demo/tests/demo_test.yaml"
+  git -C "${repo}" add --all
+  printf '%s' "${repo}"
+}
+
+check 0 "a chart test named by its suite file and its it: passes" \
+  "$(chart_repo "$(item N-X3 'Status: covered' 'Tests: `charts/demo/tests/demo_test.yaml: renders no Secret`')")"
+check 0 "a quoted it: name with a comma is matched without its quotes" \
+  "$(chart_repo "$(item N-X3 'Status: covered' 'Tests: `TestAlpha`, `charts/demo/tests/demo_test.yaml: rejects two, three or more replicas`')")"
+check 1 "a chart test that no suite declares fails" \
+  "$(chart_repo "$(item N-X3 'Status: covered' 'Tests: `charts/demo/tests/demo_test.yaml: renders a Secret`')")" \
+  "N-X3: lists charts/demo/tests/demo_test.yaml: renders a Secret,"
+check 1 "a chart test is matched whole, not as a prefix" \
+  "$(chart_repo "$(item N-X3 'Status: covered' 'Tests: `charts/demo/tests/demo_test.yaml: renders no`')")" \
+  "N-X3: lists charts/demo/tests/demo_test.yaml: renders no,"
+check 1 "a chart test is matched with its suite file" \
+  "$(chart_repo "$(item N-X3 'Status: covered' 'Tests: `charts/demo/tests/other_test.yaml: renders no Secret`')")" \
+  "N-X3: lists charts/demo/tests/other_test.yaml: renders no Secret,"
+
+# based_repo <contract at the base> <contract now>: a repo with the
+# second contract in the worktree and the tree of the first one in the
+# file base, which the cases pass as CONTRACT_BASE.
+based_repo() {
+  local repo
+  repo="$(chart_repo "$1")"
+  git -C "${repo}" write-tree > "${repo}/base"
+  printf '%s\n' "$2" > "${repo}/docs/dev/contract.md"
+  printf '%s' "${repo}"
+}
+
+# check_based <expected-exit> <label> <repo> [<text with BASE for the tree>]
+check_based() {
+  local base want="${4:-}"
+  base="$(cat "$3/base")"
+  CONTRACT_BASE="${base}" check "$1" "$2" "$3" "${want//BASE/${base:0:12}}"
+}
+
+chart_item="$(item N-X3 'Status: covered' 'Tests: `charts/demo/tests/demo_test.yaml: renders no Secret`')"
+alpha_only="$(item M-X1 'Status: covered' 'Tests: `TestAlpha`')"
+
+check_based 1 "a test listed at the base that still exists but no item lists now fails" \
+  "$(based_repo "${covered}" "${alpha_only}")" "TestAlphaBeta is listed at BASE"
+check_based 1 "a chart test listed at the base that no item lists now fails" \
+  "$(based_repo "${covered}"$'\n'"${chart_item}" "${covered}")" \
+  "charts/demo/tests/demo_test.yaml: renders no Secret is listed at BASE"
+check_based 0 "a test moved to another item passes" \
+  "$(based_repo "${covered}" "${alpha_only}"$'\n'"$(item N-X2 'Status: pending (phase 3)' 'Tests: `TestAlphaBeta`')")"
+repo="$(based_repo "${covered}" "${alpha_only}")"
+printf 'package pkg\n\nfunc TestAlpha(t *testing.T) {}\n' > "${repo}/pkg/pkg_test.go"
+check_based 0 "a test deleted together with its listing passes" "${repo}"
+check_based 0 "a test that was never listed is no concern" \
+  "$(based_repo "${alpha_only}" "${alpha_only}")"
+CONTRACT_BASE=no-such-ref check 1 "a base that git cannot resolve fails" "$(new_repo "${covered}")" \
+  "cannot read docs/dev/contract.md at no-such-ref"
 
 export CONTRACT_STRICT=1
 check 1 "strict mode fails on a pending item" "$(new_repo "${both}")" "pending items with CONTRACT_STRICT=1"

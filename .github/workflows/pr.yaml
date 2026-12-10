@@ -129,10 +129,8 @@ jobs:
           done
           exit "${missing}"
 
-      # pr-labels.yaml runs on pull_request_target and so loads the main
-      # branch copy of the module; the PR's own copy is tested here.
-      - name: Unit-test the PR labeller
-        run: node --test .github/scripts/pr-labels.test.js
+      - name: Unit-test the workflow scripts and the Renovate managers
+        run: node --test .github/scripts/*.test.js
 
   test:
     name: Unit Tests
@@ -183,11 +181,23 @@ jobs:
     steps:
       - name: Checkout PR code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The base commit has to be present to read the contract there.
+          fetch-depth: 0
+
+      # The chart packaging test runs helm; yq comes with the runner.
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          # renovate: datasource=github-releases depName=helm/helm
+          version: 'v4.3.3'
 
       - name: Test the check scripts
         run: make test-scripts
 
-      - name: Every contract item names tests that exist
+      - name: Every contract item names tests that exist, and none was dropped
+        env:
+          CONTRACT_BASE: ${{ github.event.pull_request.base.sha }}
         run: ./hack/check-contract.sh
 
   lint-chart:

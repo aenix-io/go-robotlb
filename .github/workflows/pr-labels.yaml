@@ -4,25 +4,19 @@ name: PR Labels
 # Conventional Commit title and the changed files. Logic lives in
 # .github/scripts/pr-labels.js (unit-tested via node --test); this
 # workflow is the thin wiring layer that fetches PR data and calls
-# github.rest.issues.addLabels.
+# github.rest.issues.addLabels. It never removes labels a human applied
+# (addLabels is additive).
 #
-# Trigger choice: pull_request_target so forks get labelled too.
-# Permissions kept minimal -- pull-requests:write only, no contents:write.
-# Never removes labels a human applied (addLabels is additive).
-#
-# Trigger note: `pull_request_target` checks out the BASE branch
-# (main), not the PR branch, for security. Consequence: edits to
-# THIS workflow file or to .github/scripts/pr-labels.js only take
-# effect AFTER the PR merges to main. The PR's own copy of the JS
-# module is unit-tested by the lint-workflows job in pr.yaml, which
-# IS triggered on `pull_request`.
-#
-# The `apply` step below loads the main-branch copy of pr-labels.js via
-# `require()`, which would throw if the module had a syntax error --
-# that's the only smoke check this workflow needs.
+# Trigger: pull_request, not pull_request_target. GitHub blocks
+# pull_request_target on public repositories unless an Actions event
+# policy allows it, and runs here ended in startup_failure. On
+# pull_request the token can write labels only for a branch of this
+# repository; a pull request from a fork gets read-only permissions, so
+# the job skips it, and a maintainer labels it through workflow_dispatch,
+# which runs the default branch copy with write access.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
     inputs:
@@ -43,6 +37,7 @@ concurrency:
 jobs:
   apply:
     name: Apply derived labels
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -70,7 +65,7 @@ jobs:
               return;
             }
 
-            // For pull_request_target events the PR title arrives in
+            // For pull_request events the PR title arrives in
             // the payload; only the workflow_dispatch path needs a
             // REST call to fetch it. Avoids the extra round-trip on
             // the common path.

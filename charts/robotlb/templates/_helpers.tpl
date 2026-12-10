@@ -63,7 +63,19 @@ A value left empty in a values file arrives as nil.
 {{- end }}
 {{- end }}
 
+{{/*
+"true" when leader election is on, empty otherwise. It reads a null
+leaderElection as off, so no template stops on a nil pointer before
+robotlb.validate refuses it with a message.
+*/}}
+{{- define "robotlb.leaderElect" -}}
+{{- if dig "enabled" false (.Values.leaderElection | default dict) }}true{{ end }}
+{{- end }}
+
 {{- define "robotlb.validate" -}}
+{{- if not (kindIs "map" .Values.leaderElection) }}
+{{- fail "leaderElection must be a map such as {enabled: false}" }}
+{{- end }}
 {{- $owned := dict
   "ROBOTLB_METRICS_BIND_ADDRESS" "metrics.port"
   "ROBOTLB_HEALTH_PROBE_BIND_ADDRESS" "probes.port"
@@ -76,7 +88,7 @@ A value left empty in a values file arrives as nil.
 {{- fail (printf "envs.%s is set by the chart from %s" $name $value) }}
 {{- end }}
 {{- end }}
-{{- if and (gt (int .Values.replicas) 1) (not .Values.leaderElection.enabled) }}
+{{- if and (gt (int .Values.replicas) 1) (not (include "robotlb.leaderElect" .)) }}
 {{- fail "replicas above 1 run several controllers on the same balancers; set leaderElection.enabled" }}
 {{- end }}
 {{- if eq (int .Values.metrics.port) (int .Values.probes.port) }}

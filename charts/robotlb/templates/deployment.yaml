@@ -9,7 +9,7 @@ metadata:
 spec:
   replicas: {{ .Values.replicas }}
   strategy:
-    {{- if .Values.leaderElection.enabled }}
+    {{- if include "robotlb.leaderElect" . }}
     type: RollingUpdate
     rollingUpdate:
       maxSurge: 25%
@@ -61,10 +61,10 @@ spec:
             - name: ROBOTLB_HEALTH_PROBE_BIND_ADDRESS
               value: ":{{ .Values.probes.port }}"
             - name: ROBOTLB_LEADER_ELECT
-              value: {{ .Values.leaderElection.enabled | default false | toString | quote }}
+              value: {{ eq (include "robotlb.leaderElect" .) "true" | toString | quote }}
             - name: ROBOTLB_LEADER_ELECTION_ID
               value: {{ include "robotlb.fullname" . | quote }}
-            {{- if .Values.leaderElection.enabled }}
+            {{- if include "robotlb.leaderElect" . }}
             - name: ROBOTLB_LEADER_ELECTION_NAMESPACE
               value: {{ .Release.Namespace | quote }}
             {{- end }}

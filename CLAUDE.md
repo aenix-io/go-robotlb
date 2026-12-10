@@ -9,7 +9,7 @@ Every feature/fix follows the gates below. No shortcuts: each gate must close be
 1. **Branch.** Create `feat/...`, `fix/...`, etc. from a freshly pulled `main`. Never work on `main` directly.
 2. **Contract first.** A change in behaviour starts in `docs/dev/contract.md`: a new or changed `M-` (must) or `N-` (must not) item, then a test that pins it.
 3. **TDD implementation.** Red → Green → Refactor, strictly. Write a failing test FIRST, run it, watch it fail by assertion (not by a compile error), then write the minimum code to pass. No implementation lands without a test that fails without it and passes with it.
-4. **Mutation proof for every `N-` item.** Disable the guard the item relies on, confirm `git diff` is non-empty and the code compiles, run the pinning test in isolation (`go test -run '^TestName$' ./pkg/`), see it fail, restore. The pull request body carries the table of mutation → failing test.
+4. **Mutation proof for every `N-` item.** Disable the guard the item relies on, confirm `git diff` is non-empty and the code compiles, run the pinning test in isolation (`go test -run '^TestName$' ./pkg/`, or `helm unittest --file tests/<suite>_test.yaml charts/robotlb` for a chart case), see it fail, restore. The pull request body carries the table of mutation → failing test.
 5. **Local CI gates.** Run every check from `Pull Request Guidelines → Local CI Checks` for the files you touched; everything must pass before the next step.
 6. **Double pre-merge review LGTM.** Run the pre-merge review pass against the branch until it returns LGTM twice in a row on the same pushed SHA. Any new commit resets the counter to zero.
 7. **Open PR as draft.** `gh pr create --draft` with the body filled per `.github/pull_request_template.md`. Wait for CI green.
@@ -65,7 +65,8 @@ make container
 | `internal/targets` | which nodes and addresses a balancer targets |
 | `internal/annotations` | the `robotlb/*` annotations and ports of a Service, read over the configured defaults into balancer settings |
 | `internal/memo` | the fingerprint of each service's last successful reconcile, so an unchanged service costs no Hetzner request until its resync |
-| `test/fakehcloud` | in-memory Hetzner Cloud API for tests: a request journal, seeding, scripted faults, and a manual clock |
+| `test/fakehcloud` | in-memory Hetzner Cloud API for tests: a request journal, seeding, scripted faults, and a manual clock, also driven over HTTP under `/_fake/` |
+| `cmd/fakehcloud` | serves `test/fakehcloud` as its own process; image built from `Containerfile.fakehcloud` |
 
 ### Configuration
 

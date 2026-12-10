@@ -65,6 +65,18 @@
     },
     {
       "customType": "regex",
+      "description": "Update the Python version actions/setup-python installs in GitHub Actions",
+      "matchStrings": [
+        "python-version:\\s*['\"]?(?<currentValue>[\\d.]+)['\"]?"
+      ],
+      "depNameTemplate": "python",
+      "datasourceTemplate": "python-version",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.*\\.ya?ml$/"
+      ]
+    },
+    {
+      "customType": "regex",
       "description": "Update digest-pinned tool images in GitHub Actions workflows; the tag and the digest move together",
       "matchStrings": [
         "# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\n\\s+[A-Z_]+_IMAGE=\"[^\"]+:(?<currentValue>[^\"@]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""

@@ -50,6 +50,16 @@ tests:
             value: "false"
           count: 1
 
+  # A null map drops the whole key with its defaults, and the chart
+  # would render with leader election silently off.
+  - it: rejects a null leaderElection with a message that names it
+    values:
+      - values/null-leader-election-map.yaml
+    asserts:
+      - template: deployment.yaml
+        failedTemplate:
+          errorMessage: "leaderElection must be a map such as {enabled: false}"
+
   - it: sets ROBOTLB_LEADER_ELECTION_ID to the release fullname with leader election off
     asserts:
       - template: deployment.yaml

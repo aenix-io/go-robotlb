@@ -17,7 +17,7 @@ ENVTEST_K8S_VERSION ?= 1.37.0
 SETUP_ENVTEST_VERSION ?= v0.25.3
 
 .PHONY: all build test test-race test-coverage test-envtest test-scripts lint lint-fix lint-md \
-        check-contract container ci-go helm-lint helm-test helm-schema helm-docs ci-helm check-deps help
+        check-contract container container-fakehcloud ci-go helm-lint helm-test helm-schema helm-docs ci-helm check-deps help
 
 all: build
 
@@ -45,11 +45,17 @@ test-envtest: ## Run every test, envtest suites included, against a local contro
 
 test-scripts: ## Run the tests of the hack/ scripts
 	./hack/check-contract_test.sh
+	./hack/package-chart_test.sh
 
 ##@ Contract
 
-check-contract: ## Check docs/dev/contract.md against the Go tests (CONTRACT_STRICT=1 fails on pending items)
-	./hack/check-contract.sh
+# The revision a test listed in the contract must stay listed against:
+# where the branch left main, so a branch behind main is not blamed for
+# what main added since. Empty skips that rule.
+CONTRACT_BASE ?= $(shell git merge-base HEAD origin/main 2>/dev/null)
+
+check-contract: ## Check docs/dev/contract.md against the tests (CONTRACT_STRICT=1 fails on pending items)
+	CONTRACT_BASE="$(CONTRACT_BASE)" ./hack/check-contract.sh
 
 ##@ Linting
 
@@ -86,10 +92,13 @@ helm-docs: ## Regenerate the chart README with the pinned helm-docs
 container: ## Build the container image
 	podman build --tag robotlb:dev --file Containerfile .
 
+container-fakehcloud: ## Build the image of the fake Hetzner Cloud API for end-to-end tests
+	podman build --tag fakehcloud:dev --file Containerfile.fakehcloud .
+
 ##@ CI
 
 ci-go: ## Run all Go CI gates (tests, contract check, lint)
-	go test -race ./... && ./hack/check-contract.sh && $(GOLANGCI_LINT)
+	go test -race ./... && CONTRACT_BASE="$(CONTRACT_BASE)" ./hack/check-contract.sh && $(GOLANGCI_LINT)
 
 ci-helm: helm-docs helm-test helm-lint helm-schema ## Run all chart CI gates (README up to date, tests, lint, schema)
 	git diff --exit-code $(CHART_PATH)/README.md

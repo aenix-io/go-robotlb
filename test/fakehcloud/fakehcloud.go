@@ -7,7 +7,7 @@ package fakehcloud
 
 import (
 	"bytes"
-	"encoding/json"
+	json "encoding/json/v2"
 	"io"
 	"maps"
 	"net/http"
@@ -23,11 +23,11 @@ import (
 
 // Request is one request the fake received.
 type Request struct {
-	Method    string
-	Path      string
-	Query     url.Values
-	Body      string
-	UserAgent string
+	Method    string     `json:"method"`
+	Path      string     `json:"path"`
+	Query     url.Values `json:"query"`
+	Body      string     `json:"body"`
+	UserAgent string     `json:"userAgent"`
 }
 
 // Mutating reports whether the request asks for a change.
@@ -471,15 +471,17 @@ func writePage[T any](w http.ResponseWriter, r *http.Request, key string, items 
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	_ = json.MarshalWrite(w, body)
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, schema.ErrorResponse{Error: schema.Error{Code: code, Message: message}})
 }
 
+// clone copies balancer through JSON. A copy keeps nil slices and maps
+// nil, where the API's own encoding writes [] and {}.
 func clone(balancer *schema.LoadBalancer) schema.LoadBalancer {
-	data, err := json.Marshal(balancer)
+	data, err := json.Marshal(balancer, json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true))
 	if err != nil {
 		panic(err)
 	}

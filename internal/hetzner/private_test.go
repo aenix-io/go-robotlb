@@ -1,7 +1,7 @@
 package hetzner_test
 
 import (
-	"encoding/json"
+	json "encoding/json/v2"
 	"net/http"
 	"strconv"
 	"strings"
