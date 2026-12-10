@@ -28,7 +28,7 @@ The controller checks its settings before it starts. When any is invalid it exit
 | `--default-lb-retries` | `ROBOTLB_DEFAULT_LB_RETRIES` | `3` | Health check retries, 1 to 5. |
 | `--default-lb-timeout` | `ROBOTLB_DEFAULT_LB_TIMEOUT` | `10` | Health check timeout in seconds, 1 to 60. |
 | `--default-lb-interval` | `ROBOTLB_DEFAULT_LB_INTERVAL` | `15` | Health check interval in seconds, 3 to 60. |
-| `--default-lb-location` | `ROBOTLB_DEFAULT_LB_LOCATION` | `hel1` | Hetzner Cloud location of new balancers. |
+| `--default-lb-location` | `ROBOTLB_DEFAULT_LB_LOCATION` | empty | Hetzner Cloud location of new balancers. Empty places a new balancer by its Primary IP or its network, else in `hel1`; see [placement](behaviour.md#placement). |
 | `--default-lb-type` | `ROBOTLB_DEFAULT_LB_TYPE` | `lb11` | Hetzner Cloud balancer type. |
 | `--default-lb-algorithm` | `ROBOTLB_DEFAULT_LB_ALGORITHM` | `least-connections` | Balancer algorithm: `round-robin` or `least-connections`. |
 | `--default-lb-proxy-mode-enabled` | `ROBOTLB_DEFAULT_LB_PROXY_MODE_ENABLED` | `false` | Send the PROXY protocol header to the targets. |
