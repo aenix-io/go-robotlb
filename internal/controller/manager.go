@@ -9,6 +9,7 @@ import (
 
 	"github.com/cockroachdb/errors"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
@@ -66,6 +67,11 @@ func Setup(mgr ctrl.Manager, cfg *config.Config, balancers hetzner.Balancers) er
 	}
 
 	return nil
+}
+
+// newBroadcaster returns the broadcaster of the controller's events.
+func newBroadcaster() record.EventBroadcaster {
+	return record.NewBroadcaster()
 }
 
 // NewBalancers returns the Hetzner Cloud client for cfg, which talks to the

@@ -505,6 +505,44 @@ func TestE2EOnlyTheLeaderReconciles(t *testing.T) {
 	assert.Empty(t, replicas[1-leader].Journal(), "the replica that is not the leader called Hetzner")
 }
 
+// warned waits until the API holds an event about the service name with
+// reason and a message that contains note.
+func (c *cluster) warned(t *testing.T, name, reason, note string) {
+	t.Helper()
+
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		var events corev1.EventList
+
+		require.NoError(collect, c.client.List(t.Context(), &events, client.InNamespace(c.namespace)))
+		assert.True(collect, slices.ContainsFunc(events.Items, func(e corev1.Event) bool {
+			return e.InvolvedObject.Name == name && e.Reason == reason && strings.Contains(e.Message, note)
+		}), "no %s event with %q among %d events", reason, note, len(events.Items))
+	}, timeout, tick)
+}
+
+func TestE2EChangedNoteOfALastingWarningReachesTheAPI(t *testing.T) {
+	c := newCluster(t)
+
+	for _, refused := range []string{"203.0.113.2", "203.0.113.3"} {
+		c.fake.Fail(fakehcloud.Fault{
+			Match: func(r fakehcloud.Request) bool {
+				return strings.HasSuffix(r.Path, "/actions/add_target") && strings.Contains(r.Body, `"`+refused+`"`)
+			},
+			Status: http.StatusForbidden,
+			Code:   "ip_not_owned",
+		})
+	}
+
+	c.addNode(t, "e2e-note-a", "203.0.113.1")
+	c.addNode(t, "e2e-note-b", "203.0.113.2")
+	c.addService(t, "web")
+	c.warned(t, "web", controller.ReasonTargetsMissing, "refused: 1;")
+
+	// A node joins: the service itself is untouched, and the count changes.
+	c.addNode(t, "e2e-note-c", "203.0.113.3")
+	c.warned(t, "web", controller.ReasonTargetsMissing, "refused: 2;")
+}
+
 func TestE2EServiceWithoutAPublicInterfaceGetsTheBalancersPrivateAddressInItsStatus(t *testing.T) {
 	c := newCluster(t)
 	c.fake.AddNetwork("vswitch")

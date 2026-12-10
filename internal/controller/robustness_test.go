@@ -2,6 +2,8 @@ package controller_test
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -9,6 +11,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -280,4 +284,56 @@ func TestTwoReconcilersShareTheServiceGaugesOfARegistry(t *testing.T) {
 	}
 
 	assert.Equal(t, 2.0, gauges(t, registry)["robotlb_balancers_managed"])
+}
+
+// eventSink keeps the events the broadcaster writes.
+type eventSink struct {
+	mu     sync.Mutex
+	events []corev1.Event
+}
+
+func (s *eventSink) Create(event *corev1.Event) (*corev1.Event, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.events = append(s.events, *event)
+
+	return event, nil
+}
+
+func (s *eventSink) Update(event *corev1.Event) (*corev1.Event, error) { return event, nil }
+
+func (s *eventSink) Patch(event *corev1.Event, _ []byte) (*corev1.Event, error) { return event, nil }
+
+func (s *eventSink) reasons() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	reasons := make([]string, 0, len(s.events))
+	for _, event := range s.events {
+		reasons = append(reasons, event.Reason)
+	}
+
+	return reasons
+}
+
+func TestEveryReasonOfAServiceHasItsOwnShareOfTheEventRateLimit(t *testing.T) {
+	t.Parallel()
+
+	sink := &eventSink{}
+	broadcaster := controller.NewBroadcaster()
+	t.Cleanup(broadcaster.Shutdown)
+	broadcaster.StartRecordingToSink(sink)
+
+	recorder := broadcaster.NewRecorder(scheme.Scheme, corev1.EventSource{Component: controller.RecorderName})
+	svc := lbService("web")
+
+	for refused := range 30 {
+		recorder.Eventf(svc, corev1.EventTypeWarning, controller.ReasonTargetsMissing, "targets the load balancer refused: %d", refused+1)
+	}
+
+	recorder.Event(svc, corev1.EventTypeWarning, controller.ReasonCertificateFailed, "the managed certificate cannot be issued")
+
+	assert.Eventually(t, func() bool { return slices.Contains(sink.reasons(), controller.ReasonCertificateFailed) },
+		5*time.Second, 10*time.Millisecond, "the warnings of one reason used up the allowance of another")
 }

@@ -78,10 +78,10 @@ func TestManagedCertificateIsTakenOnceIssuedAndItsWaitAnnouncedOnce(t *testing.T
 	fake.issue(t, certificate.ID, "completed")
 	converged(t, svc, func(c *assert.CollectT, b schema.LoadBalancer) { https(c, b, certificate.ID) })
 
-	// A repeated event would be counted in the series of the same one.
+	// A repeat of the same note is counted on the same event.
 	pending := events(t.Context(), t, svc, "LoadBalancerCertificatePending")
 	require.Len(t, pending, 1)
-	assert.Nil(t, pending[0].Series, "the wait was announced more than once")
+	assert.Equal(t, int32(1), pending[0].Count, "the wait was announced more than once")
 }
 
 func TestNewBalancerTakesItsPrimaryIP(t *testing.T) {
@@ -125,6 +125,7 @@ func TestServiceWithSourceRangesIsRefusedAndAServedOneKeepsItsBalancer(t *testin
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		failed := events(t.Context(), c, refused, syncFailed)
 		require.NotEmpty(c, failed)
+		assert.Equal(c, corev1.EventTypeWarning, failed[0].Type)
 		assert.Contains(c, failed[0].Message, "spec.loadBalancerSourceRanges")
 	}, waitFor, tick)
 
