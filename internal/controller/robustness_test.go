@@ -224,6 +224,48 @@ func TestServiceGaugesFollowTheReconciledServices(t *testing.T) {
 	}, gauges(t, registry), "a released service still counts")
 }
 
+func TestServiceCountsAsFailedFromARefusalUntilItsCertificateIsIssuedOrItsDomainsChange(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", managedDomains("a.example.com")))))
+	registry := prometheus.NewRegistry()
+	h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+
+	certificates := func() [2]float64 {
+		values := gauges(t, registry)
+
+		return [2]float64{values["robotlb_certificates_pending"], values["robotlb_certificates_failed"]}
+	}
+	pending, failed := [2]float64{1, 0}, [2]float64{0, 1}
+
+	h.balancers.result.CertificatePending = true
+	requeues(t, h, 1)
+	assert.Equal(t, pending, certificates())
+
+	h.balancers.result.CertificateFailed = "dns_zone_not_found"
+	requeues(t, h, 1)
+	assert.Equal(t, failed, certificates())
+
+	// The retry after the refusal is pending: still failed.
+	h.balancers.result.CertificateFailed = ""
+	requeues(t, h, 2)
+	assert.Equal(t, failed, certificates(), "a pending retry after a refusal counts as pending")
+
+	setManagedDomains(t, h, "b.example.com")
+	requeues(t, h, 1)
+	assert.Equal(t, pending, certificates(), "the refusal for other domains still counts")
+
+	h.balancers.result.CertificateFailed = "dns_zone_not_found"
+	requeues(t, h, 1)
+	h.balancers.result.CertificatePending, h.balancers.result.CertificateFailed = false, ""
+	requeues(t, h, 1)
+	assert.Equal(t, [2]float64{0, 0}, certificates(), "an issued certificate still counts")
+
+	h.balancers.result.CertificatePending = true
+	requeues(t, h, 1)
+	assert.Equal(t, pending, certificates(), "the refusal before the issue still counts")
+}
+
 func TestTwoReconcilersShareTheServiceGaugesOfARegistry(t *testing.T) {
 	t.Parallel()
 

@@ -59,6 +59,10 @@ type fakeBalancers struct {
 	result     hetzner.Result
 	err        error
 	releaseErr error
+	// addresses are what Release hands beforeDelete; releaseResult is what it
+	// answers.
+	addresses     []string
+	releaseResult hetzner.ReleaseResult
 	// beforeCall runs at the start of every mutating call.
 	beforeCall func()
 	// deadlines are how long each Reconcile and Release had left to run.
@@ -102,7 +106,9 @@ func (f *fakeBalancers) Reconcile(ctx context.Context, spec *hetzner.Spec) (hetz
 	return f.result, f.err
 }
 
-func (f *fakeBalancers) Release(ctx context.Context, serviceUID string) (hetzner.ReleaseResult, error) {
+// Release hands beforeDelete the addresses of the service's balancers, as
+// the client does, and records the delete once beforeDelete succeeds.
+func (f *fakeBalancers) Release(ctx context.Context, serviceUID string, beforeDelete func(addresses []string) error) (hetzner.ReleaseResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -112,9 +118,17 @@ func (f *fakeBalancers) Release(ctx context.Context, serviceUID string) (hetzner
 
 	f.deadline(ctx)
 	f.calls = append(f.calls, "release")
+
+	if beforeDelete != nil {
+		err := beforeDelete(f.addresses)
+		if err != nil {
+			return hetzner.ReleaseResult{}, err
+		}
+	}
+
 	f.releases = append(f.releases, serviceUID)
 
-	return hetzner.ReleaseResult{}, f.releaseErr
+	return f.releaseResult, f.releaseErr
 }
 
 func (f *fakeBalancers) MaxTargets(context.Context, string) (int, error) {

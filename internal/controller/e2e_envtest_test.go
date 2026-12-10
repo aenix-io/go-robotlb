@@ -446,6 +446,10 @@ func TestE2EServiceThatStopsBeingALoadBalancerIsReleased(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return len(c.fake.Balancers()) == 0 && !slices.Contains(c.service(t, "web").Finalizers, controller.Finalizer)
 	}, timeout, tick)
+
+	// The API server emptied the status with the type change and refuses
+	// ingress entries on a ClusterIP service, so the release left none.
+	assert.Empty(t, c.service(t, "web").Status.LoadBalancer.Ingress)
 }
 
 func TestE2EDeletingTheServiceRemovesTheBalancerThenTheFinalizer(t *testing.T) {

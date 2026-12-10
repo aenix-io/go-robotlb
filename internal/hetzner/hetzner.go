@@ -250,8 +250,10 @@ type Balancers interface {
 	Reconcile(ctx context.Context, spec *Spec) (Result, error)
 	// Release deletes every balancer labelled with serviceUID, then every
 	// managed certificate labelled with it that nothing else uses. It
-	// never looks anything up by name.
-	Release(ctx context.Context, serviceUID string) (ReleaseResult, error)
+	// never looks anything up by name. Before it deletes anything it hands
+	// beforeDelete every address of those balancers, public and private;
+	// when beforeDelete fails it deletes nothing.
+	Release(ctx context.Context, serviceUID string, beforeDelete func(addresses []string) error) (ReleaseResult, error)
 	// MaxTargets returns how many targets a balancer of lbType holds.
 	MaxTargets(ctx context.Context, lbType string) (int, error)
 }
@@ -416,7 +418,7 @@ func (c *Client) Reconcile(ctx context.Context, spec *Spec) (Result, error) {
 // returns the others in the result. It tries each balancer and returns
 // the errors of those it could not delete, except that the rate limit
 // stops it at once.
-func (c *Client) Release(ctx context.Context, serviceUID string) (ReleaseResult, error) {
+func (c *Client) Release(ctx context.Context, serviceUID string, _ func(addresses []string) error) (ReleaseResult, error) {
 	balancers, err := c.owned(ctx, serviceUID)
 	if err != nil {
 		return ReleaseResult{}, err

@@ -112,7 +112,9 @@ func TestPendingCertificateIsRetriedOnTheMissingTargetsCadenceWithoutTheMemo(t *
 func TestFailedCertificateWarnsOnFirstFailureAndWhenTheReasonChanges(t *testing.T) {
 	t.Parallel()
 
-	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	// Every retry here falls within the resync interval, which repeats a
+	// warning on its own.
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withArgs("--resync-interval=3600"))
 	h.balancers.result.CertificatePending = true
 	h.balancers.result.CertificateFailed = "DNS validation failed"
 
@@ -160,7 +162,7 @@ func TestServedServiceThatGainsSourceRangesKeepsItsBalancerAndIsToldSo(t *testin
 	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", withFinalizers(controller.Finalizer), withIngress("198.51.100.7"),
 		func(svc *corev1.Service) { svc.Spec.LoadBalancerSourceRanges = []string{"192.0.2.0/24"} }))))
 
-	e := requireFailed(t, h, "web", "spec.loadBalancerSourceRanges", "reachable from everywhere", "no longer updated")
+	e := requireFailed(t, h, "web", "spec.loadBalancerSourceRanges", "ignores the ranges", "no longer updated")
 	assert.Equal(t, corev1.EventTypeWarning, e.Type)
 	assert.Empty(t, h.balancers.Calls(), "the balancer was touched")
 	assert.Contains(t, h.service(t, "web").Finalizers, controller.Finalizer)
@@ -172,7 +174,7 @@ func TestServedServiceThatGainsSourceRangesKeepsItsBalancerAndIsToldSo(t *testin
 	} {
 		h := reconciledHarness(t, objects(threeNodes(), objs(svc)))
 		note := requireFailed(t, h, "web").Note
-		assert.NotContains(t, note, "reachable from everywhere", name)
+		assert.NotContains(t, note, "ignores the ranges", name)
 
 		if name == "a new service with ranges" {
 			assert.Contains(t, note, "spec.loadBalancerSourceRanges", name)
@@ -287,7 +289,7 @@ func TestNewServiceWithSourceRangesIsNeverToldOfABalancerItDoesNotHave(t *testin
 
 	for _, e := range requireEvents(t, h, controller.ReasonSyncFailed, 2) {
 		assert.Contains(t, e.Note, "spec.loadBalancerSourceRanges")
-		assert.NotContains(t, e.Note, "reachable from everywhere")
+		assert.NotContains(t, e.Note, "ignores the ranges")
 	}
 }
 

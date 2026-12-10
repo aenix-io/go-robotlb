@@ -54,7 +54,7 @@ func newHarness(t *testing.T) *harness {
 func (h *harness) release(t *testing.T, uid string) error {
 	t.Helper()
 
-	_, err := h.client.Release(t.Context(), uid)
+	_, err := h.client.Release(t.Context(), uid, nil)
 
 	return errors.WithStack(err)
 }

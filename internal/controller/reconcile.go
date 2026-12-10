@@ -297,7 +297,7 @@ func describePorts(ports []corev1.PortStatus) string {
 // release deletes the balancers of svc and gives the service up.
 func (r *ServiceReconciler) release(ctx context.Context, svc *corev1.Service) error {
 	hetznerCtx, cancel := r.hetznerContext(ctx)
-	_, err := r.Balancers.Release(hetznerCtx, string(svc.UID))
+	_, err := r.Balancers.Release(hetznerCtx, string(svc.UID), nil)
 
 	cancel()
 

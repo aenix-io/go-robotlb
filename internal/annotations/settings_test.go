@@ -3,6 +3,7 @@ package annotations_test
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,14 +118,14 @@ func TestCookieNameAnnotationIsAToken(t *testing.T) {
 	assertRejectedWith(t, stickyHTTP, annotations.HTTPCookieName, "ROUTE", "", "my route", "route;", "route=1", "(route)", "routé", "a,b", `"route"`)
 }
 
-func TestCookieLifetimeAnnotationIsAPositiveNumberOfSeconds(t *testing.T) {
+func TestCookieLifetimeAnnotationIsSecondsWithinTheAPIsLimits(t *testing.T) {
 	t.Parallel()
 
-	for value, want := range map[string]time.Duration{"1": time.Second, "300": 5 * time.Minute} {
+	for value, want := range map[string]time.Duration{"30": 30 * time.Second, "300": 5 * time.Minute} {
 		assert.Equal(t, want, parse(t, service(merged(stickyHTTP, map[string]string{annotations.HTTPCookieLifetime: value})), defaults()).HTTP.CookieLifetime, value)
 	}
 
-	assertRejectedWith(t, stickyHTTP, annotations.HTTPCookieLifetime, "300", "0", "-1", "", "5m", "1.5", "0x10", "99999999999")
+	assertRejectedWith(t, stickyHTTP, annotations.HTTPCookieLifetime, "300", "0", "-1", "1", "", "5m", "1.5", "0x10", "99999999999")
 }
 
 func TestHTTPSWithoutACertificateIsRejected(t *testing.T) {
@@ -589,4 +590,61 @@ func TestPausedAnnotationIsExactlyTrueOrFalse(t *testing.T) {
 	assert.Len(t, settings.Listeners, 1)
 
 	assertRejected(t, annotations.Paused, "false", "True", "TRUE", "1", "yes", "")
+}
+
+// atTheLimits are settings at the limits of the Hetzner Cloud API: the
+// cookie lifetime from 30 seconds to a day, a cookie name of 100
+// characters, a check path of 256, a check domain of 128 and 20 status
+// codes.
+func atTheLimits() map[string]string {
+	return merged(stickyHTTP, map[string]string{
+		annotations.HTTPCookieLifetime: "86400",
+		annotations.HTTPCookieName:     strings.Repeat("r", 100),
+		annotations.CheckProtocol:      "http",
+		annotations.CheckPath:          "/" + strings.Repeat("p", 255),
+		annotations.CheckDomain:        strings.Repeat("a", 63) + "." + strings.Repeat("b", 62) + ".c",
+		annotations.CheckStatusCodes:   strings.Repeat("200,", 19) + "200",
+	})
+}
+
+func TestAnnotationsAtTheAPIsLimitsAreAccepted(t *testing.T) {
+	t.Parallel()
+
+	limits := atTheLimits()
+	settings := parse(t, service(limits), defaults())
+
+	assert.Equal(t, 24*time.Hour, settings.HTTP.CookieLifetime)
+	assert.Len(t, settings.HTTP.CookieName, 100)
+	assert.Len(t, settings.HealthCheck.Path, 256)
+	assert.Len(t, settings.HealthCheck.Domain, 128)
+	assert.Len(t, settings.HealthCheck.StatusCodes, 20)
+
+	limits[annotations.HTTPCookieLifetime] = "30"
+	assert.Equal(t, 30*time.Second, parse(t, service(limits), defaults()).HTTP.CookieLifetime)
+}
+
+func TestAnnotationsBeyondTheAPIsLimitsAreRefusedNamingTheKey(t *testing.T) {
+	t.Parallel()
+
+	beyond := map[string]string{
+		annotations.HTTPCookieLifetime: "86401",
+		annotations.HTTPCookieName:     strings.Repeat("r", 101),
+		annotations.CheckPath:          "/" + strings.Repeat("p", 256),
+		annotations.CheckDomain:        strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + ".c",
+		annotations.CheckStatusCodes:   strings.Repeat("200,", 20) + "200",
+	}
+
+	for key, value := range beyond {
+		assertRejectedWith(t, atTheLimits(), key, atTheLimits()[key], value)
+	}
+
+	assertRejectedWith(t, atTheLimits(), annotations.HTTPCookieLifetime, "30", "29")
+
+	// They are refused together with the other invalid settings.
+	_, err := annotations.Parse(service(merged(atTheLimits(), beyond, map[string]string{annotations.Retries: "many"})), defaults())
+	require.Error(t, err)
+
+	for _, key := range append(slices.Collect(maps.Keys(beyond)), annotations.Retries) {
+		assert.Contains(t, err.Error(), key)
+	}
 }

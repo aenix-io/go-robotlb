@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cockroachdb/errors"
 	"github.com/hetznercloud/hcloud-go/v2/hcloud/schema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -215,7 +216,7 @@ func TestReleaseKeepsAManagedCertificateAnotherBalancerUsesAndSucceeds(t *testin
 	h.fake.AddBalancer(owned("uid-1"))
 	other := otherBalancer(h, shared)
 
-	result, err := h.client.Release(t.Context(), "uid-1")
+	result, err := h.client.Release(t.Context(), "uid-1", nil)
 	require.NoError(t, err, "a certificate in use elsewhere does not fail the release")
 	assert.Equal(t, []string{certificatePath(free)}, deletedCertificates(h))
 	assert.True(t, certificateExists(h, shared))
@@ -232,7 +233,7 @@ func TestReleaseKeepsAManagedCertificateHetznerReportsInUseAndSucceeds(t *testin
 	h.fake.AddBalancer(owned("uid-1"))
 	h.fake.Fail(fault(http.MethodDelete, certificatePath(busy), "resource_in_use", http.StatusUnprocessableEntity, 0))
 
-	result, err := h.client.Release(t.Context(), "uid-1")
+	result, err := h.client.Release(t.Context(), "uid-1", nil)
 	require.NoError(t, err)
 	assert.True(t, certificateExists(h, busy))
 	assert.False(t, certificateExists(h, free), "a certificate in use stopped the release of the others")
@@ -533,4 +534,73 @@ func TestRefusedManagedCertificateGivesTheSameReasonEveryTime(t *testing.T) {
 		assert.Contains(t, reasons[0], tc.says, name)
 		assert.Equal(t, reasons[0], reasons[1], name)
 	}
+}
+
+// addressesOf lists every address of the balancers the fake holds,
+// public and private, sorted.
+func addressesOf(h *harness) []string {
+	var addresses []string
+
+	for _, balancer := range h.fake.Balancers() {
+		if balancer.PublicNet.IPv4.IP != "" {
+			addresses = append(addresses, balancer.PublicNet.IPv4.IP)
+		}
+
+		if balancer.PublicNet.IPv6.IP != "" {
+			addresses = append(addresses, balancer.PublicNet.IPv6.IP)
+		}
+
+		for _, private := range balancer.PrivateNet {
+			addresses = append(addresses, private.IP)
+		}
+	}
+
+	slices.Sort(addresses)
+
+	return addresses
+}
+
+func TestReleaseHandsEveryAddressToTheHookBeforeAnyDelete(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.AddBalancer(owned("uid-1"))
+
+	private := owned("uid-1")
+	private.Name = "web"
+	private.PrivateNet = []schema.LoadBalancerPrivateNet{
+		{Network: h.fake.AddNetwork("private"), IP: "10.0.0.5"},
+		{Network: h.fake.AddNetwork("backup"), IP: "10.1.0.5"},
+	}
+	h.fake.AddBalancer(private)
+
+	want := addressesOf(h)
+	require.Subset(t, want, []string{"10.0.0.5", "10.1.0.5"})
+
+	var handed []string
+
+	_, err := h.client.Release(t.Context(), "uid-1", func(addresses []string) error {
+		require.Empty(t, h.fake.Mutations(), "a balancer was deleted before the hook")
+
+		handed = slices.Sorted(slices.Values(addresses))
+
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, want, handed)
+	assert.Empty(t, h.fake.Balancers())
+}
+
+func TestReleaseWhoseHookFailsDeletesNothing(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.fake.AddBalancer(owned("uid-1"))
+	before := h.fake.Balancers()
+
+	_, err := h.client.Release(t.Context(), "uid-1", func([]string) error { return errors.New("status patch refused") })
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "status patch refused")
+	assert.Empty(t, h.fake.Mutations())
+	assert.Equal(t, before, h.fake.Balancers())
 }
