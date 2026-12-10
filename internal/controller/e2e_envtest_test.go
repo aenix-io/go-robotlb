@@ -79,7 +79,7 @@ func startController(t *testing.T, namespace string, args ...string) *fakehcloud
 	t.Cleanup(server.Close)
 
 	// The endpoints are off unless args turn them on: the last flag wins.
-	cfg := testConfig(t, append([]string{"--metrics-bind-address=0", "--health-probe-bind-address=0"}, args...)...)
+	cfg := testConfig(t, append([]string{"--metrics-bind-address=0", "--health-probe-bind-address=0", "--hcloud-endpoint=" + server.URL}, args...)...)
 	options := controller.ManagerOptions(cfg)
 	options.Controller.SkipNameValidation = new(true)
 	options.Cache = cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}}}
@@ -87,7 +87,7 @@ func startController(t *testing.T, namespace string, args ...string) *fakehcloud
 	mgr, err := ctrl.NewManager(apiServer, options)
 	require.NoError(t, err)
 
-	balancers := controller.NewBalancers(cfg, hetzner.WithEndpoint(server.URL), hetzner.WithClock(fakehcloud.NewClock(time.Now())))
+	balancers := controller.NewBalancers(cfg, hetzner.WithClock(fakehcloud.NewClock(time.Now())))
 	require.NoError(t, controller.Setup(mgr, cfg, balancers))
 
 	ctx, cancel := context.WithCancel(context.Background())

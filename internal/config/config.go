@@ -7,6 +7,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -59,7 +60,7 @@ func (Secret) MarshalText() ([]byte, error) { return []byte(redacted), nil }
 // Config is the validated controller configuration.
 type Config struct {
 	HCloudToken Secret
-	// HCloudEndpoint is a stub.
+	// HCloudEndpoint is the Hetzner Cloud API URL; empty is the public API.
 	HCloudEndpoint            string
 	ClusterName               string
 	DefaultNetwork            string
@@ -91,6 +92,7 @@ type Config struct {
 
 const (
 	keyHCloudToken             = "hcloud-token"
+	keyHCloudEndpoint          = "hcloud-endpoint"
 	keyClusterName             = "cluster-name"
 	keyDefaultNetwork          = "default-network"
 	keyDynamicNodeSelector     = "dynamic-node-selector"
@@ -129,6 +131,7 @@ func Bind(flags *pflag.FlagSet) (*viper.Viper, error) {
 	// Integers are string flags: pflag's own integer flags parse "010" as
 	// octal, and Load parses every setting the same way, flag or variable.
 	flags.String(keyHCloudToken, "", "Hetzner Cloud API token (required)")
+	flags.String(keyHCloudEndpoint, "", "Hetzner Cloud API base URL for tests and API mirrors: http or https, without credentials, query or fragment; http sends the API token unencrypted; empty is the public API")
 	flags.String(keyClusterName, "", "DNS label put in front of default balancer names, for clusters that share a Hetzner project")
 	flags.String(keyDefaultNetwork, "", "private network to attach balancers to when the service names none")
 	flags.Bool(keyDynamicNodeSelector, true, "pick target nodes by the service's external traffic policy; false picks them by the robotlb/node-selector annotation alone")
@@ -176,6 +179,7 @@ func Load(settings *viper.Viper) (*Config, error) {
 
 	cfg := &Config{
 		HCloudToken:               Secret(r.required(keyHCloudToken)),
+		HCloudEndpoint:            r.endpoint(keyHCloudEndpoint),
 		ClusterName:               r.clusterName(),
 		DefaultNetwork:            settings.GetString(keyDefaultNetwork),
 		DynamicNodeSelector:       r.boolean(keyDynamicNodeSelector),
@@ -292,6 +296,26 @@ func (r *reader) integer(key string, low, high int) int {
 
 func (r *reader) seconds(key string, low, high time.Duration) time.Duration {
 	return time.Duration(r.integer(key, int(low/time.Second), int(high/time.Second))) * time.Second
+}
+
+// endpoint reads an http or https URL that paths can be appended to: no
+// query and no fragment. It refuses credentials and never echoes the value,
+// which could carry them, into the error.
+func (r *reader) endpoint(key string) string {
+	raw := r.settings.GetString(key)
+	if raw == "" {
+		return ""
+	}
+
+	// The client appends request paths to the URL, so even an empty query or
+	// fragment would swallow them.
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" ||
+		parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || strings.Contains(raw, "#") {
+		r.reject(key, errors.New("is not an http or https URL with a host and without credentials, query or fragment"))
+	}
+
+	return raw
 }
 
 // An empty cluster name is none.

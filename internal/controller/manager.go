@@ -67,11 +67,14 @@ func Setup(mgr ctrl.Manager, cfg *config.Config, balancers hetzner.Balancers) er
 	return nil
 }
 
-// NewBalancers returns the Hetzner Cloud client for cfg, which logs to the
-// default logger and counts its requests in the manager's metrics; opts
-// come last and override.
+// NewBalancers returns the Hetzner Cloud client for cfg, which talks to the
+// configured endpoint, logs to the default logger and counts its requests
+// in the manager's metrics; opts come last and override.
 func NewBalancers(cfg *config.Config, opts ...hetzner.Option) *hetzner.Client {
 	defaults := []hetzner.Option{hetzner.WithLogger(slog.Default()), hetzner.WithMetrics(metrics.Registry)}
+	if cfg.HCloudEndpoint != "" {
+		defaults = append(defaults, hetzner.WithEndpoint(cfg.HCloudEndpoint))
+	}
 
 	return hetzner.New(string(cfg.HCloudToken), slices.Concat(defaults, opts)...)
 }
