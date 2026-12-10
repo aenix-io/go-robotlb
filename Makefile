@@ -17,7 +17,7 @@ ENVTEST_K8S_VERSION ?= 1.37.0
 SETUP_ENVTEST_VERSION ?= v0.25.3
 
 .PHONY: all build test test-race test-coverage test-envtest test-scripts lint lint-fix lint-md \
-        check-contract container ci-go helm-lint helm-test helm-schema helm-docs ci-helm check-deps help
+        check-contract container container-fakehcloud ci-go helm-lint helm-test helm-schema helm-docs ci-helm check-deps help
 
 all: build
 
@@ -90,6 +90,9 @@ helm-docs: ## Regenerate the chart README with the pinned helm-docs
 
 container: ## Build the container image
 	podman build --tag robotlb:dev --file Containerfile .
+
+container-fakehcloud: ## Build the image of the fake Hetzner Cloud API for end-to-end tests
+	podman build --tag fakehcloud:dev --file Containerfile.fakehcloud .
 
 ##@ CI
 
