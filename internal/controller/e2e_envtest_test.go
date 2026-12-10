@@ -5,6 +5,7 @@ package controller_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
+	"github.com/aenix-io/go-robotlb/internal/annotations"
 	"github.com/aenix-io/go-robotlb/internal/controller"
 	"github.com/aenix-io/go-robotlb/internal/hetzner"
 	"github.com/aenix-io/go-robotlb/test/fakehcloud"
@@ -76,17 +78,16 @@ func startController(t *testing.T, namespace string, args ...string) *fakehcloud
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 
-	cfg := testConfig(t, args...)
+	// The endpoints are off unless args turn them on: the last flag wins.
+	cfg := testConfig(t, append([]string{"--metrics-bind-address=0", "--health-probe-bind-address=0"}, args...)...)
 	options := controller.ManagerOptions(cfg)
-	options.Metrics.BindAddress = "0"
-	options.HealthProbeBindAddress = "0"
 	options.Controller.SkipNameValidation = new(true)
 	options.Cache = cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}}}
 
 	mgr, err := ctrl.NewManager(apiServer, options)
 	require.NoError(t, err)
 
-	balancers := hetzner.New(token, hetzner.WithEndpoint(server.URL), hetzner.WithClock(fakehcloud.NewClock(time.Now())))
+	balancers := controller.NewBalancers(cfg, hetzner.WithEndpoint(server.URL), hetzner.WithClock(fakehcloud.NewClock(time.Now())))
 	require.NoError(t, controller.Setup(mgr, cfg, balancers))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -249,7 +250,8 @@ func TestE2EServiceGetsABalancerTheFinalizerAndAStatus(t *testing.T) {
 	c.addNode(t, "e2e-basic-a", "203.0.113.1")
 	c.addNode(t, "e2e-basic-b", "203.0.113.2")
 	c.addService(t, "web")
-	c.converged(t, "web", "203.0.113.1", "203.0.113.2")
+	lb := c.converged(t, "web", "203.0.113.1", "203.0.113.2")
+	assert.True(t, lb.PublicNet.Enabled, "a service without annotations got a balancer without a public interface")
 }
 
 func TestE2EServiceOfAnotherClassMakesNoRequest(t *testing.T) {
@@ -463,4 +465,49 @@ func TestE2EOnlyTheLeaderReconciles(t *testing.T) {
 	c.converged(t, "web", "203.0.113.1")
 	time.Sleep(settle)
 	assert.Empty(t, replicas[1-leader].Journal(), "the replica that is not the leader called Hetzner")
+}
+
+func TestE2EServiceWithoutAPublicInterfaceGetsTheBalancersPrivateAddressInItsStatus(t *testing.T) {
+	c := newCluster(t)
+	c.fake.AddNetwork("vswitch")
+	c.addNode(t, "e2e-private-a", "203.0.113.1")
+	c.updateNode(t, "e2e-private-a", func(n *corev1.Node) {
+		n.Status.Addresses = append(n.Status.Addresses, corev1.NodeAddress{Type: corev1.NodeInternalIP, Address: "10.0.0.21"})
+	}, true)
+	c.addService(t, "web", withAnnotations(annotations.PublicInterface, "false", annotations.Network, "vswitch"))
+
+	var lb schema.LoadBalancer
+
+	require.Eventually(t, func() bool {
+		var found bool
+
+		lb, found = c.balancerOf(t, "web")
+		ingress := c.service(t, "web").Status.LoadBalancer.Ingress
+
+		return found && len(lb.PrivateNet) == 1 && len(ingress) == 1 && ingress[0].IP == lb.PrivateNet[0].IP &&
+			slices.Equal(targetIPs(lb), []string{"10.0.0.21"})
+	}, timeout, tick, "the balancer never targeted the node's internal address with the private address in the status")
+
+	assert.False(t, lb.PublicNet.Enabled)
+}
+
+func TestE2EMetricsEndpointServesHetznerRequestAndReconcileMetrics(t *testing.T) {
+	address := freeAddress(t)
+	c := newCluster(t, "--metrics-bind-address="+address)
+	c.addNode(t, "e2e-metrics-a", "203.0.113.1")
+	c.addService(t, "web")
+	c.converged(t, "web", "203.0.113.1")
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+address+"/metrics", http.NoBody)
+	require.NoError(t, err)
+
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+
+	defer response.Body.Close()
+
+	body, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), "hcloud_api_requests_total")
+	assert.Contains(t, string(body), `controller_runtime_reconcile_total{controller="service"`)
 }

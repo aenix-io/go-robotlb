@@ -26,7 +26,7 @@ import (
 	"github.com/aenix-io/go-robotlb/internal/ratelimit"
 )
 
-var balancer = hetzner.Balancer{ID: 7, Name: "web.shop", IPv4: "198.51.100.7", IPv6: "2001:db8::7"}
+var balancer = hetzner.Balancer{ID: 7, Name: "web.shop", IPv4: "198.51.100.7", IPv6: "2001:db8::7", PrivateIP: "10.0.0.2"}
 
 func reconciledHarness(t *testing.T, objects []client.Object, opts ...harnessOption) *harness {
 	t.Helper()
@@ -367,7 +367,7 @@ func TestUnchangedStatusIsNotWrittenAgain(t *testing.T) {
 	assert.Empty(t, h.writes)
 }
 
-func TestStatusHoldsNoUnknownFieldAndNoTargetOrPrivateAddress(t *testing.T) {
+func TestStatusOfABalancerWithAPublicInterfaceHoldsNoUnknownFieldAndNoTargetOrPrivateAddress(t *testing.T) {
 	t.Parallel()
 
 	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", withAnnotations(annotations.Network, "vswitch")))),
@@ -380,6 +380,57 @@ func TestStatusHoldsNoUnknownFieldAndNoTargetOrPrivateAddress(t *testing.T) {
 	assert.JSONEq(t, `{"loadBalancer":{"ingress":[
 		{"ip":"198.51.100.7","ipMode":"VIP","ports":[{"port":80,"protocol":"TCP"}]},
 		{"ip":"2001:db8::7","ipMode":"VIP","ports":[{"port":80,"protocol":"TCP"}]}]}}`, string(encoded))
+}
+
+func TestBalancerHasAPublicInterfaceUnlessTheServiceTurnsItOff(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(
+		lbService("web"),
+		lbService("internal", withAnnotations(annotations.PublicInterface, "false", annotations.Network, "vswitch")),
+	)))
+	assert.True(t, requireSpec(t, h, "web").PublicInterface)
+	assert.False(t, requireSpec(t, h, "internal").PublicInterface)
+}
+
+func TestStatusOfABalancerWithoutAPublicInterfaceCarriesItsPrivateAddressOnly(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web",
+		withAnnotations(annotations.PublicInterface, "false", annotations.Network, "vswitch")))), withArgs("--ipv6-ingress"))
+	h.balancers.result.Balancer = hetzner.Balancer{ID: 7, Name: "web.shop", PrivateIP: "10.0.0.2"}
+
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, []corev1.LoadBalancerIngress{{
+		IP: "10.0.0.2", IPMode: new(corev1.LoadBalancerIPModeVIP),
+		Ports: []corev1.PortStatus{{Port: 80, Protocol: corev1.ProtocolTCP}},
+	}}, h.service(t, "web").Status.LoadBalancer.Ingress)
+}
+
+func TestTargetsTheLimitLeftOutRaiseOneEventNamingTheirCountAndTheType(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", withAnnotations(annotations.BalancerType, "lb21")))))
+	h.balancers.result.TargetsDropped = 4
+
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	e := requireEvents(t, h, controller.ReasonTargetsDropped, 1)[0]
+	assert.Equal(t, corev1.EventTypeWarning, e.Type)
+	assert.Equal(t, controller.ActionReconcile, e.Action)
+	assert.Contains(t, e.Note, ": 4,")
+	assert.Contains(t, e.Note, "lb21")
+}
+
+func TestNoTargetLeftOutRaisesNoEvent(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	requireEvents(t, h, controller.ReasonTargetsDropped, 0)
 }
 
 func TestUnchangedServiceWithinTheResyncMakesNoRequestAndNoWrite(t *testing.T) {

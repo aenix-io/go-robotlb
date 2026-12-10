@@ -65,6 +65,11 @@ func Setup(mgr ctrl.Manager, cfg *config.Config, balancers hetzner.Balancers) er
 	return nil
 }
 
+// NewBalancers is a stub.
+func NewBalancers(cfg *config.Config, opts ...hetzner.Option) *hetzner.Client {
+	return hetzner.New(string(cfg.HCloudToken), append([]hetzner.Option{hetzner.WithLogger(slog.Default())}, opts...)...)
+}
+
 // Run starts the manager with the Service reconciler, its health and
 // readiness probes, and leader election when cfg asks for it, and blocks
 // until ctx is done.
@@ -74,7 +79,7 @@ func Run(ctx context.Context, restConfig *rest.Config, cfg *config.Config) error
 		return errors.Wrap(err, "failed to create manager")
 	}
 
-	err = Setup(mgr, cfg, hetzner.New(string(cfg.HCloudToken), hetzner.WithLogger(slog.Default())))
+	err = Setup(mgr, cfg, NewBalancers(cfg))
 	if err != nil {
 		return err
 	}
