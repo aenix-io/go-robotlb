@@ -30,12 +30,13 @@ The rules below are how go-robotlb behaves. Check each against the Services in t
 6. Besides `robotlb`, the controller serves the class `robotlb.aenix.io/hetzner` by default, and Services without a class while `--handle-unclassed` is on, which it is by default. `--lb-class` sets the other class. Changing `--lb-class` or turning `--handle-unclassed` off later releases the Services the controller stops serving and deletes their balancers.
 7. The status of a released Service is cleared only when the Service has no class and is released because `--handle-unclassed` was turned off. For a Service that stops being a `LoadBalancer`, or whose class is no longer served after a change of `--lb-class`, the controller leaves the status alone, and a deleted Service goes away with it.
 8. A new balancer for a Service with a private network is created only in a location whose zone holds a subnet of the network; elsewhere the create is refused, see [placement](behaviour.md#placement). A balancer that already exists, or that go-robotlb adopts, is never refused or moved for its zone.
+9. A Service with `spec.loadBalancerSourceRanges`, or with a non-empty `service.beta.kubernetes.io/load-balancer-source-ranges` annotation, is refused: Hetzner Cloud firewalls do not apply to load balancers, so the ranges could not be enforced. See [invalid annotations](annotations.md#invalid-annotations).
 
 ## Before switching
 
 Stop the old controller before go-robotlb starts, so that two controllers never work on one balancer. The commands below need `kubectl`, `jq`, and the `hcloud` CLI with a context for the Hetzner Cloud project.
 
-Services with `robotlb/node-selector`, with their traffic policy and selector, to check against item 1:
+Services with `robotlb/node-selector`, with their traffic policy and selector, for item 1:
 
 ```bash
 kubectl get services --all-namespaces --output json \
@@ -43,6 +44,20 @@ kubectl get services --all-namespaces --output json \
       | select(.spec.type == "LoadBalancer" and .metadata.annotations["robotlb/node-selector"] != null)
       | "\(.metadata.namespace)/\(.metadata.name)\t\(.spec.externalTrafficPolicy)\t\(.metadata.annotations["robotlb/node-selector"])"'
 ```
+
+Each of these targets only the nodes its selector matches, whatever its traffic policy and `--dynamic-node-selector` say.
+
+Services with source ranges, for item 9:
+
+```bash
+kubectl get services --all-namespaces --output json \
+  | jq --raw-output '.items[]
+      | select(.spec.type == "LoadBalancer")
+      | select((.spec.loadBalancerSourceRanges // []) != [] or (.metadata.annotations["service.beta.kubernetes.io/load-balancer-source-ranges"] // "") != "")
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+```
+
+Each of these that go-robotlb serves gets an event and no change, and its balancer stays as it was, open to every address, until the ranges are removed.
 
 `LoadBalancer` Services without a class, which go-robotlb serves by default, to check against item 6:
 
