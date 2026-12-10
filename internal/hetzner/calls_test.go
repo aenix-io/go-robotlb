@@ -359,7 +359,7 @@ func TestHetznerTokenIsNeverInErrorsOrLogs(t *testing.T) {
 	assert.NotContains(t, h.logs.String(), token)
 }
 
-func TestCreateWhoseActionFailsIsAnErrorAndGoesNoFurther(t *testing.T) {
+func TestCreateWhoseActionPollIsRefusedIsAnErrorAndGoesNoFurther(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)

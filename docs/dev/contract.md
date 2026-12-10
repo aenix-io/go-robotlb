@@ -419,7 +419,7 @@ Permanent 4xx answers (`invalid_input`, `protected`, 404) are not retried within
 
 Status: covered
 
-Tests: `TestPermanentErrorsAreNotRetried`, `TestClientErrorsWithoutAJSONBodyAreNotRetried`, `TestCreateWhoseActionFailsIsAnErrorAndGoesNoFurther`
+Tests: `TestPermanentErrorsAreNotRetried`, `TestClientErrorsWithoutAJSONBodyAreNotRetried`, `TestCreateWhoseActionPollIsRefusedIsAnErrorAndGoesNoFurther`
 
 ### N-H3
 
