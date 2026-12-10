@@ -1,20 +1,75 @@
 # go-robotlb
 
-go-robotlb is a Kubernetes controller under development for `Service` objects of type `LoadBalancer` on bare-metal Hetzner (Robot) nodes. Its goal is to give each such Service a Hetzner Cloud Load Balancer whose targets are the IP addresses of the nodes, either private vSwitch addresses or public ones.
+go-robotlb is a Kubernetes controller that gives each `Service` of type `LoadBalancer` a Hetzner Cloud Load Balancer whose targets are the nodes of the cluster, for clusters on bare-metal Hetzner (Robot) servers. It targets the nodes' private addresses in a Hetzner Cloud network or their public addresses, writes the balancer's address to the Service status, and deletes the balancer, and the managed certificates it created that no other balancer uses, when the Service goes.
 
-It reads robotlb's configuration: the same `ROBOTLB_*` environment variables with the same defaults, except that `ROBOTLB_DEFAULT_LB_LOCATION` is empty by default, and the same `robotlb/*` annotations. Set `ROBOTLB_DEFAULT_LB_LOCATION` to `hel1` to keep placing new balancers as robotlb did. It labels and names its Hetzner balancers as robotlb does and adopts an unlabelled balancer it finds under the service's name, so that an existing robotlb installation can switch to go-robotlb and keep its balancers and their IP addresses.
+It reads robotlb's configuration, annotations, balancer names and labels, so a cluster that runs robotlb can switch to go-robotlb and keep its balancers and their addresses; see [switching from robotlb](docs/switching-from-robotlb.md). One default differs: `ROBOTLB_DEFAULT_LB_LOCATION` is empty. Set it to `hel1` to keep placing new balancers as robotlb did.
 
-## Status
+## Install
 
-Under development, not yet released. The controller gives each `LoadBalancer` Service it serves a Hetzner Cloud Load Balancer, writes the balancer's address to the Service status, and deletes the balancer, and the managed certificates it created that no other balancer uses, when the Service goes. When it stops serving a Service that still exists, for example once `ROBOTLB_HANDLE_UNCLASSED` is turned off, it first removes the balancer's addresses from the Service status and leaves the addresses of another controller there. A balancer deleted or unlabelled by hand is not found, so its address stays. A failed reconcile raises `SyncLoadBalancerFailed` on every attempt and is retried after a backoff from 5 seconds to 5 minutes, or after the pause of Hetzner's rate limit; a write that lost a conflict is retried after a second without an event. A Warning about a condition that lasts, such as targets the balancer refused, repeats at most once per resync interval while it lasts; with a resync interval under five minutes, each reason slows to about one event every five minutes after a burst of at least 25. The controller remembers its Warnings only while it runs, so a restart or a change of leader raises the lasting ones again. Documentation for installation, annotations and switching from robotlb comes with the first release.
+There is no release yet. Until the first one, install the chart from a checkout as its [README](charts/robotlb/README.md#installing) shows, with an image built by `make container` and pushed to a registry the cluster can pull from, set in `image.repository` and `image.tag`. A release is installed from the chart registry as below.
 
-A new balancer goes to the location the Service or `ROBOTLB_DEFAULT_LB_LOCATION` names, else to the location of its Primary IP, else to the network zone of its private network when all subnets of the network are in one zone, else to `hel1`. For a Service that joins a private network, it is not created in a network zone where that network has no subnet: the Service gets an error that names the network and its zones, and setting `robotlb/lb-location` to a location in one of those zones fixes it. A Primary IP in such a zone is refused the same way, and no `robotlb/lb-location` fixes that: a Primary IP in a zone where the network has a subnet does, or a Service without the Primary IP annotation.
+The controller needs a Hetzner Cloud API token with read and write access to the project. Keep it in a Secret and list the Secret in the chart's `existingSecrets`:
 
-A Service that redirects HTTP to HTTPS keeps port 80 as plain HTTP on its own node port until the redirect takes the port; with a managed certificate that waits for the certificate to be issued.
+```bash
+kubectl create namespace robotlb-system
+kubectl create secret generic hcloud-token --namespace robotlb-system \
+  --from-literal=ROBOTLB_HCLOUD_TOKEN=<token>
+helm install robotlb oci://ghcr.io/aenix-io/charts/robotlb --version <version> \
+  --namespace robotlb-system --set 'existingSecrets[0]=hcloud-token'
+```
+
+Controller settings go into the chart's `envs` value as `ROBOTLB_*` variables, for example a private network for the balancers:
+
+```yaml
+envs:
+  ROBOTLB_DEFAULT_NETWORK: my-network
+```
+
+## Example
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: default
+  annotations:
+    robotlb/balancer-type: lb21
+spec:
+  type: LoadBalancer
+  loadBalancerClass: robotlb.aenix.io/hetzner
+  selector:
+    app: web
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+```
+
+The controller creates a balancer named `web.default` that listens on port 80 and forwards to the Service's `nodePort` on the target nodes, then writes the balancer's public address to `status.loadBalancer.ingress`. The class can be left out: Services without a class are served by default.
+
+## Placement and HTTPS
+
+A new balancer goes to the location the Service or `ROBOTLB_DEFAULT_LB_LOCATION` names, else to the location of its Primary IP, else to the network zone of its private network when all subnets of the network are in one zone, else to `hel1`. For a Service that joins a private network, it is not created in a network zone where that network has no subnet: the Service gets an error that names the network and its zones, and setting `robotlb/lb-location` to a location in one of those zones fixes it. A Primary IP in such a zone is refused the same way, and no `robotlb/lb-location` fixes that: a Primary IP in a zone where the network has a subnet does, or a Service without the Primary IP annotation. See [placement](docs/behaviour.md#placement).
+
+A Service that redirects HTTP to HTTPS keeps port 80 as plain HTTP on its own node port until the redirect takes the port; with a managed certificate that waits for the certificate to be issued. See [HTTPS](docs/behaviour.md#https).
+
+## Release and warnings
+
+When the controller stops serving a Service that still exists, for example once `ROBOTLB_HANDLE_UNCLASSED` is turned off, it first removes the balancer's addresses from the Service status and leaves the addresses of another controller there. A balancer deleted or unlabelled by hand is not found, so its address stays. See [lifecycle of a Service](docs/behaviour.md#lifecycle-of-a-service).
+
+A Warning event about something that lasts, such as targets the balancer refused, repeats once per resync interval while it lasts; with a resync interval under five minutes, each reason slows to about one event every five minutes after a burst of at least 25. See [events](docs/behaviour.md#events).
+
+## Documentation
+
+- [Configuration](docs/configuration.md): every setting, its environment variable and its default.
+- [Annotations](docs/annotations.md): what a Service can ask of its balancer.
+- [Behaviour](docs/behaviour.md): which Services are served, targets, health checks, HTTPS and managed certificates, status, events, names and adoption, placement, the API budget, leader election and metrics.
+- [Switching from robotlb](docs/switching-from-robotlb.md): what stays the same and what to check first.
 
 ## Helm chart
 
-The controller is deployed with the chart in [charts/robotlb](charts/robotlb); its [README](charts/robotlb/README.md) lists every value. A release publishes the chart to `oci://ghcr.io/aenix-io/charts/robotlb` and the image to `ghcr.io/aenix-io/robotlb`, both signed with cosign.
+The chart is in [charts/robotlb](charts/robotlb); its [README](charts/robotlb/README.md) lists every value. A release publishes the chart to `oci://ghcr.io/aenix-io/charts/robotlb` and the image to `ghcr.io/aenix-io/robotlb`, both signed with cosign.
 
 ## Development
 
