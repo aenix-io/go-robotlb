@@ -74,7 +74,6 @@ func defaults() config.Config {
 		DefaultLBRetries:          3,
 		DefaultLBTimeout:          10 * time.Second,
 		DefaultLBInterval:         15 * time.Second,
-		DefaultLBLocation:         "hel1",
 		DefaultLBType:             "lb11",
 		DefaultLBAlgorithm:        hetzner.AlgorithmLeastConnections,
 		DefaultLBProxyModeEnabled: false,

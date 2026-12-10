@@ -90,10 +90,10 @@ func TestManagedCertificateDomainsAreDNSNamesOrWildcards(t *testing.T) {
 func TestRedirectHTTPAnnotationIsExactlyTrueOrFalse(t *testing.T) {
 	t.Parallel()
 
-	assert.True(t, parse(t, service(merged(httpsWithCertificate, map[string]string{annotations.HTTPRedirectHTTP: "true"})), defaults()).HTTP.RedirectHTTP)
+	assert.True(t, parse(t, on443(service(merged(httpsWithCertificate, map[string]string{annotations.HTTPRedirectHTTP: "true"}))), defaults()).HTTP.RedirectHTTP)
 	assert.False(t, parse(t, service(merged(httpsWithCertificate, map[string]string{annotations.HTTPRedirectHTTP: "false"})), defaults()).HTTP.RedirectHTTP)
 
-	assertRejectedWith(t, httpsWithCertificate, annotations.HTTPRedirectHTTP, "true", "True", "1", "yes", "")
+	assertRejectedWith(t, httpsWithCertificate, annotations.HTTPRedirectHTTP, "false", "True", "1", "yes", "")
 }
 
 func TestStickySessionsAnnotationIsExactlyTrueOrFalse(t *testing.T) {
@@ -168,7 +168,7 @@ func TestRedirectHTTPWithoutHTTPSIsRejected(t *testing.T) {
 	t.Parallel()
 
 	for _, value := range []string{"true", "false"} {
-		accepted := service(merged(httpsWithCertificate, map[string]string{annotations.HTTPRedirectHTTP: value}))
+		accepted := on443(service(merged(httpsWithCertificate, map[string]string{annotations.HTTPRedirectHTTP: value})))
 
 		for _, protocol := range []string{"", "tcp", "http"} {
 			rejected := map[string]string{annotations.HTTPRedirectHTTP: value}
@@ -218,9 +218,9 @@ func TestSettingsThatDependOnAnInvalidAnnotationAreNotRejectedAgain(t *testing.T
 		governing, valid, invalid string
 		dependent                 map[string]string
 	}{
-		{annotations.ListenerProtocol, "https", "ftp", map[string]string{annotations.HTTPCertificates: "4711", annotations.HTTPRedirectHTTP: "true"}},
+		{annotations.ListenerProtocol, "https", "ftp", map[string]string{annotations.HTTPCertificates: "4711", annotations.HTTPRedirectHTTP: "false"}},
 		{annotations.HTTPStickySessions, "true", "on", map[string]string{annotations.ListenerProtocol: "http", annotations.HTTPCookieName: "ROUTE"}},
-		{annotations.CheckProtocol, "https", "udp", map[string]string{annotations.CheckPath: "/ready", annotations.CheckTLS: "true"}},
+		{annotations.CheckProtocol, "https", "udp", map[string]string{annotations.CheckPath: "/ready", annotations.CheckDomain: "app.example.com"}},
 	}
 
 	for _, c := range cases {
@@ -257,7 +257,6 @@ func TestSettingRejectedForItsValueIsNotRejectedAgainForWhatItLacks(t *testing.T
 		{nil, annotations.CheckPath, "/ready", "ready"},
 		{nil, annotations.CheckDomain, "app.example.com", "App.example.com"},
 		{nil, annotations.CheckStatusCodes, "2??", "20x"},
-		{nil, annotations.CheckTLS, "true", "yes"},
 	}
 
 	for _, c := range cases {
@@ -290,7 +289,7 @@ func TestCheckPathAnnotationStartsWithASlash(t *testing.T) {
 		assert.Equal(t, path, parse(t, service(merged(httpCheck, map[string]string{annotations.CheckPath: path})), defaults()).HealthCheck.Path)
 	}
 
-	assertRejectedWith(t, httpCheck, annotations.CheckPath, "/ready", "", "ready", " /ready", "healthz/")
+	assertRejectedWith(t, httpCheck, annotations.CheckPath, "/ready", "", "ready", " /ready", "healthz/", "/my health", "/ready\t")
 }
 
 func TestCheckDomainAnnotationIsADNSName(t *testing.T) {
@@ -300,7 +299,7 @@ func TestCheckDomainAnnotationIsADNSName(t *testing.T) {
 
 	assert.Equal(t, "app.example.com", parse(t, service(merged(httpCheck, map[string]string{annotations.CheckDomain: "app.example.com"})), defaults()).HealthCheck.Domain)
 
-	assertRejectedWith(t, httpCheck, annotations.CheckDomain, "app.example.com", "", "App.example.com", "*.example.com", "app example.com", "app.example.com.")
+	assertRejectedWith(t, httpCheck, annotations.CheckDomain, "app.example.com", "", "App.example.com", "*.example.com", "app example.com", "app.example.com.", "app%2e.example.com", `app\.example.com`)
 }
 
 func TestCheckStatusCodesAreThreeDigitsOrQuestionMarks(t *testing.T) {
@@ -312,17 +311,6 @@ func TestCheckStatusCodesAreThreeDigitsOrQuestionMarks(t *testing.T) {
 	assert.Equal(t, []string{"200", "2??", "???"}, settings.HealthCheck.StatusCodes)
 
 	assertRejectedWith(t, httpCheck, annotations.CheckStatusCodes, "2??", "", "20", "2000", "2x?", "OK", "200,,300", "200,", "2?? 3??")
-}
-
-func TestCheckTLSAnnotationIsExactlyTrueOrFalse(t *testing.T) {
-	t.Parallel()
-
-	httpsCheck := map[string]string{annotations.CheckProtocol: "https"}
-
-	assert.True(t, parse(t, service(merged(httpsCheck, map[string]string{annotations.CheckTLS: "true"})), defaults()).HealthCheck.TLS)
-	assert.False(t, parse(t, service(merged(httpsCheck, map[string]string{annotations.CheckTLS: "false"})), defaults()).HealthCheck.TLS)
-
-	assertRejectedWith(t, httpsCheck, annotations.CheckTLS, "true", "True", "1", "")
 }
 
 func withClusterHealthz() *config.Config {
@@ -378,8 +366,8 @@ func TestAutomaticHealthCheckIsUnchangedWithoutCheckAnnotations(t *testing.T) {
 }
 
 // checkProtocols are pairs of robotlb/lb-check-protocol values on one
-// service: with accepted the check speaks http or https, with rejected it
-// does not. An empty value leaves the automatic check.
+// service: accepted names http or https, rejected names tcp or nothing,
+// which leaves the automatic check, HTTP or not.
 var checkProtocols = []struct {
 	name               string
 	svc                func(map[string]string) *corev1.Service
@@ -390,8 +378,8 @@ var checkProtocols = []struct {
 	{"automatic TCP check, https asked", clusterService, defaults(), "https", "tcp"},
 	{"local service without a health check node port", localServiceOn(0), defaults(), "http", ""},
 	{"local service checked on its node port", localServiceOn(32000), withNodePortLocalCheck(), "https", ""},
-	{"automatic HTTP check of the health check node port", localServiceOn(32000), defaults(), "", "tcp"},
-	{"automatic HTTP check of kube-proxy", clusterService, withClusterHealthz(), "", "tcp"},
+	{"automatic HTTP check of the health check node port, http asked", localServiceOn(32000), defaults(), "http", ""},
+	{"automatic HTTP check of kube-proxy, https asked", clusterService, withClusterHealthz(), "https", "tcp"},
 }
 
 func withCheckProtocol(annotationValues map[string]string, protocol string) map[string]string {
@@ -413,23 +401,6 @@ func TestCheckPathDomainAndStatusCodesWithoutAnHTTPCheckAreRejected(t *testing.T
 				set := map[string]string{key: value}
 				assertNeeds(t, c.svc(withCheckProtocol(set, c.accepted)), c.svc(withCheckProtocol(set, c.rejected)), c.cfg, key, "http or https")
 			})
-		}
-	}
-}
-
-func TestCheckTLSWithoutAnHTTPSCheckIsRejected(t *testing.T) {
-	t.Parallel()
-
-	for _, value := range []string{"true", "false"} {
-		set := map[string]string{annotations.CheckTLS: value}
-
-		for _, c := range checkProtocols {
-			accepted := c.svc(withCheckProtocol(set, "https"))
-			assertNeeds(t, accepted, c.svc(withCheckProtocol(set, c.rejected)), c.cfg, annotations.CheckTLS, annotations.CheckProtocol)
-
-			if c.accepted != "https" {
-				assertNeeds(t, accepted, c.svc(withCheckProtocol(set, c.accepted)), c.cfg, annotations.CheckTLS, annotations.CheckProtocol)
-			}
 		}
 	}
 }
@@ -462,20 +433,6 @@ func TestRDNSAnnotationsAreDNSNames(t *testing.T) {
 	}
 }
 
-func TestLocationAnnotationIsToldApartFromTheConfiguredDefault(t *testing.T) {
-	t.Parallel()
-
-	settings := parse(t, service(nil), defaults())
-	assert.Equal(t, "fsn1", settings.Location)
-	assert.False(t, settings.LocationExplicit)
-
-	for _, location := range []string{"ash", "fsn1"} {
-		settings := annotated(t, annotations.Location, location)
-		assert.Equal(t, location, settings.Location)
-		assert.True(t, settings.LocationExplicit, location)
-	}
-}
-
 func TestLoadBalancerSourceRangesAreRefusedAsUnenforceable(t *testing.T) {
 	t.Parallel()
 
@@ -491,17 +448,34 @@ func TestLoadBalancerSourceRangesAreRefusedAsUnenforceable(t *testing.T) {
 	assert.True(t, errors.Is(err, annotations.ErrInvalid), "not marked invalid: %v", err)
 	assert.Contains(t, err.Error(), "spec.loadBalancerSourceRanges")
 	assert.Contains(t, err.Error(), `"192.0.2.0/24"`)
+
 	assert.Contains(t, err.Error(), `"198.51.100.0/24"`)
+
+	for _, allowAll := range [][]string{{"0.0.0.0/0"}, {"::/0"}, {"0.0.0.0/0", "::/0"}} {
+		open := service(nil)
+		open.Spec.LoadBalancerSourceRanges = allowAll
+		_, err := annotations.Parse(open, defaults())
+		require.Error(t, err, "the allow-all source ranges %q pass", allowAll)
+		assert.True(t, errors.Is(err, annotations.ErrSourceRangesUnsupported), "not marked unsupported: %v", err)
+	}
 }
 
 func TestSourceRangesAnnotationIsRefusedLikeTheSpecField(t *testing.T) {
 	t.Parallel()
 
-	_, err := annotations.Parse(service(map[string]string{corev1.AnnotationLoadBalancerSourceRangesKey: ""}), defaults())
-	require.NoError(t, err, "an empty source ranges annotation is refused")
+	for _, unset := range []string{"", " ", "\t\n"} {
+		_, err := annotations.Parse(service(map[string]string{corev1.AnnotationLoadBalancerSourceRangesKey: unset}), defaults())
+		require.NoError(t, err, "the source ranges annotation %q is refused", unset)
+	}
+
+	for _, allowAll := range []string{"0.0.0.0/0", "::/0", "0.0.0.0/0,::/0"} {
+		_, err := annotations.Parse(service(map[string]string{corev1.AnnotationLoadBalancerSourceRangesKey: allowAll}), defaults())
+		require.Error(t, err, "the allow-all source ranges %q pass", allowAll)
+		assert.True(t, errors.Is(err, annotations.ErrSourceRangesUnsupported), "not marked unsupported: %v", err)
+	}
 
 	ranges := "192.0.2.0/24, 198.51.100.0/24"
-	_, err = annotations.Parse(service(map[string]string{corev1.AnnotationLoadBalancerSourceRangesKey: ranges}), defaults())
+	_, err := annotations.Parse(service(map[string]string{corev1.AnnotationLoadBalancerSourceRangesKey: ranges}), defaults())
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, annotations.ErrSourceRangesUnsupported), "not marked unsupported: %v", err)
 	assert.True(t, errors.Is(err, annotations.ErrInvalid), "not marked invalid: %v", err)
@@ -527,7 +501,6 @@ func TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges(t *testing.T) 
 		annotations.CheckPath:                        "/ready",
 		annotations.CheckDomain:                      "app.example.com",
 		annotations.CheckStatusCodes:                 "2??",
-		annotations.CheckTLS:                         "true",
 		corev1.AnnotationLoadBalancerSourceRangesKey: "",
 	}
 
@@ -548,11 +521,10 @@ func TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges(t *testing.T) 
 		annotations.CheckPath:                        "ready",
 		annotations.CheckDomain:                      "App.example.com",
 		annotations.CheckStatusCodes:                 "20x",
-		annotations.CheckTLS:                         "yes",
 		corev1.AnnotationLoadBalancerSourceRangesKey: "198.51.100.0/24",
 	}
 
-	_, err := annotations.Parse(service(valid), defaults())
+	_, err := annotations.Parse(on443(service(valid)), defaults())
 	require.NoError(t, err, "the valid settings are rejected")
 
 	svc := service(invalid)
