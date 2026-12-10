@@ -1,0 +1,69 @@
+# Switching from robotlb
+
+go-robotlb reads the interface of robotlb: its environment variables, annotations, balancer names, labels, finalizer and class. A cluster that runs robotlb can replace the controller with go-robotlb and keep its Hetzner Cloud balancers, with their IDs and addresses. This page lists what go-robotlb reads the same way, the behaviour to check before switching, and commands that find the Services and balancers worth a look.
+
+## What stays the same
+
+Environment variables. go-robotlb reads these 15 variables under the same names and with the same defaults:
+
+`ROBOTLB_HCLOUD_TOKEN`, `ROBOTLB_CLUSTER_NAME`, `ROBOTLB_DEFAULT_NETWORK`, `ROBOTLB_DYNAMIC_NODE_SELECTOR`, `ROBOTLB_DEFAULT_LB_RETRIES`, `ROBOTLB_DEFAULT_LB_TIMEOUT`, `ROBOTLB_DEFAULT_LB_INTERVAL`, `ROBOTLB_DEFAULT_LB_LOCATION`, `ROBOTLB_DEFAULT_LB_TYPE`, `ROBOTLB_DEFAULT_LB_ALGORITHM`, `ROBOTLB_DEFAULT_LB_PROXY_MODE_ENABLED`, `ROBOTLB_DEFAULT_IP_MODE`, `ROBOTLB_IPV6_INGRESS`, `ROBOTLB_RESYNC_INTERVAL`, `ROBOTLB_LOG_LEVEL`.
+
+The other variables in [configuration.md](configuration.md) exist only in go-robotlb. This page assumes they keep their defaults.
+
+Annotations. Services keep their `robotlb/*` annotations; go-robotlb reads them under the same keys. [annotations.md](annotations.md) lists the values each one takes.
+
+Balancers. go-robotlb finds a Service's balancer by the Hetzner Cloud label `robotlb/service-uid` with the Service's UID, and keeps using it under its current name. A balancer without the label can be adopted under one of the names [adoption](behaviour.md#adoption) lists. Adoption adds the label, and the balancer keeps its ID, name, addresses and other labels.
+
+Kubernetes objects. The finalizer is `robotlb/finalizer`, Services of class `robotlb` are served, and a failed reconcile raises a Warning event with the reason `SyncLoadBalancerFailed`.
+
+Helm chart. go-robotlb's chart takes the token from a Secret listed in `existingSecrets` and other settings as `ROBOTLB_*` variables in `envs`. Its [README](../charts/robotlb/README.md) lists every value.
+
+## Behaviour to check
+
+The rules below are how go-robotlb behaves. Check each against the Services in the cluster before switching.
+
+1. `robotlb/node-selector` filters the target nodes under every `externalTrafficPolicy` and with `--dynamic-node-selector=false` alike. A Service with the annotation targets only the nodes it selects.
+2. Cordoned and `NotReady` nodes stay targets, and the balancer's health check takes a node that does not answer out of rotation. A node stops being a target when it has the `node.kubernetes.io/exclude-from-external-load-balancers` label, is being deleted, or carries the `ToBeDeletedByClusterAutoscaler` taint.
+3. A Service with `externalTrafficPolicy: Local` is health-checked over HTTP at `/healthz` on its `healthCheckNodePort`, so only nodes with a ready endpoint get traffic. `--local-health-check=nodeport` checks the `nodePort` over TCP instead.
+4. A Service with the PROXY protocol gets `ipMode: Proxy` in its status, so traffic from inside the cluster goes through the balancer too. `robotlb/ip-mode: VIP` keeps `VIP`.
+5. Health check settings outside what the Hetzner Cloud API takes are refused: interval 3 to 60 seconds, timeout 1 to 60 seconds, retries 1 to 5. A variable outside these ranges stops the controller from starting, and an annotation outside them gives the Service an event and no change.
+6. Besides `robotlb`, the controller serves the class `robotlb.aenix.io/hetzner` by default, and Services without a class while `--handle-unclassed` is on, which it is by default. `--lb-class` sets the other class. Changing `--lb-class` or turning `--handle-unclassed` off later releases the Services the controller stops serving and deletes their balancers.
+7. The status of a released Service is cleared only when the Service has no class and is released because `--handle-unclassed` was turned off. For a Service that stops being a `LoadBalancer`, or whose class is no longer served after a change of `--lb-class`, the controller leaves the status alone, and a deleted Service goes away with it.
+
+## Before switching
+
+Stop the old controller before go-robotlb starts, so that two controllers never work on one balancer. The commands below need `kubectl`, `jq`, and the `hcloud` CLI with a context for the Hetzner Cloud project.
+
+Services with `robotlb/node-selector`, with their traffic policy and selector, to check against item 1:
+
+```bash
+kubectl get services --all-namespaces --output json \
+  | jq --raw-output '.items[]
+      | select(.spec.type == "LoadBalancer" and .metadata.annotations["robotlb/node-selector"] != null)
+      | "\(.metadata.namespace)/\(.metadata.name)\t\(.spec.externalTrafficPolicy)\t\(.metadata.annotations["robotlb/node-selector"])"'
+```
+
+`LoadBalancer` Services without a class, which go-robotlb serves by default, to check against item 6:
+
+```bash
+kubectl get services --all-namespaces --output json \
+  | jq --raw-output '.items[]
+      | select(.spec.type == "LoadBalancer" and .spec.loadBalancerClass == null)
+      | "\(.metadata.namespace)/\(.metadata.name)"'
+```
+
+Balancers without the `robotlb/service-uid` label:
+
+```bash
+hcloud load-balancer list --output json \
+  | jq --raw-output '.[] | select(.labels["robotlb/service-uid"] == null) | "\(.id)\t\(.name)"'
+```
+
+For each balancer listed, check whether it belongs to a Service and whether go-robotlb will adopt it, by the rules in [adoption](behaviour.md#adoption), which also say what happens to a balancer it does not adopt. To keep a balancer that adoption does not take, label it by hand with the Service's UID before go-robotlb starts:
+
+```bash
+uid="$(kubectl get service <name> --namespace <namespace> --output jsonpath='{.metadata.uid}')"
+hcloud load-balancer add-label <balancer> "robotlb/service-uid=${uid}"
+```
+
+If the balancer belongs to something else, set `robotlb/balancer` on the Service to give it a balancer of another name.
