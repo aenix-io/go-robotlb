@@ -80,16 +80,21 @@ func protocolOf(svc *Service) ServiceProtocol {
 // those on wanted ports that differ, and adds the missing ones. A service
 // on a wanted port is never deleted and added again. Port 80 is kept while
 // a service of the balancer redirects HTTP to HTTPS, since the redirect
-// holds it, and while the redirect that would take it waits for the
-// managed certificate. An https service that waits for the managed
-// certificate keeps the certificates it has, or is not added yet.
+// holds it. A listener of the spec on port 80 is wanted only until the
+// redirect the spec asks for can be turned on. An https service that
+// waits for the managed certificate keeps the certificates it has, or is
+// not added yet.
 func (c *Client) convergeServices(ctx context.Context, balancer *hcloud.LoadBalancer, services []Service, certificates certificateIDs) error {
 	wanted := make(map[int]*Service, len(services))
 	for i := range services {
 		wanted[services[i].ListenPort] = &services[i]
 	}
 
-	err := c.deleteUnwantedServices(ctx, balancer, wanted, certificates)
+	if redirectReady(balancer, wanted, certificates) {
+		delete(wanted, redirectPort)
+	}
+
+	err := c.deleteUnwantedServices(ctx, balancer, wanted)
 	if err != nil {
 		return err
 	}
@@ -110,18 +115,38 @@ func (c *Client) convergeServices(ctx context.Context, balancer *hcloud.LoadBala
 	}
 
 	for i := range services {
-		ids, ready := certificates.of(&services[i])
-		if present[services[i].ListenPort] || !ready {
+		svc := &services[i]
+		if wanted[svc.ListenPort] != svc || present[svc.ListenPort] {
 			continue
 		}
 
-		err := c.addService(ctx, balancer, &services[i], ids)
+		ids, ready := certificates.of(svc)
+		if !ready {
+			continue
+		}
+
+		err := c.addService(ctx, balancer, svc, ids)
 		if err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// redirectReady reports whether the redirect the spec asks for is on or
+// can be turned on, so that it takes port 80. A redirect of the balancer
+// that stays is ready: it already speaks HTTPS.
+func redirectReady(balancer *hcloud.LoadBalancer, wanted map[int]*Service, certificates certificateIDs) bool {
+	for _, svc := range wanted {
+		if svc.HTTP != nil && svc.HTTP.RedirectHTTP {
+			_, ready := certificates.on(svc, serviceOn(balancer, svc.ListenPort))
+
+			return ready
+		}
+	}
+
+	return false
 }
 
 // updateServices updates the balancer services that differ from what is
@@ -156,17 +181,9 @@ func takesPort(svc *Service, port int) bool {
 }
 
 // deleteUnwantedServices deletes the services on ports nothing wants,
-// except port 80 while a service of the balancer redirects HTTP to HTTPS
-// or a wanted redirect cannot be turned on yet.
-func (c *Client) deleteUnwantedServices(ctx context.Context, balancer *hcloud.LoadBalancer, wanted map[int]*Service, certificates certificateIDs) error {
+// except port 80 while a service of the balancer redirects HTTP to HTTPS.
+func (c *Client) deleteUnwantedServices(ctx context.Context, balancer *hcloud.LoadBalancer, wanted map[int]*Service) error {
 	hold := slices.ContainsFunc(balancer.Services, func(svc hcloud.LoadBalancerService) bool { return svc.HTTP.RedirectHTTP })
-
-	for _, svc := range wanted {
-		if svc.HTTP != nil && svc.HTTP.RedirectHTTP {
-			_, ready := certificates.on(svc, serviceOn(balancer, svc.ListenPort))
-			hold = hold || !ready
-		}
-	}
 
 	kept := balancer.Services[:0]
 
@@ -204,7 +221,9 @@ func serviceOn(balancer *hcloud.LoadBalancer, port int) *hcloud.LoadBalancerServ
 // public interface and without a network would have no interface at all,
 // a Primary IP needs the public interface, of two services on one listen
 // port the second would fail to be added on every reconcile, and the API
-// refuses services whose settings do not fit their protocol.
+// refuses services whose settings do not fit their protocol. A redirect
+// to HTTPS holds port 80, so only one service may redirect, and not the
+// one listening on port 80.
 func check(spec *Spec) error {
 	if !spec.PublicInterface && spec.Network == "" {
 		return errors.Errorf("load balancer %q has no public interface, so it needs a network", spec.Name)
@@ -229,6 +248,10 @@ func check(spec *Spec) error {
 
 		if svc.HTTP != nil && svc.HTTP.RedirectHTTP {
 			redirects++
+
+			if svc.ListenPort == redirectPort {
+				return errors.Errorf("the service on port %d redirects HTTP to HTTPS, which holds that port for the redirect", redirectPort)
+			}
 		}
 
 		err := checkService(svc, len(spec.ManagedCertificateDomains) > 0)
@@ -237,11 +260,8 @@ func check(spec *Spec) error {
 		}
 	}
 
-	switch {
-	case redirects > 1:
+	if redirects > 1 {
 		return errors.Errorf("%d services redirect to HTTPS, and the redirect holds port %d for one", redirects, redirectPort)
-	case redirects == 1 && seen[redirectPort]:
-		return errors.Errorf("a redirect to HTTPS holds port %d, which another service listens on", redirectPort)
 	}
 
 	return nil

@@ -205,7 +205,7 @@ Tests: `TestTargetsPastTheLimitStayTheSameFromOneReconcileToTheNext`, `TestTarge
 
 ### M-L1
 
-Each TCP port becomes a balancer service forwarding to its nodePort. The health check follows the external traffic policy and the flags: `Local` checks the `healthCheckNodePort` over HTTP at `/healthz`, or the nodePort over TCP with `local-health-check=nodeport`; `Cluster` checks the nodePort over TCP, or port 10256 over HTTP at `/healthz` with `cluster-healthz`. PROXY protocol follows the annotation and the default. With PROXY protocol the status `ipMode` is `Proxy`, and the `robotlb/ip-mode` annotation overrides it. Two services on one listen port are rejected before any request.
+Each TCP port becomes a balancer service forwarding to its nodePort, except port 80 while a redirect holds it (N-L11). The health check follows the external traffic policy and the flags: `Local` checks the `healthCheckNodePort` over HTTP at `/healthz`, or the nodePort over TCP with `local-health-check=nodeport`; `Cluster` checks the nodePort over TCP, or port 10256 over HTTP at `/healthz` with `cluster-healthz`. PROXY protocol follows the annotation and the default. With PROXY protocol the status `ipMode` is `Proxy`, and the `robotlb/ip-mode` annotation overrides it. Two services on one listen port are rejected before any request.
 
 Status: covered
 
@@ -285,7 +285,7 @@ Tests: `TestPortsThatCannotBeExposedGetAPortErrorInsteadOfAListener`, `TestServi
 
 ### N-L2
 
-A balancer service on a port that is still wanted is never deleted, and no service is deleted and added again where an update does.
+A balancer service on a port that is still wanted is never deleted, and no service is deleted and added again where an update does. The one exception is port 80: a listener of the spec there gives way to the redirect once the redirect can be turned on (N-L11).
 
 Status: covered
 
@@ -357,11 +357,11 @@ Tests: `TestPrimaryIPsAreNeverChangedOrDeleted`
 
 ### N-L11
 
-While a service of the balancer redirects HTTP to HTTPS, port 80, which the redirect holds, is never deleted as an unwanted service, nor while the redirect that would take it waits for the managed certificate (M-L9). A service on port 80 that the spec no longer wants is deleted, and a redirect that moves is turned off, before a redirect is turned on.
+While a service of the balancer redirects HTTP to HTTPS, port 80, which the redirect holds, is never deleted as an unwanted service, and a listener of the spec on port 80 is not added there again. A service that redirects and itself listens on port 80 is rejected before any request. A listener of the spec on port 80 next to the redirect serves the port with its current node port until the redirect can be turned on, which, for a redirect on the managed certificate, waits for its issuance (M-L9); then the service on port 80 is deleted and the redirect turned on. Without a listener on port 80 in the spec, the service on port 80 is deleted at once, even while the redirect waits: the node port it sends to is no longer the service's, and Kubernetes may give it to another one. A redirect that moves is turned off before a redirect is turned on.
 
 Status: covered
 
-Tests: `TestPort80OfARedirectToHTTPSIsNeverDeleted`, `TestPort80IsKeptWhileTheRedirectThatTakesItWaitsForTheManagedCertificate`, `TestPort80IsKeptWhileANewRedirectWaitsForTheManagedCertificate`, `TestRedirectIsTurnedOnWithTheCurrentCertificatesWhileTheManagedOneIsPending`, `TestTurningARedirectOnDeletesTheServiceOnPort80First`, `TestMovingTheRedirectTurnsItOffBeforeItIsTurnedOn`
+Tests: `TestPort80OfARedirectToHTTPSIsNeverDeleted`, `TestRedirectIsTurnedOnWithTheCurrentCertificatesWhileTheManagedOneIsPending`, `TestTurningARedirectOnDeletesTheServiceOnPort80First`, `TestMovingTheRedirectTurnsItOffBeforeItIsTurnedOn`, `TestRedirectNextToAListenerOnPort80IsAccepted`, `TestPort80ListenerOfTheSpecServesItsCurrentNodePortWhileTheRedirectWaits`, `TestPort80WithoutAListenerInTheSpecIsDeletedAtOnceWhileTheRedirectWaits`, `TestRedirectingServiceThatListensOnPort80ItselfIsRejected`, `TestPort80ListenerIsNotAddedAgainWhileTheRedirectHoldsThePort`, `TestPort80ListenerServesThePortOnceTheOldRedirectGoesWhileTheNewOneWaits`, `TestPort80ListenerNextToAnHTTPSServiceThatDoesNotRedirectIsKept`, `TestRedirectOnTheCurrentCertificatesTakesPort80WhileTheNewManagedOneIsIssued`
 
 ### N-L12
 

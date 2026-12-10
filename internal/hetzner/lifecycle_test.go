@@ -369,3 +369,91 @@ func TestPort80ListenerIsNotAddedAgainWhileTheRedirectHoldsThePort(t *testing.T)
 	require.NoError(t, err)
 	assert.Empty(t, h.fake.Mutations(), "the listener on port 80 came back while the redirect holds the port")
 }
+
+func TestPort80ListenerNextToAnHTTPSServiceThatDoesNotRedirectIsKept(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	certificate := h.fake.AddCertificate(&schema.Certificate{Name: "web-cert"})
+	seed := owned("uid-1", targetsOf(nodes...)...)
+	seed.Services = append(seed.Services, httpsSchema(certificate))
+	h.fake.AddBalancer(seed)
+
+	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withServices(tcpService(80, 30080), httpsService("web-cert"))))
+	require.NoError(t, err)
+	assert.Empty(t, h.fake.Mutations())
+}
+
+// The redirect that held port 80 goes in this reconcile, so the listener
+// of the spec takes the port at once while the new redirect waits.
+func TestPort80ListenerServesThePortOnceTheOldRedirectGoesWhileTheNewOneWaits(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	certificate := h.fake.AddCertificate(&schema.Certificate{Name: "web-cert"})
+	redirecting := httpsSchema(certificate)
+	redirecting.HTTP.RedirectHTTP = true
+	seed := owned("uid-1", targetsOf(nodes...)...)
+	seed.Services = []schema.LoadBalancerService{redirecting}
+	id := h.fake.AddBalancer(seed)
+
+	moved := httpsService()
+	moved.ListenPort, moved.DestinationPort, moved.HealthCheck.Port = 8443, 30444, 30444
+	moved.HTTP.RedirectHTTP = true
+
+	result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", func(s *hetzner.Spec) {
+		s.Services = []hetzner.Service{tcpService(80, 30080), moved}
+		s.ManagedCertificateDomains = []string{"web.example.com"}
+	}))
+	require.NoError(t, err)
+	assert.True(t, result.CertificatePending)
+
+	services := h.balancer(t, id).Services
+	ports := make([]int, 0, len(services))
+
+	for _, svc := range services {
+		ports = append(ports, svc.ListenPort)
+	}
+
+	assert.Equal(t, []int{80}, ports)
+}
+
+// While the managed certificate for new domains is issued, an https
+// service of the balancer keeps the one it has, so a redirect on it can be
+// on, or be turned on, and takes port 80 from the listener of the spec.
+func TestRedirectOnTheCurrentCertificatesTakesPort80WhileTheNewManagedOneIsIssued(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		redirecting bool
+		commands    []string
+	}{
+		"redirect already on": {true, []string{"POST /certificates"}},
+		"redirect turned on":  {false, []string{"POST /certificates", "delete_service", "update_service"}},
+	} {
+		h := newHarness(t)
+		old := h.fake.AddCertificate(managed("uid-1", "web.shop-old", "completed", "old.example.com"))
+		https := httpsSchema(old)
+		https.HTTP.RedirectHTTP = tc.redirecting
+		seed := owned("uid-1", targetsOf(nodes...)...)
+		seed.Services = []schema.LoadBalancerService{https}
+
+		if !tc.redirecting {
+			seed.Services = append(seed.Services, serviceSchema(tcpService(80, 30080)))
+		}
+
+		h.fake.AddBalancer(seed)
+
+		redirect := httpsService()
+		redirect.HTTP.RedirectHTTP = true
+		spec := newSpec("uid-1", withServices(tcpService(80, 30080), redirect), func(s *hetzner.Spec) {
+			s.ManagedCertificateDomains = []string{"web.example.com"}
+		})
+
+		result, err := h.client.Reconcile(t.Context(), spec)
+		require.NoError(t, err, name)
+		assert.True(t, result.CertificatePending, name)
+		assert.Equal(t, tc.commands, commands(h.fake.Journal()), name)
+		assert.True(t, certificateExists(h, old), "%s: the certificate the redirect still uses was deleted", name)
+	}
+}
