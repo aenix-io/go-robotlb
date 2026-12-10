@@ -328,8 +328,8 @@ func tokenInSecret(t *testing.T) {
 
 	_, err = kube.CoreV1().Secrets(releaseNamespace).Create(t.Context(), &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: tokenSecret},
-		// 64 characters like a real token: the controller redacts the
-		// token wherever it shows up, so it must not occur in a name.
+		// 64 characters like a real token, which no name or address the
+		// tests read contains, so its redaction changes nothing they check.
 		StringData: map[string]string{"ROBOTLB_HCLOUD_TOKEN": strings.Repeat("0123456789abcdef", 4)},
 	}, metav1.CreateOptions{})
 	if !apierrors.IsAlreadyExists(err) {

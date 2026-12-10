@@ -46,7 +46,11 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 		return ctrl.Result{RequeueAfter: remaining}, nil
 	}
 
-	result, err := r.Balancers.Reconcile(ctx, r.spec(svc, settings, ips))
+	hetznerCtx, cancel := r.hetznerContext(ctx)
+	result, err := r.Balancers.Reconcile(hetznerCtx, r.spec(svc, settings, ips))
+
+	cancel()
+
 	if err != nil {
 		var statusErr error
 
@@ -65,6 +69,7 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 	}
 
 	requeue := r.report(svc, settings, &result)
+	r.Metrics.observe(svc.UID, &result)
 
 	// Nothing in the cluster changes when Hetzner issues the certificate, so
 	// no reconcile may be skipped until it has; an earlier record would skip
@@ -291,13 +296,18 @@ func describePorts(ports []corev1.PortStatus) string {
 
 // release deletes the balancers of svc and gives the service up.
 func (r *ServiceReconciler) release(ctx context.Context, svc *corev1.Service) error {
-	_, err := r.Balancers.Release(ctx, string(svc.UID))
+	hetznerCtx, cancel := r.hetznerContext(ctx)
+	_, err := r.Balancers.Release(hetznerCtx, string(svc.UID))
+
+	cancel()
+
 	if err != nil {
 		return errors.Wrap(err, "failed to release the load balancer")
 	}
 
 	r.Memo.Forget(svc.UID)
 	r.forgetMisses(svc.UID)
+	r.Metrics.forget(svc.UID)
 
 	// Only a service that lost its class to handle-unclassed being turned
 	// off still has a status no other controller writes.

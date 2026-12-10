@@ -1,6 +1,7 @@
 // Package memo remembers what the last successful reconcile of each service
 // acted on, so that an unchanged service costs no Hetzner request until its
-// next resync.
+// record expires: at the resync, or sooner when the reconcile asked for an
+// earlier retry.
 //
 // The fingerprint ignores finalizers and the deletion timestamp, so the
 // caller must handle a service's deletion before it consults the memo, and

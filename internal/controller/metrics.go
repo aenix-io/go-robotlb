@@ -1,24 +1,41 @@
 package controller
 
 import (
+	"sync"
+
 	"github.com/cockroachdb/errors"
 	"github.com/prometheus/client_golang/prometheus"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/aenix-io/go-robotlb/internal/hetzner"
 )
 
-// ServiceMetrics are the gauges of the services the controller serves.
+// ServiceMetrics are the gauges of the services the controller serves, as
+// their last reconcile left them.
 type ServiceMetrics struct {
 	balancers, missing, dropped, pending, failed prometheus.Gauge
+
+	mu       sync.Mutex
+	services map[types.UID]serviceState
+}
+
+// serviceState is what a service adds to the gauges besides its balancer.
+type serviceState struct {
+	missing, pending, failed bool
+	dropped                  int
 }
 
 // NewServiceMetrics registers the service gauges in registry, or takes the
-// ones another reconciler of the process registered there.
+// ones another reconciler of the process registered there; each adds its
+// own services to them.
 func NewServiceMetrics(registry prometheus.Registerer) *ServiceMetrics {
 	return &ServiceMetrics{
 		balancers: gauge(registry, "robotlb_balancers_managed", "Services that have a load balancer."),
 		missing:   gauge(registry, "robotlb_services_targets_missing", "Services whose load balancer refused some of their targets."),
-		dropped:   gauge(registry, "robotlb_targets_dropped", "Planned targets the limit of the balancer type left out, summed over the services."),
+		dropped:   gauge(registry, "robotlb_targets_dropped", "Wanted IP targets the limit of the balancer type left out, summed over the services."),
 		pending:   gauge(registry, "robotlb_certificates_pending", "Services whose managed certificate is not issued yet."),
 		failed:    gauge(registry, "robotlb_certificates_failed", "Services whose managed certificate cannot be issued."),
+		services:  map[types.UID]serviceState{},
 	}
 }
 
@@ -36,4 +53,57 @@ func gauge(registry prometheus.Registerer, name, help string) prometheus.Gauge {
 	}
 
 	return fresh
+}
+
+// observe counts the service with uid as result left it.
+func (m *ServiceMetrics) observe(uid types.UID, result *hetzner.Result) {
+	if m == nil {
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	old, known := m.services[uid]
+	if !known {
+		m.balancers.Inc()
+	}
+
+	now := serviceState{
+		missing: result.TargetsRefused > 0,
+		pending: result.CertificatePending && result.CertificateFailed == "",
+		failed:  result.CertificateFailed != "",
+		dropped: result.TargetsDropped,
+	}
+	m.services[uid] = now
+	m.add(now, 1)
+	m.add(old, -1)
+}
+
+func (m *ServiceMetrics) forget(uid types.UID) {
+	if m == nil {
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	old, known := m.services[uid]
+	if !known {
+		return
+	}
+
+	delete(m.services, uid)
+	m.balancers.Dec()
+	m.add(old, -1)
+}
+
+func (m *ServiceMetrics) add(state serviceState, sign float64) {
+	for gauge, set := range map[prometheus.Gauge]bool{m.missing: state.missing, m.pending: state.pending, m.failed: state.failed} {
+		if set {
+			gauge.Add(sign)
+		}
+	}
+
+	m.dropped.Add(sign * float64(state.dropped))
 }

@@ -37,6 +37,30 @@ func TestReconcileAndReleaseRunUnderAFiveMinuteDeadline(t *testing.T) {
 	}
 }
 
+func TestReconcileThatRunsOutOfTimeStillPublishesTheBalancerItReached(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withInterceptor(interceptor.Funcs{
+		// The API client refuses a request whose context is done.
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+
+			return c.SubResource(sub).Patch(ctx, obj, p, opts...)
+		},
+	}))
+	h.reconcile.HetznerTimeout = 50 * time.Millisecond
+	h.balancers.hang = true
+
+	_, err := h.run(t, "web")
+	require.Error(t, err)
+
+	ingress := h.service(t, "web").Status.LoadBalancer.Ingress
+	require.Len(t, ingress, 1, "the deadline of the Hetzner calls kept the status from being written")
+	assert.Equal(t, balancer.IPv4, ingress[0].IP)
+}
+
 func TestShortTokenIsRedactedOnlyWhereItStandsAlone(t *testing.T) {
 	t.Parallel()
 

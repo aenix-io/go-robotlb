@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/errors"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -62,6 +63,9 @@ type fakeBalancers struct {
 	beforeCall func()
 	// deadlines are how long each Reconcile and Release had left to run.
 	deadlines []time.Duration
+	// hang makes Reconcile wait for its deadline, then fail with the
+	// balancer it reached.
+	hang bool
 }
 
 func (f *fakeBalancers) deadline(ctx context.Context) {
@@ -88,6 +92,12 @@ func (f *fakeBalancers) Reconcile(ctx context.Context, spec *hetzner.Spec) (hetz
 	f.deadline(ctx)
 	f.calls = append(f.calls, "reconcile")
 	f.specs = append(f.specs, *spec)
+
+	if f.hang {
+		<-ctx.Done()
+
+		return f.result, errors.Wrap(ctx.Err(), "failed to add a target")
+	}
 
 	return f.result, f.err
 }

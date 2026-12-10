@@ -489,11 +489,11 @@ Tests: `TestStatusOfABalancerWithAPublicInterfaceHoldsNoUnknownFieldAndNoTargetO
 
 ### N-K4
 
-No reconcile or release of a service holds a worker longer than five minutes: its Hetzner calls run under that deadline, so a call that hangs fails the reconcile instead.
+The Hetzner calls of one reconcile or release run under a five minute deadline, so a call that hangs fails the reconcile instead of holding a worker. The status writes around them are outside that deadline: a reconcile that runs out of time still publishes the balancer it reached (M-K1).
 
 Status: pending (controller: this change)
 
-Tests: `TestReconcileAndReleaseRunUnderAFiveMinuteDeadline`
+Tests: `TestReconcileAndReleaseRunUnderAFiveMinuteDeadline`, `TestReconcileThatRunsOutOfTimeStillPublishesTheBalancerItReached`
 
 ## P. Process
 

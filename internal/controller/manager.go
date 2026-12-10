@@ -47,6 +47,7 @@ func Setup(mgr ctrl.Manager, cfg *config.Config, balancers hetzner.Balancers) er
 		Recorder:  mgr.GetEventRecorder(RecorderName),
 		Config:    cfg,
 		Memo:      &memo.Memo{},
+		Metrics:   NewServiceMetrics(metrics.Registry),
 	}
 
 	err := reconciler.SetupWithManager(mgr)
