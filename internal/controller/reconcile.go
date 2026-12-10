@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/cockroachdb/errors"
 	corev1 "k8s.io/api/core/v1"
@@ -47,7 +48,15 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 
 	result, err := r.Balancers.Reconcile(ctx, r.spec(svc, settings, ips))
 	if err != nil {
-		return ctrl.Result{}, errors.Wrap(err, "failed to reconcile the load balancer")
+		var statusErr error
+
+		// A later step failed after the balancer was found or created, so
+		// its address is published all the same, if it has one.
+		if len(r.ingress(svc, settings, result.Balancer)) > 0 {
+			statusErr = r.writeStatus(ctx, svc, settings, result.Balancer)
+		}
+
+		return ctrl.Result{}, errors.Join(errors.Wrap(err, "failed to reconcile the load balancer"), statusErr)
 	}
 
 	err = r.writeStatus(ctx, svc, settings, result.Balancer)
@@ -55,27 +64,55 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 		return ctrl.Result{}, err
 	}
 
+	requeue := r.report(svc, settings, &result)
+
+	// Nothing in the cluster changes when Hetzner issues the certificate, so
+	// no reconcile may be skipped until it has; an earlier record would skip
+	// a revert to what it applied.
+	if result.CertificatePending {
+		r.Memo.Forget(svc.UID)
+	} else {
+		r.Memo.Record(svc.UID, fingerprint, now, requeue)
+	}
+
+	log.FromContext(ctx).Info("load balancer reconciled", "balancer", result.Balancer.Name, "targets", len(ips))
+
+	return ctrl.Result{RequeueAfter: requeue}, nil
+}
+
+// report raises the events for what the balancer of svc could not do and
+// returns how soon to reconcile svc again: after the resync interval, or
+// sooner while targets are missing or the managed certificate is not issued.
+func (r *ServiceReconciler) report(svc *corev1.Service, settings *annotations.Settings, result *hetzner.Result) time.Duration {
+	for _, warning := range settings.Warnings {
+		r.warn(svc, ReasonSettingIgnored, warning)
+	}
+
+	if len(result.PrimaryIPsNotApplied) > 0 {
+		r.warn(svc, ReasonPrimaryIPsNotApplied, "Primary IPs the load balancer does not have: "+strings.Join(result.PrimaryIPsNotApplied, ", ")+
+			"; a load balancer takes Primary IPs only when it is created")
+	}
+
 	if result.TargetsDropped > 0 {
 		r.warn(svc, ReasonTargetsDropped, fmt.Sprintf("targets left out: %d, a balancer of type %s takes no more", result.TargetsDropped, settings.Type))
 	}
 
-	requeue := r.Config.ResyncInterval
-
-	if result.TargetsRefused > 0 {
-		var changed bool
-
-		requeue, changed = r.missingTargetsRetry(svc.UID, result.TargetsRefused)
-		if changed {
-			r.warn(svc, ReasonTargetsMissing, fmt.Sprintf("targets the load balancer refused: %d; they are retried until it takes them, and the controller log says why", result.TargetsRefused))
-		}
-	} else {
+	if result.TargetsRefused == 0 && !result.CertificatePending {
 		r.forgetMisses(svc.UID)
+
+		return r.Config.ResyncInterval
 	}
 
-	r.Memo.Record(svc.UID, fingerprint, now, requeue)
-	log.FromContext(ctx).Info("load balancer reconciled", "balancer", result.Balancer.Name, "targets", len(ips))
+	requeue, refusedChanged, failureChanged := r.retry(svc.UID, result)
+	if refusedChanged {
+		r.warn(svc, ReasonTargetsMissing, fmt.Sprintf("targets the load balancer refused: %d; they are retried until it takes them, and the controller log says why", result.TargetsRefused))
+	}
 
-	return ctrl.Result{RequeueAfter: requeue}, nil
+	if failureChanged {
+		r.warn(svc, ReasonCertificateFailed, "the managed certificate cannot be issued: "+r.redact(result.CertificateFailed)+"; it is retried until it is")
+	}
+
+	return requeue
 }
 
 // settings parses the annotations of svc and adds the finalizer, unless
@@ -98,24 +135,35 @@ func (r *ServiceReconciler) settings(ctx context.Context, svc *corev1.Service) (
 		}
 	}
 
-	return settings, false, errors.Wrap(err, "failed to read the annotations")
+	// A published address is what tells a service that has a balancer from
+	// one the finalizer went on before its balancer was created.
+	if len(svc.Status.LoadBalancer.Ingress) > 0 && errors.Is(err, annotations.ErrSourceRangesUnsupported) {
+		err = errors.Mark(err, errBalancerStaysOpen)
+	}
+
+	return settings, false, errors.Wrap(err, "failed to read the service settings")
 }
 
 func (r *ServiceReconciler) spec(svc *corev1.Service, settings *annotations.Settings, ips []string) *hetzner.Spec {
 	name, legacyName := naming.For(settings.Name, r.Config.ClusterName, svc.Name, svc.Namespace)
 
 	return &hetzner.Spec{
-		ServiceUID:      string(svc.UID),
-		Name:            name,
-		LegacyName:      legacyName,
-		Location:        settings.Location,
-		Type:            settings.Type,
-		Algorithm:       settings.Algorithm,
-		PublicInterface: settings.PublicInterface,
-		Network:         settings.Network,
-		PrivateIP:       settings.PrivateIP,
-		Services:        settings.Listeners,
-		Targets:         ips,
+		ServiceUID:                string(svc.UID),
+		Name:                      name,
+		LegacyName:                legacyName,
+		Location:                  settings.Location,
+		Type:                      settings.Type,
+		Algorithm:                 settings.Algorithm,
+		PublicInterface:           settings.PublicInterface,
+		Network:                   settings.Network,
+		PrivateIP:                 settings.PrivateIP,
+		PrimaryIPv4:               settings.PrimaryIPv4,
+		PrimaryIPv6:               settings.PrimaryIPv6,
+		IPv4RDNS:                  settings.IPv4RDNS,
+		IPv6RDNS:                  settings.IPv6RDNS,
+		ManagedCertificateDomains: settings.HTTP.ManagedCertificateDomains,
+		Services:                  settings.Listeners,
+		Targets:                   ips,
 	}
 }
 

@@ -592,6 +592,7 @@ func TestRefusedTargetsRaiseAWarningWhenTheyAppearAndWhenTheirCountChanges(t *te
 	refuse(h, 3)
 	requeues(t, h, 1)
 	requireEvents(t, h, controller.ReasonTargetsMissing, 3)
+	require.Len(t, h.balancers.Calls(), 7, "a retry was skipped")
 }
 
 func TestMissingTargetsRequeueWithinThirtySeconds(t *testing.T) {

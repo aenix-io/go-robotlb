@@ -69,7 +69,11 @@ func Setup(mgr ctrl.Manager, cfg *config.Config, balancers hetzner.Balancers) er
 
 // NewBalancers returns the Hetzner Cloud client for cfg, which talks to the
 // configured endpoint, logs to the default logger and counts its requests
-// in the manager's metrics; opts come last and override.
+// in the manager's metrics; opts come last and override. The client places
+// a new balancer at the location of the spec, else at the location of its
+// Primary IP, else in the zone of its network, else in hel1; serves a
+// listener on port 80 until a redirect to HTTPS can take the port; and
+// leaves a managed certificate that another balancer uses.
 func NewBalancers(cfg *config.Config, opts ...hetzner.Option) *hetzner.Client {
 	defaults := []hetzner.Option{hetzner.WithLogger(slog.Default()), hetzner.WithMetrics(metrics.Registry)}
 	if cfg.HCloudEndpoint != "" {

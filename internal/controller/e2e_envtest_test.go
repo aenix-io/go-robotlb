@@ -259,6 +259,39 @@ func TestE2EServiceOfAnotherClassMakesNoRequest(t *testing.T) {
 	c.addNode(t, "e2e-foreign-a", "203.0.113.1")
 	c.quiet(t, func() { c.addService(t, "web", withClass("example.com/other")) })
 	assert.Empty(t, c.service(t, "web").Finalizers)
+
+	// The same controller serves a service of its own class, so the quiet
+	// above was not a controller that never ran.
+	c.addService(t, "live")
+	c.converged(t, "live", "203.0.113.1")
+}
+
+func TestE2EManagedDomainsOnAnHTTPServiceAreRefusedWithoutACertificateRequest(t *testing.T) {
+	c := newCluster(t)
+	c.addNode(t, "e2e-managed-http-a", "203.0.113.1")
+	c.addService(t, "web", withAnnotations(
+		annotations.ListenerProtocol, "http",
+		annotations.HTTPManagedCertificateDomains, "shop.example.com",
+	))
+
+	require.Eventually(t, func() bool {
+		var list corev1.EventList
+		require.NoError(t, c.client.List(t.Context(), &list, client.InNamespace(c.namespace)))
+
+		for _, e := range list.Items {
+			if e.Reason == controller.ReasonSyncFailed && e.InvolvedObject.Name == "web" {
+				return strings.Contains(e.Message, annotations.HTTPManagedCertificateDomains)
+			}
+		}
+
+		return false
+	}, timeout, tick)
+
+	for _, request := range c.fake.Journal() {
+		assert.False(t, strings.HasPrefix(request.Path, "/certificates"), "%s %s", request.Method, request.Path)
+	}
+
+	assert.Empty(t, c.fake.Mutations())
 }
 
 func TestE2EReconcileWithNothingChangedMakesNoRequest(t *testing.T) {

@@ -276,6 +276,7 @@ func TestFingerprintChangesWithTheRobotlbAnnotationsThatAffectAnExistingBalancer
 		"node selector added":  func(a map[string]string) { a["robotlb/node-selector"] = "role=edge" },
 		"ip mode added":        func(a map[string]string) { a["robotlb/ip-mode"] = "Proxy" },
 		"public interface off": func(a map[string]string) { a["robotlb/lb-public-interface"] = "false" },
+		"Primary IP added":     func(a map[string]string) { a["robotlb/lb-primary-ipv4"] = "edge-v4" },
 	} {
 		svc := service()
 		change(svc.Annotations)

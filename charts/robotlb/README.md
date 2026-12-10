@@ -35,6 +35,14 @@ envs:
 
 Integers may be left unquoted; the chart writes them out in decimal. Quote other values: YAML reads a bare `on`, `off`, `yes` or `no` as a boolean, so `ROBOTLB_LOG_LEVEL: off` would arrive as `false`. A variable written without a value, `NAME:`, is set to an empty string. `ROBOTLB_LOG_LEVEL` is the exception, because it has a default in this chart: Helm drops a null key that has a default, and the controller falls back to its own default. Some variables belong to the chart and are refused in `envs`: `ROBOTLB_METRICS_BIND_ADDRESS` comes from `metrics.port`, `ROBOTLB_HEALTH_PROBE_BIND_ADDRESS` from `probes.port`, `ROBOTLB_LEADER_ELECT` and `ROBOTLB_LEADER_ELECTION_NAMESPACE` from `leaderElection.enabled`, and `ROBOTLB_LEADER_ELECTION_ID` from the release's full name. Each port also sets the container port of the same name, which the probes and the metrics Service use.
 
+## One release per cluster
+
+Install one release per cluster. Every release serves the `robotlb` class and, with `ROBOTLB_HANDLE_UNCLASSED` left on, Services without a class, and all of them put the same `robotlb/finalizer` on a Service, so two releases would act on the same Services even with different `ROBOTLB_LB_CLASS` values.
+
+## Managed certificates
+
+When a Service goes, the controller deletes its balancer and the managed certificates it created for the Service, except one that another balancer still uses.
+
 ## Replicas and leader election
 
 With `leaderElection.enabled` false, the default, the chart refuses `replicas` above 1 and replaces the pod with the `Recreate` strategy, so two controllers never act on the same balancers. It still sets `ROBOTLB_LEADER_ELECT` to `false`, so a key of that name in a Secret from `existingSecrets` cannot turn leader election on without the Role below.

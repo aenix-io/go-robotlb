@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"sync"
@@ -46,15 +47,25 @@ const (
 	// ReasonPortsNotExposed is the reason of the Warning event for ports the
 	// balancer cannot listen on.
 	ReasonPortsNotExposed = "LoadBalancerPortsNotExposed"
+	// ReasonPrimaryIPsNotApplied is the reason of the Warning event for
+	// wanted Primary IPs an existing balancer does not have.
+	ReasonPrimaryIPsNotApplied = "LoadBalancerPrimaryIPsNotApplied"
+	// ReasonCertificateFailed is the reason of the Warning event for a
+	// managed certificate Hetzner cannot issue.
+	ReasonCertificateFailed = "LoadBalancerCertificateFailed"
+	// ReasonSettingIgnored is the reason of the Warning event for what a
+	// service asks that its balancer does without.
+	ReasonSettingIgnored = "LoadBalancerSettingIgnored"
 	// ActionReconcile is the action of every event the controller raises.
 	ActionReconcile = "Reconcile"
 	// MaxEventNote is the longest event note, in bytes, the events API takes.
 	MaxEventNote = 1024
 
 	conflictRetry = time.Second
-	// firstMissingTargetsRetry is how soon a balancer that refused some
-	// targets is reconciled again; the wait doubles while they stay missing.
-	firstMissingTargetsRetry = 30 * time.Second
+	// firstWait is how soon a service whose balancer refused some targets,
+	// or whose managed certificate is not issued, is reconciled again; each
+	// wait doubles while its condition lasts.
+	firstWait = 30 * time.Second
 )
 
 // ServiceReconciler gives each LoadBalancer Service it serves a Hetzner
@@ -73,12 +84,20 @@ type ServiceReconciler struct {
 }
 
 // misses is what the reconciles in a row that left targets of a service
-// missing saw.
+// missing, or its managed certificate not issued, saw.
 type misses struct {
-	reconciles int
-	// refused is how many targets the last of them left missing.
-	refused int
+	// targetRetries counts the reconciles in a row that left targets
+	// missing, refused how many the last of them left missing.
+	targetRetries, refused int
+	// certificateRetries counts the reconciles in a row that left the
+	// certificate not issued, failure why it last could not be.
+	certificateRetries int
+	failure            string
 }
+
+// errBalancerStaysOpen marks the error of a service that has a balancer and
+// asks for source ranges.
+var errBalancerStaysOpen = errors.New("the balancer stays reachable from everywhere")
 
 // Reconcile releases the balancer of a Service the controller owns and no
 // longer serves, and converges the balancer of a Service it serves.
@@ -169,6 +188,8 @@ func (r *ServiceReconciler) note(svc *corev1.Service, err error) string {
 			", otherwise set the " + annotations.Balancer + " annotation to give this service another name"
 	case errors.Is(err, hetzner.ErrBalancerUnrecognisableWithoutNodes):
 		note += "; it is recognised once the service has a target node"
+	case errors.Is(err, errBalancerStaysOpen):
+		note += "; the load balancer the service has stays reachable from everywhere and is no longer updated until the ranges are removed"
 	}
 
 	return note
@@ -196,13 +217,15 @@ func truncate(text string, limit int) string {
 	return text[:cut]
 }
 
-// missingTargetsRetry records one more reconcile of the service with uid
-// that left refused targets missing. It returns how soon to try again: 30
-// seconds, doubled for every such reconcile before it in a row, at most the
-// resync interval, which a target Hetzner refuses for good would otherwise
-// turn into a request every 30 seconds. It also reports whether the targets
-// just went missing or their number changed.
-func (r *ServiceReconciler) missingTargetsRetry(uid types.UID, refused int) (time.Duration, bool) {
+// retry records one more reconcile of the service with uid that left
+// refused targets missing or its managed certificate not issued. It returns
+// how soon to try again: each of the two backs off on its own, from 30
+// seconds doubled for every reconcile in a row it lasted, at most the resync
+// interval, which a target or certificate Hetzner refuses for good would
+// otherwise turn into a request every 30 seconds, and the sooner wait wins.
+// It also reports whether the number of missing targets changed, and
+// whether the certificate's failure did.
+func (r *ServiceReconciler) retry(uid types.UID, result *hetzner.Result) (time.Duration, bool, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -211,9 +234,35 @@ func (r *ServiceReconciler) missingTargetsRetry(uid types.UID, refused int) (tim
 	}
 
 	seen := r.misses[uid]
+	next := misses{}
+	wait := r.Config.ResyncInterval
 
-	wait := firstMissingTargetsRetry
-	for range seen.reconciles {
+	if result.TargetsRefused > 0 {
+		wait = min(wait, r.backoff(seen.targetRetries))
+		next.targetRetries, next.refused = seen.targetRetries+1, result.TargetsRefused
+	}
+
+	// The last failure stays while a retried issuance is pending again, so the
+	// same failure after it is no new one; it goes once the certificate is
+	// issued.
+	if result.CertificatePending {
+		wait = min(wait, r.backoff(seen.certificateRetries))
+		next.certificateRetries, next.failure = seen.certificateRetries+1, cmp.Or(result.CertificateFailed, seen.failure)
+	}
+
+	r.misses[uid] = next
+
+	refusedChanged := result.TargetsRefused > 0 && result.TargetsRefused != seen.refused
+	failureChanged := result.CertificateFailed != "" && result.CertificateFailed != seen.failure
+
+	return wait, refusedChanged, failureChanged
+}
+
+// backoff is 30 seconds doubled for each of the retries before, at most the
+// resync interval.
+func (r *ServiceReconciler) backoff(retries int) time.Duration {
+	wait := firstWait
+	for range retries {
 		if wait >= r.Config.ResyncInterval {
 			break
 		}
@@ -221,9 +270,7 @@ func (r *ServiceReconciler) missingTargetsRetry(uid types.UID, refused int) (tim
 		wait *= 2
 	}
 
-	r.misses[uid] = misses{reconciles: seen.reconciles + 1, refused: refused}
-
-	return min(wait, r.Config.ResyncInterval), seen.reconciles == 0 || seen.refused != refused
+	return min(wait, r.Config.ResyncInterval)
 }
 
 // forgetMisses starts the backoff of the service with uid over.
