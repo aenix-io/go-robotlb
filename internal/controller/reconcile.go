@@ -69,9 +69,14 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 	}
 
 	requeue := r.Config.ResyncInterval
+
 	if result.TargetsMissing {
-		requeue = r.missingTargetsRetry(svc.UID)
-		r.warn(svc, ReasonTargetsMissing, fmt.Sprintf("Hetzner refused some targets of the load balancer, see the controller log; next attempt in %s", requeue))
+		var changed bool
+
+		requeue, changed = r.missingTargetsRetry(svc.UID, result.TargetsRefused)
+		if changed {
+			r.warn(svc, ReasonTargetsMissing, fmt.Sprintf("targets the load balancer refused: %d; they are retried until it takes them, and the controller log says why", result.TargetsRefused))
+		}
 	} else {
 		r.forgetMisses(svc.UID)
 	}

@@ -68,10 +68,16 @@ type ServiceReconciler struct {
 	// Now is the clock of the memo; nil is time.Now.
 	Now func() time.Time
 
-	mu sync.Mutex
-	// misses counts, per service, the reconciles in a row that left
-	// targets missing.
-	misses map[types.UID]int
+	mu     sync.Mutex
+	misses map[types.UID]misses
+}
+
+// misses is what the reconciles in a row that left targets of a service
+// missing saw.
+type misses struct {
+	reconciles int
+	// refused is how many targets the last of them left missing.
+	refused int
 }
 
 // Reconcile releases the balancer of a Service the controller owns and no
@@ -190,21 +196,24 @@ func truncate(text string, limit int) string {
 	return text[:cut]
 }
 
-// missingTargetsRetry counts one more reconcile of the service with uid
-// that left targets missing, and returns how soon to try again: 30 seconds,
-// doubled for every such reconcile before it in a row, at most the resync
-// interval, which a target Hetzner refuses for good would otherwise turn
-// into a request every 30 seconds.
-func (r *ServiceReconciler) missingTargetsRetry(uid types.UID) time.Duration {
+// missingTargetsRetry records one more reconcile of the service with uid
+// that left refused targets missing. It returns how soon to try again: 30
+// seconds, doubled for every such reconcile before it in a row, at most the
+// resync interval, which a target Hetzner refuses for good would otherwise
+// turn into a request every 30 seconds. It also reports whether the targets
+// just went missing or their number changed.
+func (r *ServiceReconciler) missingTargetsRetry(uid types.UID, refused int) (time.Duration, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if r.misses == nil {
-		r.misses = map[types.UID]int{}
+		r.misses = map[types.UID]misses{}
 	}
 
+	seen := r.misses[uid]
+
 	wait := firstMissingTargetsRetry
-	for range r.misses[uid] {
+	for range seen.reconciles {
 		if wait >= r.Config.ResyncInterval {
 			break
 		}
@@ -212,9 +221,9 @@ func (r *ServiceReconciler) missingTargetsRetry(uid types.UID) time.Duration {
 		wait *= 2
 	}
 
-	r.misses[uid]++
+	r.misses[uid] = misses{reconciles: seen.reconciles + 1, refused: refused}
 
-	return min(wait, r.Config.ResyncInterval)
+	return min(wait, r.Config.ResyncInterval), seen.reconciles == 0 || seen.refused != refused
 }
 
 // forgetMisses starts the backoff of the service with uid over.
