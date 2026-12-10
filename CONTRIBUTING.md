@@ -41,7 +41,7 @@ Before pushing, run the checks for the files you changed. Each command, or the w
 
 | Changed files | Check | Command |
 | --- | --- | --- |
-| `*.go`, `go.mod`, `go.sum`, `.golangci.yaml`, `docs/dev/contract.md`, `charts/robotlb/tests/*_test.yaml` | unit tests with the race detector, the contract check and golangci-lint | `make ci-go` |
+| `*.go`, `go.mod`, `go.sum`, `.golangci.yaml`, `docs/dev/contract.md`, `docs/configuration.md`, `charts/robotlb/tests/*_test.yaml` | unit tests with the race detector, the configuration reference against the flags, the contract check and golangci-lint | `make ci-go` |
 | `*.go`, `go.mod`, `go.sum` | `go.mod` and `go.sum` are tidy | `go mod tidy -diff` |
 | `docs/dev/contract.md`, `*_test.go`, `charts/robotlb/tests/*_test.yaml` | the contract check | `make check-contract` |
 | `*.go`, `go.mod`, `go.sum` | every test, the envtest suites included, against a control plane `setup-envtest` downloads | `make test-envtest` |
