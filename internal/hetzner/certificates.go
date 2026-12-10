@@ -59,7 +59,7 @@ func (c *Client) convergeManagedCertificate(ctx context.Context, balancer *hclou
 	} else {
 		created, err := c.createManagedCertificate(ctx, balancer.Name, spec.ServiceUID, want)
 		if rejected(err) {
-			result.CertificatePending, result.CertificateFailed = true, err.Error()
+			result.CertificatePending, result.CertificateFailed = true, "the create was refused: "+refusal(err)
 
 			return 0, nil
 		}
@@ -90,7 +90,7 @@ func (c *Client) convergeManagedCertificate(ctx context.Context, balancer *hclou
 			return c.api.Certificate.RetryIssuance(ctx, certificate)
 		})
 		if rejected(err) {
-			result.CertificateFailed += "; " + err.Error()
+			result.CertificateFailed += "; the retry was refused: " + refusal(err)
 
 			return 0, nil
 		}
@@ -224,6 +224,12 @@ func certificateName(balancerName string, domains []string) string {
 	suffix := fmt.Sprintf("-%08x", hash.Sum32())
 
 	return balancerName[:min(len(balancerName), maxCertificateName-len(suffix))] + suffix
+}
+
+// refusal is Hetzner's reason for refusing a request, without the
+// correlation ID of the answer, which differs on every answer.
+func refusal(err error) string {
+	return hcloud.StabilizeError(err).Error()
 }
 
 func issuanceError(certificate *hcloud.Certificate) string {
