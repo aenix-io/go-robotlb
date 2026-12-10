@@ -57,9 +57,11 @@ func (c *Client) convergeManagedCertificate(ctx context.Context, balancer *hclou
 	if i >= 0 {
 		certificate = found.managed[i]
 	} else {
-		created, err := c.createManagedCertificate(ctx, balancer.Name, spec.ServiceUID, want)
+		name := certificateName(balancer.Name, want)
+
+		created, err := c.createManagedCertificate(ctx, name, spec.ServiceUID, want)
 		if rejected(err) {
-			result.CertificatePending, result.CertificateFailed = true, "the create was refused: "+refusal(err)
+			result.CertificatePending, result.CertificateFailed = true, "creating certificate "+quote(name)+" was refused: "+refusal(err)
 
 			return 0, nil
 		}
@@ -90,7 +92,7 @@ func (c *Client) convergeManagedCertificate(ctx context.Context, balancer *hclou
 			return c.api.Certificate.RetryIssuance(ctx, certificate)
 		})
 		if rejected(err) {
-			result.CertificateFailed += "; the retry was refused: " + refusal(err)
+			result.CertificateFailed += "; retrying the issuance of certificate " + quote(certificate.Name) + " was refused: " + refusal(err)
 
 			return 0, nil
 		}
@@ -102,11 +104,10 @@ func (c *Client) convergeManagedCertificate(ctx context.Context, balancer *hclou
 	return 0, nil
 }
 
-// createManagedCertificate asks Hetzner for a managed certificate for
-// domains and does not wait for its issuance, which takes a while.
-func (c *Client) createManagedCertificate(ctx context.Context, balancerName, serviceUID string, domains []string) (*hcloud.Certificate, error) {
-	name := certificateName(balancerName, domains)
-
+// createManagedCertificate asks Hetzner for a managed certificate called
+// name for domains and does not wait for its issuance, which takes a
+// while.
+func (c *Client) createManagedCertificate(ctx context.Context, name, serviceUID string, domains []string) (*hcloud.Certificate, error) {
 	created, err := fetch(ctx, c, "create certificate "+quote(name), func() (hcloud.CertificateCreateResult, *hcloud.Response, error) {
 		return c.api.Certificate.CreateCertificate(ctx, hcloud.CertificateCreateOpts{
 			Name:        name,
