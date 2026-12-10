@@ -70,18 +70,14 @@ e2e-cluster: ## Create the kind cluster of the end-to-end tests unless it exists
 			--kubeconfig $(E2E_KUBECONFIG) --wait 2m
 	$(BIN_DIR)/kind get kubeconfig --name $(E2E_CLUSTER) > $(E2E_KUBECONFIG)
 
-# The run must leave the user's kubeconfig alone: test-e2e fails when the
-# current-context of ~/.kube/config differs after the run, including a file
-# the run created.
-KUBE_CURRENT_CONTEXT = test ! -f "$$HOME/.kube/config" || awk '/^current-context:/ { print $$2 }' "$$HOME/.kube/config"
-
+# The run must leave the user's kubeconfig alone. It does not start while
+# ~/.kube/config holds the e2e cluster, and fails when the cluster appears
+# there during the run, whoever wrote it. One shell line, so the check
+# after the run only follows a check that passed before it.
 test-e2e: ## Run the end-to-end tests: the chart on kind against the fake Hetzner Cloud API
-	@before="$$($(KUBE_CURRENT_CONTEXT))"; \
+	@./hack/check-kubeconfig.sh $(E2E_CONTEXT) || { echo "nothing was run" >&2; exit 1; }; \
 		$(MAKE) --no-print-directory e2e-run; status=$$?; \
-		after="$$($(KUBE_CURRENT_CONTEXT))"; \
-		if [ "$$before" != "$$after" ]; then \
-			echo "the current-context of ~/.kube/config changed during the run from '$$before' to '$$after'" >&2; exit 1; \
-		fi; \
+		./hack/check-kubeconfig.sh $(E2E_CONTEXT) || { [ $$? -ne 1 ] || echo "they appeared there during the run" >&2; exit 1; }; \
 		exit $$status
 
 # Both images carry the tag e2e and are never pulled; the fake restarts on
