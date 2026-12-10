@@ -162,6 +162,7 @@ type options struct {
 	version     string
 	clock       Clock
 	logger      *slog.Logger
+	metrics     prometheus.Registerer
 	pollBackoff hcloud.BackoffFunc
 }
 
@@ -186,9 +187,10 @@ func WithLogger(logger *slog.Logger) Option {
 	return func(o *options) { o.logger = logger }
 }
 
-// WithMetrics is a stub.
-func WithMetrics(prometheus.Registerer) Option {
-	return func(*options) {}
+// WithMetrics counts the requests, their durations and those in flight in
+// registry.
+func WithMetrics(registry prometheus.Registerer) Option {
+	return func(o *options) { o.metrics = registry }
 }
 
 // Client implements Balancers with hcloud-go.
@@ -239,6 +241,10 @@ func New(token string, opts ...Option) *Client {
 
 	if settings.endpoint != "" {
 		clientOpts = append(clientOpts, hcloud.WithEndpoint(settings.endpoint))
+	}
+
+	if settings.metrics != nil {
+		clientOpts = append(clientOpts, hcloud.WithInstrumentation(settings.metrics))
 	}
 
 	return &Client{
