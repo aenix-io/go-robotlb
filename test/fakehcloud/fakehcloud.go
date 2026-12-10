@@ -167,7 +167,60 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	r.Body = io.NopCloser(bytes.NewReader(body))
+
+	// Handler only finds the route; ServeHTTP of the mux also fills in the
+	// path values the handlers read.
+	handler, pattern := s.mux.Handler(r)
+	if pattern == "" {
+		writeUnrouted(w, r, handler)
+
+		return
+	}
+
 	s.mux.ServeHTTP(w, r)
+}
+
+// writeUnrouted answers a request no route takes with the API's JSON
+// error, in place of the plain text of handler, which the mux returns for
+// it. The code for a method a path does not take is the fake's choice.
+func writeUnrouted(w http.ResponseWriter, r *http.Request, handler http.Handler) {
+	recorded := &statusRecorder{header: http.Header{}}
+	handler.ServeHTTP(recorded, r)
+
+	if recorded.status == http.StatusMethodNotAllowed {
+		w.Header().Set("Allow", recorded.header.Get("Allow"))
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", r.Method+" is not allowed on "+r.URL.Path)
+
+		return
+	}
+
+	writeError(w, http.StatusNotFound, "not_found", r.URL.Path+" not found")
+}
+
+// statusRecorder keeps the status and headers a handler writes.
+type statusRecorder struct {
+	header http.Header
+	status int
+}
+
+func (r *statusRecorder) Header() http.Header { return r.header }
+
+func (r *statusRecorder) Write(body []byte) (int, error) { return len(body), nil }
+
+func (r *statusRecorder) WriteHeader(status int) { r.status = status }
+
+// canonical copies header with canonical keys, so that a key written in
+// another case still replaces the header the fake sets itself.
+func canonical(header http.Header) http.Header {
+	out := http.Header{}
+
+	for key, values := range header {
+		for _, value := range values {
+			out.Add(key, value)
+		}
+	}
+
+	return out
 }
 
 // Fail adds a fault; faults are tried in the order they were added. It
@@ -181,7 +234,7 @@ func (s *Server) Fail(fault Fault) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	fault.Header = fault.Header.Clone()
+	fault.Header = canonical(fault.Header)
 	s.faults = append(s.faults, &fault)
 }
 

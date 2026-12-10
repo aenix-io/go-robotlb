@@ -507,9 +507,9 @@ func TestRefusedManagedCertificateGivesTheSameReasonEveryTime(t *testing.T) {
 		match func(fakehcloud.Request) bool
 		says  string
 	}{
-		"create": {nil, fakehcloud.Call(http.MethodPost, "/certificates"), "the create was refused"},
+		"create": {nil, fakehcloud.Call(http.MethodPost, "/certificates"), `creating certificate "web.shop-`},
 		"retry of a failed issuance": {
-			managed("uid-1", "web.shop-cert", "failed", "web.example.com"), fakehcloud.Call(http.MethodPost, "/actions/retry"), "the retry was refused",
+			managed("uid-1", "web.shop-cert", "failed", "web.example.com"), fakehcloud.Call(http.MethodPost, "/actions/retry"), `retrying the issuance of certificate "web.shop-cert" was refused`,
 		},
 	} {
 		h := newHarness(t)

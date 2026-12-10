@@ -662,12 +662,16 @@ func TestExistingBalancerOutsideTheZonesOfItsNetworkIsNeitherMovedNorRefused(t *
 	t.Parallel()
 
 	h := newHarness(t)
-	h.fake.AddNetworkInZones("private", "us-east")
-	id := h.fake.AddBalancer(owned("uid-1", targetsOf(nodes...)...))
+	network := h.fake.AddNetworkInZones("private", "us-east")
+	// Seeded already in the network, so that no attach, which the API
+	// would refuse in this zone, takes part.
+	seed := owned("uid-1", targetsOf(nodes...)...)
+	seed.PrivateNet = []schema.LoadBalancerPrivateNet{{Network: network, IP: "10.0.0.9"}}
+	id := h.fake.AddBalancer(seed)
 
 	_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withNetwork("private", "")))
 	require.NoError(t, err)
-	assert.Equal(t, []string{"attach_to_network"}, commands(h.fake.Journal()))
+	assert.Empty(t, h.fake.Mutations())
 	assert.Equal(t, "hel1", h.balancer(t, id).Location.Name)
 }
 

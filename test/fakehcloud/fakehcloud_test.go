@@ -535,3 +535,84 @@ func TestFakeGivesEveryJSONErrorACorrelationIDOfItsOwnUnlessAFaultScriptsOne(t *
 	assert.Len(t, ids, 3, "two answers shared a correlation ID")
 	assert.Equal(t, "scripted", correlationID(t, server, "/primary_ips"))
 }
+
+// As the API does, a balancer joins a network only in a zone where the
+// network has a subnet, when it is created in the network or attached.
+func TestFakeRefusesABalancerInAZoneWhereTheNetworkHasNoSubnet(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	network := fake.AddNetworkInZones("private", "us-east")
+	api := client(t, fake)
+
+	_, _, err := api.LoadBalancer.Create(t.Context(), hcloud.LoadBalancerCreateOpts{
+		Name: "private", LoadBalancerType: &hcloud.LoadBalancerType{Name: "lb11"},
+		Location: &hcloud.Location{Name: "hel1"}, Network: &hcloud.Network{ID: network}, PublicInterface: new(false),
+	})
+	assert.True(t, hcloud.IsError(err, hcloud.ErrorCodeNoSubnetAvailable), "create: %v", err)
+
+	public, _, err := api.LoadBalancer.Create(t.Context(), hcloud.LoadBalancerCreateOpts{
+		Name: "public", LoadBalancerType: &hcloud.LoadBalancerType{Name: "lb11"}, Location: &hcloud.Location{Name: "hel1"},
+	})
+	require.NoError(t, err)
+
+	_, _, err = api.LoadBalancer.AttachToNetwork(t.Context(), public.LoadBalancer, hcloud.LoadBalancerAttachToNetworkOpts{
+		Network: &hcloud.Network{ID: network},
+	})
+	assert.True(t, hcloud.IsError(err, hcloud.ErrorCodeNoSubnetAvailable), "attach: %v", err)
+}
+
+func TestFakeAnswersAnUnknownPathOrMethodWithTheAPIsJSONError(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(fakehcloud.New())
+	t.Cleanup(server.Close)
+
+	for _, tc := range []struct {
+		method, path, code string
+		status             int
+	}{
+		{http.MethodGet, "/nothing_here", "not_found", http.StatusNotFound},
+		{http.MethodDelete, "/load_balancer_types", "method_not_allowed", http.StatusMethodNotAllowed},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), tc.method, server.URL+tc.path, nil)
+		require.NoError(t, err)
+
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+
+		var body schema.ErrorResponse
+
+		decodeErr := json.UnmarshalRead(resp.Body, &body)
+		require.NoError(t, resp.Body.Close())
+		assert.Equal(t, tc.status, resp.StatusCode, tc.path)
+		require.NoError(t, decodeErr, "%s %s answered without the API's JSON error", tc.method, tc.path)
+		assert.Equal(t, tc.code, body.Error.Code, tc.path)
+
+		if tc.status == http.StatusMethodNotAllowed {
+			assert.Contains(t, resp.Header.Get("Allow"), http.MethodGet, "a 405 names the methods the path takes")
+		}
+	}
+}
+
+// A fault's header keys are canonicalized, so a key written in another
+// case still replaces the header the fake would set itself.
+func TestFakeCanonicalizesTheHeaderKeysOfAFault(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	fake.Fail(fakehcloud.Fault{
+		Match: fakehcloud.Call(http.MethodGet, "/networks"), Times: 1, Status: http.StatusForbidden, Code: "forbidden",
+		Header: http.Header{"x-correlation-id": {"scripted"}},
+	})
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/networks", nil)
+	require.NoError(t, err)
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Equal(t, []string{"scripted"}, resp.Header.Values("X-Correlation-ID"))
+}

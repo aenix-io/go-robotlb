@@ -159,6 +159,12 @@ check_based 1 "a chart test listed at the base that no item lists now fails" \
   "charts/demo/tests/demo_test.yaml: renders no Secret is listed at BASE"
 check_based 0 "a test moved to another item passes" \
   "$(based_repo "${covered}" "${alpha_only}"$'\n'"$(item N-X2 'Status: pending (phase 3)' 'Tests: `TestAlphaBeta`')")"
+check_based 1 "an item at the base that is gone fails, though another item lists its tests" \
+  "$(based_repo "${covered}"$'\n'"$(item N-X3 'Status: covered' 'Tests: `TestAlpha`')" "${covered}")" \
+  "N-X3 is an item at BASE"
+check_based 1 "an item gone since the base fails when its heading there ends in spaces" \
+  "$(based_repo "${covered}"$'\n'"$(item 'N-X3  ' 'Status: covered' 'Tests: `TestAlpha`')" "${covered}")" \
+  "N-X3 is an item at BASE"
 repo="$(based_repo "${covered}" "${alpha_only}")"
 printf 'package pkg\n\nfunc TestAlpha(t *testing.T) {}\n' > "${repo}/pkg/pkg_test.go"
 check_based 0 "a test deleted together with its listing passes" "${repo}"

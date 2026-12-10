@@ -1,0 +1,128 @@
+suite: a values file of robotlb's chart
+templates:
+  - deployment.yaml
+  - serviceaccount.yaml
+  - clusterrole.yaml
+  - clusterrolebinding.yaml
+values:
+  - values/robotlb-chart.yaml
+tests:
+  - it: renders a values file written for robotlb's chart
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: runs the image and pull settings the values name
+    template: deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example.com/robotlb:v9.9.9
+      - equal:
+          path: spec.template.spec.containers[0].imagePullPolicy
+          value: Always
+      - equal:
+          path: spec.template.spec.imagePullSecrets
+          value:
+            - name: registry-credentials
+
+  - it: names the objects after fullnameOverride and labels them with nameOverride
+    template: deployment.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: edge-lb
+      - equal:
+          path: metadata.labels["app.kubernetes.io/name"]
+          value: lb
+
+  - it: passes envs to the controller and existingSecrets as envFrom
+    template: deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ROBOTLB_LOG_LEVEL
+            value: debug
+      - equal:
+          path: spec.template.spec.containers[0].envFrom
+          value:
+            - secretRef:
+                name: hcloud-token
+
+  - it: creates the service account the values describe and runs the pod under it
+    asserts:
+      - template: serviceaccount.yaml
+        equal:
+          path: metadata.name
+          value: edge-lb-controller
+      - template: serviceaccount.yaml
+        equal:
+          path: metadata.annotations
+          value:
+            example.com/owner: platform
+      - template: serviceaccount.yaml
+        equal:
+          path: automountServiceAccountToken
+          value: false
+      - template: deployment.yaml
+        equal:
+          path: spec.template.spec.serviceAccountName
+          value: edge-lb-controller
+      - template: clusterrolebinding.yaml
+        equal:
+          path: subjects[0].name
+          value: edge-lb-controller
+
+  - it: grants the permissions as the rules of the cluster role
+    template: clusterrole.yaml
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["services"]
+              verbs: ["get", "list", "watch"]
+
+  - it: puts the pod settings on the pod and its container
+    template: deployment.yaml
+    asserts:
+      - isSubset:
+          path: spec.template.metadata.annotations
+          content:
+            example.com/scrape: "true"
+      - isSubset:
+          path: spec.template.metadata.labels
+          content:
+            example.com/team: platform
+      - isSubset:
+          path: spec.template.spec.securityContext
+          content:
+            runAsUser: 1000
+      - isSubset:
+          path: spec.template.spec.containers[0].securityContext
+          content:
+            runAsGroup: 1000
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits
+          value:
+            memory: 128Mi
+      - equal:
+          path: spec.template.spec.nodeSelector
+          value:
+            example.com/pool: edge
+      - equal:
+          path: spec.template.spec.tolerations
+          value:
+            - key: example.com/edge
+              operator: Exists
+              effect: NoSchedule
+      - equal:
+          path: spec.template.spec.affinity
+          value:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: kubernetes.io/os
+                        operator: In
+                        values: [linux]

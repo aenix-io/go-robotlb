@@ -273,6 +273,9 @@ type options struct {
 	logger      *slog.Logger
 	metrics     prometheus.Registerer
 	pollBackoff hcloud.BackoffFunc
+	// requestTimeout bounds each request to Hetzner Cloud, its answer
+	// included.
+	requestTimeout time.Duration
 }
 
 // WithEndpoint sends the requests to endpoint instead of the Hetzner Cloud
@@ -315,6 +318,25 @@ type Client struct {
 
 var _ Balancers = (*Client)(nil)
 
+// settingsOf returns the defaults with opts applied.
+func settingsOf(opts []Option) options {
+	settings := options{
+		clock:  wallClock{},
+		logger: slog.Default(),
+		pollBackoff: hcloud.ExponentialBackoffWithOpts(hcloud.ExponentialBackoffOpts{
+			Base:       firstPoll,
+			Multiplier: 2,
+			Cap:        longestPoll,
+		}),
+		requestTimeout: requestTimeout,
+	}
+	for _, opt := range opts {
+		opt(&settings)
+	}
+
+	return settings
+}
+
 const (
 	application    = "go-robotlb"
 	requestTimeout = 30 * time.Second
@@ -328,24 +350,13 @@ const (
 // metrics go to that registry; when it cannot take them, New logs that and
 // the Client works without them.
 func New(token string, opts ...Option) *Client {
-	settings := options{
-		clock:  wallClock{},
-		logger: slog.Default(),
-		pollBackoff: hcloud.ExponentialBackoffWithOpts(hcloud.ExponentialBackoffOpts{
-			Base:       firstPoll,
-			Multiplier: 2,
-			Cap:        longestPoll,
-		}),
-	}
-	for _, opt := range opts {
-		opt(&settings)
-	}
+	settings := settingsOf(opts)
 
 	gate := ratelimit.New(http.DefaultTransport, settings.clock.Now)
 	clientOpts := []hcloud.ClientOption{
 		hcloud.WithToken(token),
 		hcloud.WithApplication(application, settings.version),
-		hcloud.WithHTTPClient(&http.Client{Transport: gate, Timeout: requestTimeout}),
+		hcloud.WithHTTPClient(&http.Client{Transport: gate, Timeout: settings.requestTimeout}),
 		hcloud.WithRetryOpts(hcloud.RetryOpts{MaxRetries: 0}),
 		hcloud.WithPollOpts(hcloud.PollOpts{BackoffFunc: settings.pollBackoff}),
 	}

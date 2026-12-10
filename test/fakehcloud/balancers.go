@@ -458,8 +458,14 @@ func (s *Server) attachToNetwork(balancer *schema.LoadBalancer, body []byte) *ap
 // address, or at one of the fake's choice when requested is nil. caller
 // holds mu.
 func (s *Server) attach(balancer *schema.LoadBalancer, networkID int64, requested *string) *apiError {
-	if !slices.ContainsFunc(s.networks, func(n schema.Network) bool { return n.ID == networkID }) {
+	i := slices.IndexFunc(s.networks, func(n schema.Network) bool { return n.ID == networkID })
+	if i < 0 {
 		return notFound("network with ID %d not found", networkID)
+	}
+
+	zone := balancer.Location.NetworkZone
+	if !slices.ContainsFunc(s.networks[i].Subnets, func(subnet schema.NetworkSubnet) bool { return subnet.NetworkZone == zone }) {
+		return &apiError{http.StatusUnprocessableEntity, "no_subnet_available", fmt.Sprintf("network %d has no subnet in network zone %s", networkID, zone)}
 	}
 
 	if slices.ContainsFunc(balancer.PrivateNet, func(n schema.LoadBalancerPrivateNet) bool { return n.Network == networkID }) {
