@@ -34,7 +34,7 @@ The controller checks its settings before it starts. When any is invalid it exit
 | `--default-lb-proxy-mode-enabled` | `ROBOTLB_DEFAULT_LB_PROXY_MODE_ENABLED` | `false` | Send the PROXY protocol header to the targets. |
 | `--default-ip-mode` | `ROBOTLB_DEFAULT_IP_MODE` | `VIP` | `ipMode` written to the Service status: `VIP` or `Proxy`. A Service with the PROXY protocol gets `Proxy` whatever this says. |
 | `--ipv6-ingress` | `ROBOTLB_IPV6_INGRESS` | `false` | Write the balancer's public IPv6 address to the Service status next to the IPv4 one. |
-| `--resync-interval` | `ROBOTLB_RESYNC_INTERVAL` | `300` | Longest time, in seconds, between reconciles of a Service nothing changed, 1 to 31536000. |
+| `--resync-interval` | `ROBOTLB_RESYNC_INTERVAL` | `300` | Seconds from a successful reconcile to the next one of a Service nothing changed, 1 to 31536000; shorter while Hetzner Cloud refuses some of its targets. |
 | `--log-level` | `ROBOTLB_LOG_LEVEL` | `INFO` | `off`, `error`, `warn`, `info`, `debug` or `trace` in any case, or `0` to `5`; empty is `info`. |
 | `--log-format` | `ROBOTLB_LOG_FORMAT` | `json` | `json` or `text`. |
 | `--lb-class` | `ROBOTLB_LB_CLASS` | `robotlb.aenix.io/hetzner` | `spec.loadBalancerClass` the controller serves, besides `robotlb`. Changing it releases the Services of the old class and deletes their balancers. |
