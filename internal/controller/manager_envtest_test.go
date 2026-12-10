@@ -6,18 +6,23 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/aenix-io/go-robotlb/internal/config"
 	"github.com/aenix-io/go-robotlb/internal/controller"
+	"github.com/aenix-io/go-robotlb/test/fakehcloud"
 )
 
-func TestManagerAnswersHealthAndReadinessProbes(t *testing.T) {
+// Run registers its controller under a name a process takes once, so one
+// test covers everything Run itself sets up.
+func TestRunAnswersProbesAndNamesItsBuildVersionToHetzner(t *testing.T) {
 	t.Parallel()
 
 	env := &envtest.Environment{}
@@ -25,23 +30,35 @@ func TestManagerAnswersHealthAndReadinessProbes(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, env.Stop()) })
 
+	fake := fakehcloud.New()
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+
 	probeAddress := freeAddress(t)
+	cfg := testConfig(t, "--metrics-bind-address=0", "--health-probe-bind-address="+probeAddress, "--hcloud-endpoint="+server.URL)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 
-	go func() {
-		done <- controller.Run(ctx, restConfig, &config.Config{
-			MetricsBindAddress:      "0",
-			HealthProbeBindAddress:  probeAddress,
-			MaxConcurrentReconciles: 1,
-		})
-	}()
+	go func() { done <- controller.Run(ctx, restConfig, cfg, "v9.8.7-test") }()
 
 	for _, path := range []string{"/healthz", "/readyz"} {
 		assert.Eventually(t, func() bool {
 			return probeStatus(t, "http://"+probeAddress+path) == http.StatusOK
 		}, 30*time.Second, 100*time.Millisecond, "%s never answered 200", path)
 	}
+
+	c, err := client.New(restConfig, client.Options{})
+	require.NoError(t, err)
+
+	svc := lbService("web", func(svc *corev1.Service) {
+		svc.Namespace = "default"
+		svc.UID = ""
+		svc.ResourceVersion = ""
+		svc.Spec.Ports[0].NodePort = 0
+	})
+	require.NoError(t, c.Create(t.Context(), svc))
+	require.Eventually(t, func() bool { return len(fake.Journal()) > 0 }, 30*time.Second, 100*time.Millisecond, "the controller never called Hetzner")
+	assert.Contains(t, fake.Journal()[0].UserAgent, "go-robotlb/v9.8.7-test")
 
 	cancel()
 

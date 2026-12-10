@@ -82,7 +82,7 @@ func NewBalancers(cfg *config.Config, opts ...hetzner.Option) *hetzner.Client {
 // Run starts the manager with the Service reconciler, its health and
 // readiness probes, and leader election when cfg asks for it, and blocks
 // until ctx is done.
-func Run(ctx context.Context, restConfig *rest.Config, cfg *config.Config) error {
+func Run(ctx context.Context, restConfig *rest.Config, cfg *config.Config, _ string) error {
 	mgr, err := ctrl.NewManager(restConfig, ManagerOptions(cfg))
 	if err != nil {
 		return errors.Wrap(err, "failed to create manager")

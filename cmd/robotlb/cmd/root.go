@@ -60,15 +60,17 @@ func NewRootCommand(version, gitsha string, run RunFunc) *cobra.Command {
 	return root
 }
 
-// RunController runs the controller against the cluster the kubeconfig or
-// the in-cluster service account points at.
-func RunController(ctx context.Context, cfg *config.Config) error {
-	restConfig, err := ctrl.GetConfig()
-	if err != nil {
-		return errors.Wrap(err, "failed to load the kubeconfig")
-	}
+// RunController runs the controller of the given build version against the
+// cluster the kubeconfig or the in-cluster service account points at.
+func RunController(version string) RunFunc {
+	return func(ctx context.Context, cfg *config.Config) error {
+		restConfig, err := ctrl.GetConfig()
+		if err != nil {
+			return errors.Wrap(err, "failed to load the kubeconfig")
+		}
 
-	return errors.Wrap(controller.Run(ctx, restConfig, cfg), "failed to run the controller")
+		return errors.Wrap(controller.Run(ctx, restConfig, cfg, version), "failed to run the controller")
+	}
 }
 
 // FormatError renders err for the terminal: a rejected configuration as
