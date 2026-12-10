@@ -41,11 +41,11 @@ Before pushing, run the checks for the files you changed. Each command, or the w
 
 | Changed files | Check | Command |
 | --- | --- | --- |
-| `*.go` | unit tests with the race detector, the contract check and golangci-lint | `make ci-go` |
+| `*.go`, `go.mod`, `go.sum`, `.golangci.yaml`, `docs/dev/contract.md`, `charts/robotlb/tests/*_test.yaml` | unit tests with the race detector, the contract check and golangci-lint | `make ci-go` |
 | `*.go`, `go.mod`, `go.sum` | `go.mod` and `go.sum` are tidy | `go mod tidy -diff` |
-| `docs/dev/contract.md` | the contract check | `make check-contract` |
-| `internal/controller/**` | every test, the envtest suites included, against a control plane `setup-envtest` downloads | `make test-envtest` |
-| `hack/*.sh` | the `*_test.sh` next to each script | `make test-scripts` |
+| `docs/dev/contract.md`, `*_test.go`, `charts/robotlb/tests/*_test.yaml` | the contract check | `make check-contract` |
+| `*.go`, `go.mod`, `go.sum` | every test, the envtest suites included, against a control plane `setup-envtest` downloads | `make test-envtest` |
+| `hack/*.sh`, `charts/robotlb/**` | the `*_test.sh` next to each script | `make test-scripts` |
 | `hack/*.sh` | shellcheck | `shellcheck hack/*.sh` |
 | `charts/robotlb/**` | the helm-unittest suites | `make helm-test` |
 | `charts/robotlb/**` | helm lint and chart-testing lint | `make helm-lint` |
@@ -53,9 +53,9 @@ Before pushing, run the checks for the files you changed. Each command, or the w
 | `charts/robotlb/**` | `README.md` is what helm-docs generates | `make helm-docs && git diff --exit-code charts/robotlb/README.md` |
 | `.github/workflows/**` | actionlint | `actionlint` |
 | `.github/workflows/**` | every job that runs steps carries `timeout-minutes` | the "Every workflow job carries a timeout" step of `.github/workflows/pr.yaml` |
-| `.github/scripts/**`, `.github/workflows/**`, `renovate.json` | the PR labeller tests, and that Renovate tracks every pinned toolchain version in the workflows | `node --test .github/scripts/*.test.js` |
-| `**/*.md` | markdownlint | `make lint-md` |
-| `Containerfile`, `.containerignore`, `go.mod`, `go.sum` | the image builds for the local architecture; CI builds amd64 and arm64 | `make container` |
+| `.github/scripts/**`, `.github/workflows/**`, `.github/labels.yml`, `renovate.json` | the PR labeller tests, and that Renovate tracks every pinned toolchain version in the workflows | `node --test .github/scripts/*.test.js` |
+| `**/*.md`, `.markdownlint-cli2.yaml` | markdownlint | `make lint-md` |
+| `Containerfile`, `.containerignore`, `*.go`, `go.mod`, `go.sum` | the image builds for the local architecture; CI builds amd64 and arm64 | `make container` |
 | `Containerfile.fakehcloud`, `cmd/fakehcloud/**`, `test/fakehcloud/**`, `.containerignore`, `go.mod`, `go.sum` | the image of the fake Hetzner Cloud API builds for the local architecture | `make container-fakehcloud` |
 | `renovate.json` | the Renovate config validator in strict mode | the "Run renovate-config-validator" step of `.github/workflows/renovate-config.yaml` |
 | `.github/labels.yml` | description length, colour format, and names and aliases used once | the "Validate labels.yml" step of `.github/workflows/labels.yaml` |
