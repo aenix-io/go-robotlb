@@ -29,19 +29,22 @@ type FaultSpec struct {
 	Body         string      `json:"body"`
 }
 
-// Fault returns the Fault the spec describes.
+// Fault returns the Fault the spec describes, independent of later changes
+// to the spec.
 func (f *FaultSpec) Fault() Fault {
+	spec := *f
+
 	return Fault{
 		Match: func(r Request) bool {
-			return (f.Method == "" || r.Method == f.Method) &&
-				strings.HasSuffix(r.Path, f.PathSuffix) &&
-				strings.Contains(r.Body, f.BodyContains)
+			return (spec.Method == "" || r.Method == spec.Method) &&
+				strings.HasSuffix(r.Path, spec.PathSuffix) &&
+				strings.Contains(r.Body, spec.BodyContains)
 		},
-		Times:  f.Times,
-		Status: f.Status,
-		Code:   f.Code,
-		Header: f.Header,
-		Body:   f.Body,
+		Times:  spec.Times,
+		Status: spec.Status,
+		Code:   spec.Code,
+		Header: spec.Header.Clone(),
+		Body:   spec.Body,
 	}
 }
 
@@ -49,10 +52,10 @@ func (f *FaultSpec) Fault() Fault {
 // another process drives the fake through:
 //
 //	GET    /_fake/health      200
-//	POST   /_fake/balancers   a schema.LoadBalancer to seed; answers {"id": n}
+//	POST   /_fake/balancers   a schema.LoadBalancer to seed, under a free ID; answers {"id": n}
 //	GET    /_fake/balancers   every balancer
 //	POST   /_fake/networks    {"name": ...}; answers {"id": n}
-//	POST   /_fake/types       {"name": ..., "maxTargets": n}
+//	POST   /_fake/types       {"name": ..., "maxTargets": n}; a new name, n of 1 or more
 //	POST   /_fake/faults      a FaultSpec with a status from 400 to 599
 //	POST   /_fake/actions     {"runningPolls": n}, as KeepActionsRunning
 //	GET    /_fake/journal     the journal of API requests
@@ -90,9 +93,10 @@ func (s *Server) Handler() http.Handler {
 }
 
 // decodeControl decodes the request body into v, or answers 400 and
-// reports false.
+// reports false. A key v does not know is refused: names are matched
+// case-sensitively, and a misspelt one would leave its field empty.
 func decodeControl(w http.ResponseWriter, r *http.Request, v any) bool {
-	err := json.UnmarshalRead(r.Body, v)
+	err := json.UnmarshalRead(r.Body, v, json.RejectUnknownMembers(true))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, codeJSONError, err.Error())
 
@@ -104,9 +108,18 @@ func decodeControl(w http.ResponseWriter, r *http.Request, v any) bool {
 
 func (s *Server) seedBalancer(w http.ResponseWriter, r *http.Request) {
 	var seed schema.LoadBalancer
-	if decodeControl(w, r, &seed) {
-		writeJSON(w, http.StatusCreated, map[string]int64{idKey: s.AddBalancer(&seed)})
+	if !decodeControl(w, r, &seed) {
+		return
 	}
+
+	seeded, err := s.addBalancer(&seed)
+	if err != nil {
+		invalidInput("%v", err).write(w)
+
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]int64{idKey: seeded})
 }
 
 func (s *Server) seedNetwork(w http.ResponseWriter, r *http.Request) {
@@ -123,10 +136,18 @@ func (s *Server) seedType(w http.ResponseWriter, r *http.Request) {
 		Name       string `json:"name"`
 		MaxTargets int    `json:"maxTargets"`
 	}
-	if decodeControl(w, r, &seed) {
-		s.AddType(seed.Name, seed.MaxTargets)
-		w.WriteHeader(http.StatusNoContent)
+	if !decodeControl(w, r, &seed) {
+		return
 	}
+
+	err := s.AddType(seed.Name, seed.MaxTargets)
+	if err != nil {
+		invalidInput("%v", err).write(w)
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) scriptFault(w http.ResponseWriter, r *http.Request) {

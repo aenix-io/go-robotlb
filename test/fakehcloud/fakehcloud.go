@@ -7,6 +7,7 @@ package fakehcloud
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"io"
 	"maps"
@@ -18,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cockroachdb/errors"
 	"github.com/hetznercloud/hcloud-go/v2/hcloud/schema"
 )
 
@@ -102,7 +104,7 @@ func New() *Server {
 		name       string
 		maxTargets int
 	}{{defaultType, 25}, {"lb21", 75}, {"lb31", 150}} {
-		server.AddType(lbType.name, lbType.maxTargets)
+		server.types = append(server.types, schema.LoadBalancerType{ID: server.newID(), Name: lbType.name, MaxTargets: lbType.maxTargets})
 	}
 
 	server.mux.HandleFunc("GET /load_balancers", server.listBalancers)
@@ -194,12 +196,23 @@ func (s *Server) ResetJournal() {
 	s.journal = nil
 }
 
-// AddType adds a balancer type.
-func (s *Server) AddType(name string, maxTargets int) {
+// AddType adds a balancer type, or fails when it has no name, no room for
+// a target, or the name of a type that exists.
+func (s *Server) AddType(name string, maxTargets int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if name == "" || maxTargets < 1 {
+		return errors.Errorf("a balancer type needs a name and room for a target, not %q with %d", name, maxTargets)
+	}
+
+	if _, ok := s.typeByName(name); ok {
+		return errors.Errorf("a balancer type named %q exists", name)
+	}
+
 	s.types = append(s.types, schema.LoadBalancerType{ID: s.newID(), Name: name, MaxTargets: maxTargets})
+
+	return nil
 }
 
 // AddNetwork adds a private network and returns its ID. Names need not be
@@ -218,15 +231,51 @@ func (s *Server) AddNetwork(name string) int64 {
 // test can set up states the API would refuse to create, such as two
 // balancers of one name. Zero fields get defaults: an ID, type lb11,
 // location hel1, round_robin, and a public interface with addresses. It
-// returns the ID.
+// returns the ID, and panics when another balancer has the seed's ID.
 func (s *Server) AddBalancer(seed *schema.LoadBalancer) int64 {
+	id, err := s.addBalancer(seed)
+	if err != nil {
+		panic(err)
+	}
+
+	return id
+}
+
+// Balancer returns a copy of the balancer with id.
+func (s *Server) Balancer(id int64) (schema.LoadBalancer, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	balancer, ok := s.balancers[id]
+	if !ok {
+		return schema.LoadBalancer{}, false
+	}
+
+	return clone(balancer), true
+}
+
+// Balancers returns copies of every balancer, ordered by ID.
+func (s *Server) Balancers() []schema.LoadBalancer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.sortedBalancers()
+}
+
+func (s *Server) addBalancer(seed *schema.LoadBalancer) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, taken := s.balancers[seed.ID]; taken {
+		return 0, errors.Errorf("balancer %d exists", seed.ID)
+	}
 
 	balancer := clone(seed)
 	if balancer.ID == 0 {
 		balancer.ID = s.newID()
 	}
+
+	s.nextID = max(s.nextID, balancer.ID)
 
 	if balancer.LoadBalancerType.Name == "" {
 		balancer.LoadBalancerType.Name = defaultType
@@ -258,28 +307,7 @@ func (s *Server) AddBalancer(seed *schema.LoadBalancer) int64 {
 
 	s.balancers[balancer.ID] = &balancer
 
-	return balancer.ID
-}
-
-// Balancer returns a copy of the balancer with id.
-func (s *Server) Balancer(id int64) (schema.LoadBalancer, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	balancer, ok := s.balancers[id]
-	if !ok {
-		return schema.LoadBalancer{}, false
-	}
-
-	return clone(balancer), true
-}
-
-// Balancers returns copies of every balancer, ordered by ID.
-func (s *Server) Balancers() []schema.LoadBalancer {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return s.sortedBalancers()
+	return balancer.ID, nil
 }
 
 // caller holds mu.
@@ -471,7 +499,9 @@ func writePage[T any](w http.ResponseWriter, r *http.Request, key string, items 
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.MarshalWrite(w, body)
+	// A journalled path or body may hold bytes that are not UTF-8; they
+	// go out as U+FFFD instead of cutting the answer after its status.
+	_ = json.MarshalWrite(w, body, jsontext.AllowInvalidUTF8(true))
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
