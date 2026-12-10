@@ -493,3 +493,8 @@ func clone(balancer *schema.LoadBalancer) schema.LoadBalancer {
 
 	return out
 }
+
+// Handler is a stub that serves the API alone.
+func (s *Server) Handler() http.Handler {
+	return s
+}
