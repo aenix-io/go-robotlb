@@ -8,6 +8,8 @@ It reads robotlb's configuration: the same `ROBOTLB_*` environment variables wit
 
 Under development, not yet released. The controller gives each `LoadBalancer` Service it serves a Hetzner Cloud Load Balancer, writes the balancer's address to the Service status, and deletes the balancer when the Service goes. Documentation for installation, annotations and switching from robotlb comes with the first release.
 
+A new balancer for a Service that joins a private network is not created in a network zone where that network has no subnet; the Service gets an error that names the network and its zones, and setting `robotlb/lb-location` to a location in one of those zones fixes it.
+
 ## Helm chart
 
 The controller is deployed with the chart in [charts/robotlb](charts/robotlb); its [README](charts/robotlb/README.md) lists every value. A release publishes the chart to `oci://ghcr.io/aenix-io/charts/robotlb` and the image to `ghcr.io/aenix-io/robotlb`, both signed with cosign.
