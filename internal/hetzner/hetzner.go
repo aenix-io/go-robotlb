@@ -328,6 +328,7 @@ func settingsOf(opts []Option) options {
 			Multiplier: 2,
 			Cap:        longestPoll,
 		}),
+		requestTimeout: requestTimeout,
 	}
 	for _, opt := range opts {
 		opt(&settings)
@@ -355,7 +356,7 @@ func New(token string, opts ...Option) *Client {
 	clientOpts := []hcloud.ClientOption{
 		hcloud.WithToken(token),
 		hcloud.WithApplication(application, settings.version),
-		hcloud.WithHTTPClient(&http.Client{Transport: gate, Timeout: requestTimeout}),
+		hcloud.WithHTTPClient(&http.Client{Transport: gate, Timeout: settings.requestTimeout}),
 		hcloud.WithRetryOpts(hcloud.RetryOpts{MaxRetries: 0}),
 		hcloud.WithPollOpts(hcloud.PollOpts{BackoffFunc: settings.pollBackoff}),
 	}
