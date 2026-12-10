@@ -112,7 +112,7 @@ When an annotation does not parse or is out of range, the controller makes no He
 
 Some values can be checked only against Hetzner Cloud, and their event names the value that failed rather than the annotation. The network of `robotlb/lb-network`, and whether `robotlb/lb-private-ip` lies in it, are checked before any balancer is created or changed. When the Service joins a network, the location of a new balancer must exist and lie in a zone where the network has a subnet, see [placement](behaviour.md#placement); without a network, Hetzner Cloud checks the location when it creates the balancer. The certificates of `robotlb/http-certificates` are checked before any balancer is created or changed, and the Primary IPs before a balancer is created. The type is checked by Hetzner Cloud during the reconcile.
 
-The limits of the Hetzner Cloud API, such as those of the cookie lifetime and the health check path, are checked before any request; the event names the port whose settings break them.
+A value beyond a limit of the Hetzner Cloud API that the [reference](#reference) gives, such as the cookie lifetime or the length of the health check path, is rejected with its annotation like any other invalid value.
 
 A Service with `spec.loadBalancerSourceRanges`, or with a non-empty `service.beta.kubernetes.io/load-balancer-source-ranges` annotation, is rejected the same way, together with any invalid annotations: Hetzner Cloud firewalls do not apply to load balancers, so the ranges could not be enforced. Any ranges are refused, `0.0.0.0/0` included, and an empty annotation is ignored. A balancer the Service already has stays as it was, open to every address, until the ranges are removed.
 
