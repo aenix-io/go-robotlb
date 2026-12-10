@@ -52,10 +52,10 @@ func (f *FaultSpec) Fault() Fault {
 // another process drives the fake through:
 //
 //	GET    /_fake/health      200
-//	POST   /_fake/balancers   a schema.LoadBalancer to seed; answers {"id": n}
+//	POST   /_fake/balancers   a schema.LoadBalancer to seed, under a free ID; answers {"id": n}
 //	GET    /_fake/balancers   every balancer
 //	POST   /_fake/networks    {"name": ...}; answers {"id": n}
-//	POST   /_fake/types       {"name": ..., "maxTargets": n}; a name once
+//	POST   /_fake/types       {"name": ..., "maxTargets": n}; a new name, n of 1 or more
 //	POST   /_fake/faults      a FaultSpec with a status from 400 to 599
 //	POST   /_fake/actions     {"runningPolls": n}, as KeepActionsRunning
 //	GET    /_fake/journal     the journal of API requests
@@ -108,9 +108,18 @@ func decodeControl(w http.ResponseWriter, r *http.Request, v any) bool {
 
 func (s *Server) seedBalancer(w http.ResponseWriter, r *http.Request) {
 	var seed schema.LoadBalancer
-	if decodeControl(w, r, &seed) {
-		writeJSON(w, http.StatusCreated, map[string]int64{idKey: s.AddBalancer(&seed)})
+	if !decodeControl(w, r, &seed) {
+		return
 	}
+
+	seeded, err := s.addBalancer(&seed)
+	if err != nil {
+		invalidInput("%v", err).write(w)
+
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]int64{idKey: seeded})
 }
 
 func (s *Server) seedNetwork(w http.ResponseWriter, r *http.Request) {

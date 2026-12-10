@@ -196,10 +196,15 @@ func (s *Server) ResetJournal() {
 	s.journal = nil
 }
 
-// AddType adds a balancer type, or fails when one of that name exists.
+// AddType adds a balancer type, or fails when it has no name, no room for
+// a target, or the name of a type that exists.
 func (s *Server) AddType(name string, maxTargets int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if name == "" || maxTargets < 1 {
+		return errors.Errorf("a balancer type needs a name and room for a target, not %q with %d", name, maxTargets)
+	}
 
 	if _, ok := s.typeByName(name); ok {
 		return errors.Errorf("a balancer type named %q exists", name)
@@ -226,10 +231,44 @@ func (s *Server) AddNetwork(name string) int64 {
 // test can set up states the API would refuse to create, such as two
 // balancers of one name. Zero fields get defaults: an ID, type lb11,
 // location hel1, round_robin, and a public interface with addresses. It
-// returns the ID.
+// returns the ID, and panics when another balancer has the seed's ID.
 func (s *Server) AddBalancer(seed *schema.LoadBalancer) int64 {
+	id, err := s.addBalancer(seed)
+	if err != nil {
+		panic(err)
+	}
+
+	return id
+}
+
+// Balancer returns a copy of the balancer with id.
+func (s *Server) Balancer(id int64) (schema.LoadBalancer, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	balancer, ok := s.balancers[id]
+	if !ok {
+		return schema.LoadBalancer{}, false
+	}
+
+	return clone(balancer), true
+}
+
+// Balancers returns copies of every balancer, ordered by ID.
+func (s *Server) Balancers() []schema.LoadBalancer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.sortedBalancers()
+}
+
+func (s *Server) addBalancer(seed *schema.LoadBalancer) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, taken := s.balancers[seed.ID]; taken {
+		return 0, errors.Errorf("balancer %d exists", seed.ID)
+	}
 
 	balancer := clone(seed)
 	if balancer.ID == 0 {
@@ -268,28 +307,7 @@ func (s *Server) AddBalancer(seed *schema.LoadBalancer) int64 {
 
 	s.balancers[balancer.ID] = &balancer
 
-	return balancer.ID
-}
-
-// Balancer returns a copy of the balancer with id.
-func (s *Server) Balancer(id int64) (schema.LoadBalancer, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	balancer, ok := s.balancers[id]
-	if !ok {
-		return schema.LoadBalancer{}, false
-	}
-
-	return clone(balancer), true
-}
-
-// Balancers returns copies of every balancer, ordered by ID.
-func (s *Server) Balancers() []schema.LoadBalancer {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return s.sortedBalancers()
+	return balancer.ID, nil
 }
 
 // caller holds mu.
