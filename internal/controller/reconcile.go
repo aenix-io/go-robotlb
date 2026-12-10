@@ -61,7 +61,7 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 
 	requeue := r.Config.ResyncInterval
 
-	if result.TargetsMissing {
+	if result.TargetsRefused > 0 {
 		var changed bool
 
 		requeue, changed = r.missingTargetsRetry(svc.UID, result.TargetsRefused)

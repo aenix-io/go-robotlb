@@ -1,8 +1,8 @@
 // Package fakehcloud is an in-memory Hetzner Cloud API: the load balancer,
-// load balancer type, network and action endpoints, served by an
-// http.Handler for the real hcloud-go client. It keeps a journal of every
-// request, can be seeded with existing resources, and answers scripted
-// faults.
+// load balancer type, network, Primary IP, certificate and action
+// endpoints, served by an http.Handler for the real hcloud-go client. It
+// keeps a journal of every request, can be seeded with existing resources,
+// and answers scripted faults.
 package fakehcloud
 
 import (
@@ -67,6 +67,7 @@ const (
 	targetIP         = "ip"
 	statusSuccess    = "success"
 	codeJSONError    = "json_error"
+	nameUsed         = "name is already used"
 	defaultPerPage   = 25
 	// createdUnix is when every seeded and created resource was created.
 	createdUnix = 1767225600
@@ -80,25 +81,29 @@ type action struct {
 
 // Server is the fake API. The zero value is not usable; call New.
 type Server struct {
-	mu          sync.Mutex
-	mux         *http.ServeMux
-	nextID      int64
-	balancers   map[int64]*schema.LoadBalancer
-	types       []schema.LoadBalancerType
-	networks    []schema.Network
-	actions     map[int64]*action
-	actionPolls int
-	journal     []Request
-	faults      []*Fault
+	mu           sync.Mutex
+	mux          *http.ServeMux
+	nextID       int64
+	balancers    map[int64]*schema.LoadBalancer
+	types        []schema.LoadBalancerType
+	networks     []schema.Network
+	primaryIPs   map[int64]*schema.PrimaryIP
+	certificates map[int64]*schema.Certificate
+	actions      map[int64]*action
+	actionPolls  int
+	journal      []Request
+	faults       []*Fault
 }
 
 // New returns a fake with the lb11, lb21 and lb31 balancer types, their
 // real target limits, and nothing else.
 func New() *Server {
 	server := &Server{
-		mux:       http.NewServeMux(),
-		balancers: map[int64]*schema.LoadBalancer{},
-		actions:   map[int64]*action{},
+		mux:          http.NewServeMux(),
+		balancers:    map[int64]*schema.LoadBalancer{},
+		primaryIPs:   map[int64]*schema.PrimaryIP{},
+		certificates: map[int64]*schema.Certificate{},
+		actions:      map[int64]*action{},
 	}
 
 	for _, lbType := range []struct {
@@ -117,6 +122,13 @@ func New() *Server {
 	server.mux.HandleFunc("GET /load_balancer_types", server.listTypes)
 	server.mux.HandleFunc("GET /networks", server.listNetworks)
 	server.mux.HandleFunc("GET /actions", server.listActions)
+	server.mux.HandleFunc("GET /primary_ips", server.listPrimaryIPs)
+	server.mux.HandleFunc("GET /primary_ips/{id}", server.getPrimaryIP)
+	server.mux.HandleFunc("GET /certificates", server.listCertificates)
+	server.mux.HandleFunc("GET /certificates/{id}", server.getCertificate)
+	server.mux.HandleFunc("POST /certificates", server.createCertificate)
+	server.mux.HandleFunc("DELETE /certificates/{id}", server.deleteCertificate)
+	server.mux.HandleFunc("POST /certificates/{id}/actions/retry", server.retryCertificate)
 
 	return server
 }
@@ -309,6 +321,10 @@ func (s *Server) addBalancer(seed *schema.LoadBalancer) (int64, error) {
 		balancer.Location.Name = defaultLocation
 	}
 
+	if location, ok := locationByName(balancer.Location.Name); ok {
+		balancer.Location = location
+	}
+
 	if balancer.Algorithm.Type == "" {
 		balancer.Algorithm.Type = roundRobin
 	}
@@ -399,6 +415,11 @@ func (s *Server) typeByName(name string) (schema.LoadBalancerType, bool) {
 
 // caller holds mu.
 func (s *Server) newAction(command string, balancerID int64) schema.Action {
+	return s.newActionOn(command, balancerID, "load_balancer")
+}
+
+// caller holds mu.
+func (s *Server) newActionOn(command string, resourceID int64, resourceType string) schema.Action {
 	finished := createdAt()
 	act := &action{
 		ID:        s.newID(),
@@ -407,7 +428,7 @@ func (s *Server) newAction(command string, balancerID int64) schema.Action {
 		Progress:  100,
 		Started:   createdAt(),
 		Finished:  &finished,
-		Resources: []schema.ActionResourceReference{{ID: balancerID, Type: "load_balancer"}},
+		Resources: []schema.ActionResourceReference{{ID: resourceID, Type: resourceType}},
 		pollsLeft: s.actionPolls,
 	}
 
@@ -559,12 +580,16 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 // clone copies balancer through JSON. A copy keeps nil slices and maps
 // nil, where the API's own encoding writes [] and {}.
 func clone(balancer *schema.LoadBalancer) schema.LoadBalancer {
-	data, err := json.Marshal(balancer, json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true))
+	return deepCopy(balancer)
+}
+
+func deepCopy[T any](value *T) T {
+	data, err := json.Marshal(value, json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true))
 	if err != nil {
 		panic(err)
 	}
 
-	var out schema.LoadBalancer
+	var out T
 
 	err = json.Unmarshal(data, &out)
 	if err != nil {
@@ -572,4 +597,47 @@ func clone(balancer *schema.LoadBalancer) schema.LoadBalancer {
 	}
 
 	return out
+}
+
+// locations are the Hetzner Cloud locations and their network zones; the
+// first location of a zone is where a balancer created in the zone goes.
+func locations() []schema.Location {
+	const euCentral = "eu-central"
+
+	all := []schema.Location{
+		{Name: "fsn1", NetworkZone: euCentral},
+		{Name: "nbg1", NetworkZone: euCentral},
+		{Name: defaultLocation, NetworkZone: euCentral},
+		{Name: "ash", NetworkZone: "us-east"},
+		{Name: "hil", NetworkZone: "us-west"},
+		{Name: "sin", NetworkZone: "ap-southeast"},
+	}
+
+	for i := range all {
+		all[i].ID = int64(i + 1)
+	}
+
+	return all
+}
+
+func locationByName(name string) (schema.Location, bool) {
+	all := locations()
+
+	i := slices.IndexFunc(all, func(l schema.Location) bool { return l.Name == name })
+	if i < 0 {
+		return schema.Location{}, false
+	}
+
+	return all[i], true
+}
+
+func firstLocationOfZone(zone string) (schema.Location, bool) {
+	all := locations()
+
+	i := slices.IndexFunc(all, func(l schema.Location) bool { return l.NetworkZone == zone })
+	if i < 0 {
+		return schema.Location{}, false
+	}
+
+	return all[i], true
 }

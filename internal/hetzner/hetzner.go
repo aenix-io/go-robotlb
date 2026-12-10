@@ -43,6 +43,18 @@ const (
 	MaxHealthCheckTimeout  = 60 * time.Second
 	MinHealthCheckRetries  = 1
 	MaxHealthCheckRetries  = 5
+	// MaxCheckPath, MaxCheckDomain and MaxStatusCodes bound the HTTP side of
+	// a health check.
+	MaxCheckPath   = 256
+	MaxCheckDomain = 128
+	MaxStatusCodes = 20
+)
+
+// Sticky session limits of the Hetzner Cloud API.
+const (
+	MinCookieLifetime = 30 * time.Second
+	MaxCookieLifetime = 24 * time.Hour
+	MaxCookieName     = 100
 )
 
 // HealthCheckProtocol is how a balancer service checks its targets.
@@ -51,28 +63,74 @@ type HealthCheckProtocol string
 const (
 	// HealthCheckTCP opens a TCP connection to the port.
 	HealthCheckTCP HealthCheckProtocol = "tcp"
-	// HealthCheckHTTP expects a 2xx or 3xx answer to a GET of the path.
+	// HealthCheckHTTP expects an accepted answer to a GET of the path, by
+	// default a 2xx or 3xx one.
 	HealthCheckHTTP HealthCheckProtocol = "http"
 )
 
-// HealthCheck is the health check of one balancer service.
+// HealthCheck is the health check of one balancer service. An HTTPS check
+// is an HTTP one with TLS, as the API has it.
 type HealthCheck struct {
 	Protocol HealthCheckProtocol
 	Port     int
 	// Path is the HTTP path; empty for TCP.
-	Path     string
+	Path string
+	// HTTP is what else an HTTP check sends and accepts; nil is the API's
+	// defaults.
+	HTTP     *HTTPCheck
 	Interval time.Duration
 	Timeout  time.Duration
 	Retries  int
 }
 
-// Service is one TCP port a balancer listens on and the node port it
-// forwards to.
+// HTTPCheck is the HTTP side of a health check.
+type HTTPCheck struct {
+	// Domain is the Host header; empty sends none.
+	Domain string
+	// StatusCodes are the answers that pass; empty is 2?? and 3??.
+	StatusCodes []string
+	// TLS makes the check speak HTTPS.
+	TLS bool
+}
+
+// ServiceProtocol is what a balancer service speaks to clients.
+type ServiceProtocol string
+
+const (
+	// ServiceTCP forwards TCP connections; the empty protocol is TCP too.
+	ServiceTCP ServiceProtocol = "tcp"
+	// ServiceHTTP balances HTTP requests.
+	ServiceHTTP ServiceProtocol = "http"
+	// ServiceHTTPS terminates TLS and balances HTTP requests.
+	ServiceHTTPS ServiceProtocol = "https"
+)
+
+// Service is one port a balancer listens on and the node port it forwards
+// to.
 type Service struct {
+	// Protocol is empty or tcp for TCP.
+	Protocol        ServiceProtocol
 	ListenPort      int
 	DestinationPort int
 	ProxyProtocol   bool
-	HealthCheck     HealthCheck
+	// HTTP holds the options of an http or https service.
+	HTTP        *HTTPOptions
+	HealthCheck HealthCheck
+}
+
+// HTTPOptions are the options of an http or https service.
+type HTTPOptions struct {
+	// Certificates are the IDs or names of the certificates an https
+	// service terminates TLS with; without any it uses the managed
+	// certificate for Spec.ManagedCertificateDomains.
+	Certificates []string
+	// RedirectHTTP makes an https service redirect HTTP on port 80.
+	RedirectHTTP   bool
+	StickySessions bool
+	// CookieName is the sticky session cookie; empty is HCLBSTICKY.
+	CookieName string
+	// CookieLifetime is how long the cookie lives; zero is 300 seconds.
+	CookieLifetime time.Duration
 }
 
 // Spec is the balancer a service should have.
@@ -86,9 +144,23 @@ type Spec struct {
 	// carry and be adopted under; empty when there is none.
 	LegacyName string
 	// Location is used only to create the balancer.
-	Location  string
-	Type      string
-	Algorithm Algorithm
+	Location string
+	// NetworkZone is used only to create the balancer, when Location is
+	// empty.
+	NetworkZone string
+	// PrimaryIPv4 and PrimaryIPv6 are the IDs or names of the Primary IPs a
+	// new balancer takes; an existing one keeps its addresses.
+	PrimaryIPv4 string
+	PrimaryIPv6 string
+	// IPv4RDNS and IPv6RDNS are the reverse DNS of the public addresses;
+	// empty leaves it as it is.
+	IPv4RDNS string
+	IPv6RDNS string
+	// ManagedCertificateDomains are the domains of the managed certificate
+	// of https services without certificates of their own.
+	ManagedCertificateDomains []string
+	Type                      string
+	Algorithm                 Algorithm
 	// PublicInterface is whether the balancer has a public interface;
 	// without one it needs Network.
 	PublicInterface bool
@@ -98,7 +170,7 @@ type Spec struct {
 	// PrivateIP is the balancer's address in Network; empty lets Hetzner
 	// pick one.
 	PrivateIP string
-	// Services are the TCP listeners, one per ListenPort.
+	// Services are the listeners, one per ListenPort.
 	Services []Service
 	// Targets are the IP targets, already planned: sorted, deduplicated and
 	// cut to the limit of Type. Reconcile cuts them again to the places the
@@ -123,27 +195,40 @@ type Balancer struct {
 // fails, Balancer is still set.
 type Result struct {
 	Balancer Balancer
-	// TargetsMissing is set when Hetzner rejected some targets for good,
-	// with an API error that is neither temporary nor the rate limit; the
-	// rest of the balancer converged.
-	TargetsMissing bool
-	// TargetsRefused is how many targets Hetzner rejected for good.
+	// TargetsRefused is how many targets Hetzner rejected for good, with
+	// an API error that is neither temporary nor the rate limit; the rest
+	// of the balancer converged.
 	TargetsRefused int
 	// TargetsDropped is how many of the wanted IP targets the limit of the
 	// balancer type left out.
 	TargetsDropped int
+	// PrimaryIPsNotApplied are the Primary IPs of the spec, as it names
+	// them, that the existing balancer does not have, those that do not
+	// exist included.
+	PrimaryIPsNotApplied []string
+	// CertificatePending is set while the managed certificate is not
+	// issued; the https services that need it wait.
+	CertificatePending bool
+	// CertificateFailed is Hetzner's reason when the managed certificate
+	// cannot be issued: its issuance failed, or Hetzner refused to create
+	// it or to retry the issuance.
+	CertificateFailed string
 }
 
 // Balancers is the Hetzner Cloud side of the controller. Its calls wait
-// for every action they start; ctx bounds the wait.
+// for every action they start, ctx bounding the wait, except the issuance
+// of a managed certificate, which Reconcile reports in Result instead.
 type Balancers interface {
-	// Reconcile finds the balancer labelled with spec.ServiceUID, or adopts
-	// an unlabelled one under spec.LegacyName or spec.Name, or creates one,
+	// Reconcile looks up the network, Primary IPs and certificates of spec,
+	// finds the balancer labelled with spec.ServiceUID, or adopts an
+	// unlabelled one under spec.LegacyName or spec.Name, or creates one,
 	// and converges its algorithm, type, network with its public interface,
-	// services and targets on spec, in that order.
+	// managed certificate, services, targets and reverse DNS on spec, in
+	// that order.
 	Reconcile(ctx context.Context, spec *Spec) (Result, error)
-	// Release deletes every balancer labelled with serviceUID. It never
-	// looks a balancer up by name.
+	// Release deletes every balancer labelled with serviceUID, then every
+	// managed certificate labelled with it. It never looks anything up by
+	// name.
 	Release(ctx context.Context, serviceUID string) error
 	// MaxTargets returns how many targets a balancer of lbType holds.
 	MaxTargets(ctx context.Context, lbType string) (int, error)
@@ -266,22 +351,28 @@ func (c *Client) Reconcile(ctx context.Context, spec *Spec) (Result, error) {
 		return Result{}, err
 	}
 
-	balancer, err := c.obtain(ctx, spec)
+	found, err := c.lookUp(ctx, spec)
+	if err != nil {
+		return Result{}, err
+	}
+
+	balancer, err := c.obtain(ctx, spec, found)
 	if err != nil {
 		return Result{}, err
 	}
 
 	var result Result
 
-	network, err := c.converge(ctx, balancer, spec, &result)
-	result.Balancer = summary(balancer, network)
+	err = c.converge(ctx, balancer, spec, found, &result)
+	result.Balancer = summary(balancer, found.network)
 
 	return result, err
 }
 
-// Release deletes every balancer labelled with serviceUID. It tries each
-// of them and returns the errors of those it could not delete, except that
-// the rate limit stops it at once.
+// Release deletes every balancer labelled with serviceUID, then the
+// managed certificates labelled with it, which the balancers no longer
+// use. It tries each balancer and returns the errors of those it could
+// not delete, except that the rate limit stops it at once.
 func (c *Client) Release(ctx context.Context, serviceUID string) error {
 	balancers, err := c.owned(ctx, serviceUID)
 	if err != nil {
@@ -309,7 +400,11 @@ func (c *Client) Release(ctx context.Context, serviceUID string) error {
 		}
 	}
 
-	return errors.Join(failed...)
+	if len(failed) > 0 {
+		return errors.Join(failed...)
+	}
+
+	return c.deleteManagedCertificates(ctx, serviceUID, 0)
 }
 
 // MaxTargets returns how many targets a balancer of lbType holds. Types do
