@@ -528,15 +528,15 @@ func TestMissingTargetsThatStayMissingBackOffToTheResync(t *testing.T) {
 	t.Parallel()
 
 	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
-	h.balancers.result.TargetsMissing = true
+	h.balancers.result.TargetsMissing, h.balancers.result.TargetsRefused = true, 1
 	assert.Equal(t, []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute},
 		requeues(t, h, 6))
 	require.Len(t, h.balancers.Calls(), 6, "a reconcile was skipped")
 
-	h.balancers.result.TargetsMissing = false
+	h.balancers.result.TargetsMissing, h.balancers.result.TargetsRefused = false, 0
 	assert.Equal(t, []time.Duration{5 * time.Minute}, requeues(t, h, 1))
 
-	h.balancers.result.TargetsMissing = true
+	h.balancers.result.TargetsMissing, h.balancers.result.TargetsRefused = true, 1
 	assert.Equal(t, []time.Duration{30 * time.Second, time.Minute}, requeues(t, h, 2), "a reconcile without missing targets did not start the backoff over")
 }
 
@@ -544,7 +544,7 @@ func TestReleasedServiceStartsTheMissingTargetsBackOffOver(t *testing.T) {
 	t.Parallel()
 
 	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
-	h.balancers.result.TargetsMissing = true
+	h.balancers.result.TargetsMissing, h.balancers.result.TargetsRefused = true, 1
 	require.Equal(t, []time.Duration{30 * time.Second, time.Minute}, requeues(t, h, 2))
 
 	svc := h.service(t, "web")
@@ -561,21 +561,37 @@ func TestReleasedServiceStartsTheMissingTargetsBackOffOver(t *testing.T) {
 	assert.Equal(t, []time.Duration{30 * time.Second}, requeues(t, h, 1), "the released service kept its backoff")
 }
 
-func TestMissingTargetsRaiseOneWarningPerReconcileThatMissedThem(t *testing.T) {
+// refuse makes every following reconcile of h report n refused targets.
+func refuse(h *harness, n int) {
+	h.balancers.result.TargetsMissing, h.balancers.result.TargetsRefused = n > 0, n
+}
+
+func TestRefusedTargetsRaiseAWarningWhenTheyAppearAndWhenTheirCountChanges(t *testing.T) {
 	t.Parallel()
 
 	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
-	h.balancers.result.TargetsMissing = true
+
+	refuse(h, 2)
+	requeues(t, h, 3)
+	require.Len(t, h.balancers.Calls(), 3, "a retry was skipped")
+
+	e := requireEvents(t, h, controller.ReasonTargetsMissing, 1)[0]
+	assert.Equal(t, corev1.EventTypeWarning, e.Type)
+	assert.Equal(t, controller.ActionReconcile, e.Action)
+	assert.Contains(t, e.Note, ": 2;")
+	assert.Contains(t, e.Note, "refused")
+
+	refuse(h, 3)
 	requeues(t, h, 2)
+	assert.Contains(t, requireEvents(t, h, controller.ReasonTargetsMissing, 2)[1].Note, ": 3;")
 
-	for _, e := range requireEvents(t, h, controller.ReasonTargetsMissing, 2) {
-		assert.Equal(t, corev1.EventTypeWarning, e.Type)
-		assert.Equal(t, controller.ActionReconcile, e.Action)
-	}
-
-	h.balancers.result.TargetsMissing = false
+	refuse(h, 0)
 	requeues(t, h, 1)
 	requireEvents(t, h, controller.ReasonTargetsMissing, 2)
+
+	refuse(h, 3)
+	requeues(t, h, 1)
+	requireEvents(t, h, controller.ReasonTargetsMissing, 3)
 }
 
 func TestMissingTargetsRequeueWithinThirtySeconds(t *testing.T) {
@@ -589,7 +605,7 @@ func TestMissingTargetsRequeueWithinThirtySeconds(t *testing.T) {
 		{[]string{"--resync-interval=10"}, 10 * time.Second},
 	} {
 		h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withArgs(tt.args...))
-		h.balancers.result.TargetsMissing = true
+		refuse(h, 1)
 
 		result, err := h.run(t, "web")
 		require.NoError(t, err)
