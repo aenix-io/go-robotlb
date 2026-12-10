@@ -36,6 +36,37 @@ const (
 	// PublicInterface "false" asks for a balancer reachable only through its
 	// private network.
 	PublicInterface = Prefix + "lb-public-interface"
+	// Paused "true" asks the controller to leave the service alone.
+	Paused      = Prefix + "paused"
+	PrimaryIPv4 = Prefix + "lb-primary-ipv4"
+	PrimaryIPv6 = Prefix + "lb-primary-ipv6"
+	IPv4RDNS    = Prefix + "lb-ipv4-rdns"
+	IPv6RDNS    = Prefix + "lb-ipv6-rdns"
+	// ListenerProtocol applies to every exposed port.
+	ListenerProtocol              = Prefix + "lb-protocol"
+	HTTPCertificates              = Prefix + "http-certificates"
+	HTTPManagedCertificateDomains = Prefix + "http-managed-certificate-domains"
+	HTTPRedirectHTTP              = Prefix + "http-redirect-http"
+	HTTPStickySessions            = Prefix + "http-sticky-sessions"
+	HTTPCookieName                = Prefix + "http-cookie-name"
+	HTTPCookieLifetime            = Prefix + "http-cookie-lifetime"
+	// CheckProtocol replaces the automatic health check with one of each
+	// listener's node port over the protocol it names.
+	CheckProtocol    = Prefix + "lb-check-protocol"
+	CheckPath        = Prefix + "lb-check-path"
+	CheckDomain      = Prefix + "lb-check-domain"
+	CheckStatusCodes = Prefix + "lb-check-status-codes"
+	CheckTLS         = Prefix + "lb-check-tls"
+)
+
+// Protocol is what a listener or a health check speaks.
+type Protocol string
+
+// Protocols of robotlb/lb-protocol and robotlb/lb-check-protocol.
+const (
+	ProtocolTCP   Protocol = "tcp"
+	ProtocolHTTP  Protocol = "http"
+	ProtocolHTTPS Protocol = "https"
 )
 
 // Port error codes, written to status.loadBalancer.ingress[].ports[].error.
@@ -46,6 +77,12 @@ const (
 
 // ErrInvalid marks every error Parse returns for an annotation it rejects.
 var ErrInvalid = errors.New("invalid annotation")
+
+// ErrSourceRangesUnsupported marks the error for a service with
+// spec.loadBalancerSourceRanges: Hetzner Cloud firewalls do not apply to
+// load balancers, so nothing could enforce the ranges. It comes with
+// ErrInvalid.
+var ErrSourceRangesUnsupported = errors.New("source ranges are not supported")
 
 var (
 	errEmpty      = errors.New("empty")
@@ -61,8 +98,19 @@ type Settings struct {
 	// Name is the robotlb/balancer annotation; empty when it is not set.
 	Name string
 	// Selector filters the target nodes; nil when the service has none.
-	Selector  labels.Selector
-	Location  string
+	Selector labels.Selector
+	// Location is robotlb/lb-location, else the configured default;
+	// LocationExplicit tells the two apart.
+	Location         string
+	LocationExplicit bool
+	// PrimaryIPv4 and PrimaryIPv6 are the Primary IPs of a new balancer,
+	// each an ID or a name as annotated; empty lets Hetzner assign one.
+	PrimaryIPv4 string
+	PrimaryIPv6 string
+	// IPv4RDNS and IPv6RDNS are the reverse DNS names of the public
+	// addresses; empty leaves them as they are.
+	IPv4RDNS  string
+	IPv6RDNS  string
 	Type      string
 	Algorithm hetzner.Algorithm
 	// Network is the private network of the balancer; empty means none.
@@ -81,6 +129,49 @@ type Settings struct {
 	Listeners []hetzner.Service
 	// PortErrors are the ports that are not exposed, each with the reason.
 	PortErrors []corev1.PortStatus
+	// HTTP is how every listener handles its traffic.
+	HTTP HTTP
+	// HealthCheck is what the robotlb/lb-check-* annotations change in the
+	// health check of every listener.
+	HealthCheck HealthCheckOverride
+	// Paused is set by robotlb/paused "true"; a paused service's Settings
+	// carry nothing else.
+	Paused bool
+	// Warnings name what the service asks for that its balancer cannot do,
+	// none of which stops it from getting one.
+	Warnings []string
+}
+
+// HTTP is the protocol of the listeners and what it brings.
+type HTTP struct {
+	// Protocol is tcp without robotlb/lb-protocol.
+	Protocol Protocol
+	// Certificates are the IDs or names of uploaded certificates;
+	// ManagedCertificateDomains are the domains of a certificate Hetzner
+	// issues. An https balancer has exactly one of them.
+	Certificates              []string
+	ManagedCertificateDomains []string
+	RedirectHTTP              bool
+	StickySessions            bool
+	// CookieName and CookieLifetime are the sticky sessions cookie; empty
+	// and zero leave Hetzner's defaults.
+	CookieName     string
+	CookieLifetime time.Duration
+}
+
+// HealthCheckOverride is what the robotlb/lb-check-* annotations change in
+// the automatic health check; its zero value changes nothing.
+type HealthCheckOverride struct {
+	// Protocol, when set, checks each listener's node port over it instead
+	// of the automatic choice.
+	Protocol Protocol
+	// Path, Domain and StatusCodes apply to an http or https check; empty
+	// leaves Hetzner's defaults, and the automatic check its path.
+	Path        string
+	Domain      string
+	StatusCodes []string
+	// TLS verifies the certificate of an https check.
+	TLS bool
 }
 
 // Private reports whether the balancer targets the nodes' private
