@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -243,6 +244,22 @@ func (s *Server) AddNetwork(name string) int64 {
 	return id
 }
 
+// AddNetworkInZones adds a private network as AddNetwork does, with one
+// cloud subnet in each of zones, and returns its ID.
+func (s *Server) AddNetworkInZones(name string, zones ...string) int64 {
+	subnets := make([]schema.NetworkSubnet, 0, len(zones))
+	for i, zone := range zones {
+		subnets = append(subnets, schema.NetworkSubnet{Type: "cloud", IPRange: fmt.Sprintf("10.0.%d.0/24", i), NetworkZone: zone})
+	}
+
+	id, err := s.addNetwork(name, subnets...)
+	if err != nil {
+		panic(err)
+	}
+
+	return id
+}
+
 // AddBalancer seeds a copy of seed without the API's checks, so a test can
 // set up states the API would refuse to create, such as two balancers of
 // one name. Zero fields get defaults: an ID, type lb11, location hel1,
@@ -280,7 +297,7 @@ func (s *Server) Balancers() []schema.LoadBalancer {
 	return s.sortedBalancers()
 }
 
-func (s *Server) addNetwork(name string) (int64, error) {
+func (s *Server) addNetwork(name string, subnets ...schema.NetworkSubnet) (int64, error) {
 	if name == "" {
 		return 0, errors.New("a network needs a name")
 	}
@@ -289,7 +306,7 @@ func (s *Server) addNetwork(name string) (int64, error) {
 	defer s.mu.Unlock()
 
 	id := s.newID()
-	s.networks = append(s.networks, schema.Network{ID: id, Name: name, IPRange: "10.0.0.0/16", Created: createdAt()})
+	s.networks = append(s.networks, schema.Network{ID: id, Name: name, IPRange: "10.0.0.0/16", Subnets: subnets, Created: createdAt()})
 
 	return id, nil
 }

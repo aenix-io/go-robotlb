@@ -410,3 +410,22 @@ func TestFakeAnswersAPageFarPastTheLastOneWithAnEmptyList(t *testing.T) {
 	require.NoError(t, json.UnmarshalRead(resp.Body, &page))
 	assert.Empty(t, page.LoadBalancerTypes)
 }
+
+func TestFakeSeedsANetworkWithACloudSubnetInEachZone(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	fake.AddNetworkInZones("private", "eu-central", "us-east")
+
+	network, _, err := client(t, fake).Network.GetByName(t.Context(), "private")
+	require.NoError(t, err)
+	require.NotNil(t, network)
+
+	zones := make([]hcloud.NetworkZone, 0, len(network.Subnets))
+	for _, subnet := range network.Subnets {
+		assert.Equal(t, hcloud.NetworkSubnetTypeCloud, subnet.Type)
+		zones = append(zones, subnet.NetworkZone)
+	}
+
+	assert.Equal(t, []hcloud.NetworkZone{"eu-central", "us-east"}, zones)
+}
