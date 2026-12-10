@@ -99,12 +99,10 @@ func TestGateExportsWhetherItIsClosedAndThePauseLeft(t *testing.T) {
 	})
 
 	values := metrics(t, registry)
-	for _, name := range []string{closedMetric, pauseMetric, limitedMetric} {
+	for _, name := range []string{remainingMetric, limitMetric, closedMetric, pauseMetric, limitedMetric} {
 		require.Contains(t, values, name, "exported before the first answer")
+		assert.Zero(t, values[name], "%s before the first answer", name)
 	}
-
-	assert.Zero(t, values[closedMetric], "an open gate")
-	assert.Zero(t, values[pauseMetric], "no pause while open")
 
 	_, err := send(t, gate)
 	require.NoError(t, err)
@@ -128,11 +126,17 @@ func TestGateExportsWhetherItIsClosedAndThePauseLeft(t *testing.T) {
 func TestGateCountsEvery429ButNoRequestItHoldsBack(t *testing.T) {
 	t.Parallel()
 
+	status := http.StatusOK
 	gate, clock, registry := registered(t, func(*http.Request) *http.Response {
-		return answer(http.StatusTooManyRequests, limit("3600"))
+		return answer(status, limit("3600"))
 	})
 
 	_, err := send(t, gate)
+	require.NoError(t, err)
+	assert.Zero(t, metrics(t, registry)[limitedMetric], "an answer other than 429")
+
+	status = http.StatusTooManyRequests
+	_, err = send(t, gate)
 	require.NoError(t, err)
 	assert.InDelta(t, 1, metrics(t, registry)[limitedMetric], 0)
 

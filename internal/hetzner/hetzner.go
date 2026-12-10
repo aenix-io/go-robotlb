@@ -295,7 +295,7 @@ func WithLogger(logger *slog.Logger) Option {
 }
 
 // WithMetrics counts the requests, their durations and those in flight in
-// registry.
+// registry, and exports the rate limit there.
 func WithMetrics(registry prometheus.Registerer) Option {
 	return func(o *options) { o.metrics = registry }
 }
@@ -322,7 +322,9 @@ const (
 
 // New returns a Client that calls Hetzner Cloud with token. Every request
 // goes through one rate limit gate; hcloud-go's own retries are off, the
-// Client retries temporary errors itself.
+// Client retries temporary errors itself. With WithMetrics the gate's
+// metrics go to that registry; when it cannot take them, New logs that and
+// the Client works without them.
 func New(token string, opts ...Option) *Client {
 	settings := options{
 		clock:  wallClock{},
@@ -352,6 +354,13 @@ func New(token string, opts ...Option) *Client {
 
 	if settings.metrics != nil {
 		clientOpts = append(clientOpts, hcloud.WithInstrumentation(settings.metrics))
+
+		// Two clients in one process may share a registry; the second one
+		// works without its own rate limit metrics.
+		err := gate.Register(settings.metrics)
+		if err != nil {
+			settings.logger.Warn("rate limit metrics are not exported", "error", err)
+		}
 	}
 
 	return &Client{

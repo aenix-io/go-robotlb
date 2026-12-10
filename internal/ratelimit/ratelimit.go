@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cockroachdb/errors"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -38,16 +39,38 @@ type Gate struct {
 	mu    sync.Mutex
 	until time.Time
 	last  time.Duration
+
+	// remaining and limit follow the rate limit headers of the latest
+	// answer that carries them.
+	remaining prometheus.Gauge
+	limit     prometheus.Gauge
+	limited   prometheus.Counter
 }
 
 // New returns an open Gate that sends requests through next and reads the
 // time from now.
 func New(next http.RoundTripper, now func() time.Time) *Gate {
-	return &Gate{next: next, now: now}
+	return &Gate{
+		next: next,
+		now:  now,
+		remaining: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "robotlb_hetzner_ratelimit_remaining",
+			Help: "Requests left in the Hetzner Cloud budget, from the latest answer that says.",
+		}),
+		limit: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "robotlb_hetzner_ratelimit_limit",
+			Help: "Requests per hour the Hetzner Cloud budget holds, from the latest answer that says.",
+		}),
+		limited: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "robotlb_hetzner_ratelimited_total",
+			Help: "Answers Hetzner Cloud gave with 429.",
+		}),
+	}
 }
 
-// RoundTrip sends req unless the gate is closed, and closes the gate when
-// the answer is 429; the 429 itself is passed on.
+// RoundTrip sends req unless the gate is closed, records the rate limit
+// the answer reports, and closes the gate and counts the answer when it is
+// 429; the 429 itself is passed on.
 func (g *Gate) RoundTrip(req *http.Request) (*http.Response, error) {
 	remaining := g.Remaining()
 	if remaining > 0 {
@@ -63,7 +86,10 @@ func (g *Gate) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err //nolint:wrapcheck // url.Error reports Timeout only for an error of the transport it holds directly
 	}
 
+	g.observe(resp.Header)
+
 	if resp.StatusCode == http.StatusTooManyRequests {
+		g.limited.Inc()
 		g.close(resp.Header)
 	}
 
@@ -71,7 +97,29 @@ func (g *Gate) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 // Register adds the gate's metrics to registry.
-func (g *Gate) Register(_ prometheus.Registerer) error {
+func (g *Gate) Register(registry prometheus.Registerer) error {
+	closed := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "robotlb_hetzner_ratelimit_gate_closed",
+		Help: "1 while requests to Hetzner Cloud are paused after a 429, else 0.",
+	}, func() float64 {
+		if g.Remaining() > 0 {
+			return 1
+		}
+
+		return 0
+	})
+	pause := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "robotlb_hetzner_ratelimit_pause_seconds",
+		Help: "Seconds left of the pause after a 429; 0 while requests go out.",
+	}, func() float64 { return g.Remaining().Seconds() })
+
+	for _, collector := range []prometheus.Collector{g.remaining, g.limit, g.limited, closed, pause} {
+		err := registry.Register(collector)
+		if err != nil {
+			return errors.Wrap(err, "failed to register the rate limit metrics")
+		}
+	}
+
 	return nil
 }
 
@@ -81,6 +129,17 @@ func (g *Gate) Remaining() time.Duration {
 	defer g.mu.Unlock()
 
 	return max(0, g.until.Sub(g.now()))
+}
+
+// observe records the budget an answer reports; an answer without the
+// headers leaves the last values.
+func (g *Gate) observe(header http.Header) {
+	for name, gauge := range map[string]prometheus.Gauge{"Ratelimit-Remaining": g.remaining, "Ratelimit-Limit": g.limit} {
+		value, err := strconv.Atoi(header.Get(name))
+		if err == nil {
+			gauge.Set(float64(value))
+		}
+	}
 }
 
 func (g *Gate) close(header http.Header) {
