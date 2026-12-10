@@ -65,7 +65,8 @@ make container
 | `internal/targets` | which nodes and addresses a balancer targets |
 | `internal/annotations` | the `robotlb/*` annotations and ports of a Service, read over the configured defaults into balancer settings |
 | `internal/memo` | the fingerprint of each service's last successful reconcile, so an unchanged service costs no Hetzner request until its resync |
-| `test/fakehcloud` | in-memory Hetzner Cloud API for tests: a request journal, seeding, scripted faults, and a manual clock |
+| `test/fakehcloud` | in-memory Hetzner Cloud API for tests: a request journal, seeding, scripted faults, and a manual clock, also driven over HTTP under `/_fake/` |
+| `cmd/fakehcloud` | serves `test/fakehcloud` as its own process; image built from `Containerfile.fakehcloud` |
 
 ### Configuration
 
