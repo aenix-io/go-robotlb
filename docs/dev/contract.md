@@ -391,7 +391,7 @@ Tests: `TestCreateWhosePlacementIsOutsideTheZonesOfItsNetworkIsRefusedBeforeAnyC
 
 ### M-H1
 
-Within the resync interval, a reconcile whose fingerprint is unchanged makes no request; after a failed reconcile or once the resync interval has passed, the memo does not skip. `locked`, `conflict`, `robot_unavailable` and 5xx answers are retried at most twice, after 1s and 2s. A 429 closes the gate, the pause follows the rate limit headers, and services are spread over it; a service that hit the rate limit is requeued after its share of the pause without an error, so its failure backoff does not grow. The pause waits for 60 requests of the hourly budget, between 10 seconds and 16 minutes; without usable headers it starts at a minute and doubles per consecutive closure up to 16 minutes. A request that gets no answer gives up after 30 seconds.
+Until its record expires, a reconcile whose fingerprint is unchanged makes no request: the record lasts the resync interval, or only until the earlier retry M-C4 asks for while targets are missing, and a reconcile that leaves the managed certificate pending records nothing (M-L9); after a failed reconcile or once the resync interval has passed, the memo does not skip. `locked`, `conflict`, `robot_unavailable` and 5xx answers are retried at most twice, after 1s and 2s. A 429 closes the gate, the pause follows the rate limit headers, and services are spread over it; a service that hit the rate limit is requeued after its share of the pause without an error, so its failure backoff does not grow. The pause waits for 60 requests of the hourly budget, between 10 seconds and 16 minutes; without usable headers it starts at a minute and doubles per consecutive closure up to 16 minutes. A request that gets no answer gives up after 30 seconds.
 
 Status: covered
 
@@ -441,7 +441,7 @@ Tests: `TestFailuresBackOffFromFiveSecondsToFiveMinutes`, `TestEveryFailedAttemp
 
 A Hetzner token of 16 characters or more never appears in logs, events or error texts: it is replaced wherever it occurs. A shorter token is replaced only where no ASCII letter or digit stands right before or after it, so redacting it never changes other text.
 
-Status: pending (controller: this change)
+Status: covered
 
 Tests: `TestHCloudTokenIsNotInConfigurationErrors`, `TestHCloudTokenIsNotInFormattedOrLoggedConfiguration`, `TestStartupLogNamesTheVersionAndHidesTheHCloudToken`, `TestHetznerTokenIsNeverInErrorsOrLogs`, `TestTokenNeverAppearsInEventsLogsOrReturnedErrors`, `TestShortTokenIsRedactedOnlyWhereItStandsAlone`, `TestWithoutATokenNothingIsRedacted`, `TestTokenOfSixteenCharactersOrMoreIsRedactedWhereverItOccurs`
 
@@ -491,7 +491,7 @@ Tests: `TestStatusOfABalancerWithAPublicInterfaceHoldsNoUnknownFieldAndNoTargetO
 
 The Hetzner calls of one reconcile or release run under a five minute deadline, so a call that hangs fails the reconcile instead of holding a worker. The status writes around them are outside that deadline: a reconcile that runs out of time still publishes the balancer it reached (M-K1).
 
-Status: pending (controller: this change)
+Status: covered
 
 Tests: `TestReconcileAndReleaseRunUnderAFiveMinuteDeadline`, `TestReconcileThatRunsOutOfTimeStillPublishesTheBalancerItReached`
 
@@ -509,7 +509,7 @@ Tests: `TestUnsetSettingsTakeTheirDefaults`, `TestEveryEnvironmentVariableIsRead
 
 With an invalid configuration the process does not start, and the error names each offending setting by its flag and its environment variable, a boolean given as a flag included; a boolean flag without a value is `true`. Health check settings outside the Hetzner Cloud API's bounds (interval 3 to 60 seconds, timeout 1 to 60 seconds, retries 1 to 5) are invalid, and so is an `hcloud-endpoint` that is not empty or an http or https URL with a host and without credentials, query or fragment; that error never shows the value.
 
-Status: pending (controller: this change)
+Status: covered
 
 Tests: `TestMissingHCloudTokenIsRejected`, `TestClusterNameThatIsNotADNSLabelIsRejected`, `TestResyncIntervalOutsideASecondToAYearIsRejected`, `TestUnknownDefaultLBAlgorithmIsRejected`, `TestUnknownDefaultIPModeIsRejected`, `TestUnknownLocalHealthCheckIsRejected`, `TestDefaultLBIntervalBelowThreeSecondsIsRejected`, `TestDefaultLBIntervalAboveSixtySecondsIsRejected`, `TestDefaultLBTimeoutBelowOneSecondIsRejected`, `TestDefaultLBTimeoutAboveSixtySecondsIsRejected`, `TestDefaultLBRetriesBelowOneIsRejected`, `TestDefaultLBRetriesAboveFiveIsRejected`, `TestNonPositiveMaxConcurrentReconcilesIsRejected`, `TestIntegerSettingThatIsNotADecimalIntegerIsRejected`, `TestBooleanSettingThatIsNotABooleanIsRejected`, `TestLBClassThatIsNotAQualifiedNameIsRejected`, `TestMetricsBindAddressThatIsNotHostAndPortIsRejected`, `TestMetricsBindAddressWithAPortOutside0To65535IsRejected`, `TestHealthProbeBindAddressThatIsNotHostAndPortIsRejected`, `TestHealthProbeBindAddressWithAPortOutside0To65535IsRejected`, `TestMetricsBindAddressWithAHostThatIsNotAnIPAddressOrLocalhostIsRejected`, `TestHealthProbeBindAddressWithAHostThatIsNotAnIPAddressOrLocalhostIsRejected`, `TestLeaderElectionNamespaceThatIsNotADNSLabelIsRejected`, `TestLeaderElectionIDThatIsNotADNSSubdomainIsRejected`, `TestHCloudEndpointThatIsNotAnHTTPOrHTTPSURLIsRejected`, `TestHCloudEndpointWithCredentialsIsRejectedWithoutShowingThem`, `TestBindAddressesAcceptHostAndPortOrZero`, `TestLeaderElectionNamespaceIsEmptyOrADNSLabel`, `TestUnknownLogLevelIsRejected`, `TestUnknownLogFormatIsRejected`, `TestEveryRejectedSettingIsReported`, `TestParseIPModeRejectsAnyOtherSpelling`, `TestParseAlgorithmRejectsAnyOtherSpelling`, `TestParseLevelRejectsAnyOtherValue`, `TestParseFormatRejectsAnyOtherValue`, `TestRootCommandRefusesToStartWithAnInvalidConfiguration`, `TestBooleanFlagsAreParsedStrictlyWithTheOtherSettings`
 
@@ -525,7 +525,7 @@ Tests: `TestE2EOnlyTheLeaderReconciles`
 
 The metrics endpoint serves the Hetzner Cloud API request metrics, the controller's reconcile metrics, and gauges of the served services as their last reconcile left them: `robotlb_balancers_managed` counts the services with a balancer, `robotlb_services_targets_missing` those whose balancer refused targets, `robotlb_targets_dropped` the targets the limits of the balancer types left out, and `robotlb_certificates_pending` and `robotlb_certificates_failed` the services whose managed certificate is not issued yet or cannot be. A released service no longer counts.
 
-Status: pending (controller: this change)
+Status: covered
 
 Tests: `TestRequestsAreCountedInTheMetricsRegistry`, `TestE2EMetricsEndpointServesHetznerRequestAndReconcileMetrics`, `TestServiceGaugesFollowTheReconciledServices`, `TestTwoReconcilersShareTheServiceGaugesOfARegistry`, `TestE2EMetricsEndpointServesTheServiceGauges`, `TestReleaseRetriedAfterAFailedFinalizerPatchCountsTheServiceOnce`
 
