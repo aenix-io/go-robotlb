@@ -96,7 +96,7 @@ Before it creates the balancer, the controller checks each Primary IP. It refuse
 
 A Primary IP needs the public interface: with `robotlb/lb-public-interface: "false"` the annotation is an error before any request.
 
-The controller never changes, unassigns or deletes a Primary IP, and never sets its `auto_delete`. When the balancer is deleted, that setting of the Primary IP decides whether it is deleted too or stays in the project, unassigned.
+A Primary IP changes only through its balancer: a new balancer takes it, and the reverse DNS annotations below set the name of its address. No request unassigns or deletes a Primary IP, and the controller never sets its `auto_delete`. When the balancer is deleted, that setting of the Primary IP decides whether it is deleted too or stays in the project, unassigned.
 
 `robotlb/lb-ipv4-rdns` and `robotlb/lb-ipv6-rdns` set the reverse DNS of the balancer's public addresses, Primary IPs included. The controller sets a name when the address carries another one. Without the annotation, or on a balancer without a public interface, the reverse DNS is left as it is.
 
