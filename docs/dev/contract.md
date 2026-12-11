@@ -439,9 +439,11 @@ Tests: `TestFailuresBackOffFromFiveSecondsToFiveMinutes`, `TestEveryFailedAttemp
 
 ### N-H5
 
-A Hetzner token of 16 characters or more never appears in logs, events or error texts: it is replaced wherever it occurs. A shorter token is replaced only where no ASCII letter or digit stands right before or after it, so redacting it never changes other text.
+A Hetzner token of 16 characters or more never appears literally in the controller's three outputs, its log lines, its events and its error texts. Every log line passes through one writer that redacts it as it is written: the controller's own records, the lines of klog, which client-go logs through, and those of the standard `log` package. A shorter token is replaced only where no ASCII letter or digit stands right before or after it, so redacting it never changes other text.
 
-Status: pending (controller: this change)
+Limits: the token never appears literally in a log line as written; a value the handler encodes, such as base64 of bytes in JSON, keeps that encoding. A short token right after an escape that ends in a letter or digit, such as `\n` in JSON or `%20` in a URL, stays. A Go runtime panic and the error the process exits with go to standard error outside the logger and are not redacted.
+
+Status: covered
 
 Tests: `TestHCloudTokenIsNotInConfigurationErrors`, `TestHCloudTokenIsNotInFormattedOrLoggedConfiguration`, `TestStartupLogNamesTheVersionAndHidesTheHCloudToken`, `TestHetznerTokenIsNeverInErrorsOrLogs`, `TestTokenNeverAppearsInEventsLogsOrReturnedErrors`, `TestShortTokenIsRedactedOnlyWhereItStandsAlone`, `TestWithoutATokenNothingIsRedacted`, `TestTokenOfSixteenCharactersOrMoreIsRedactedWhereverItOccurs`, `TestTokenInTheNoteOfALastingWarningIsRedacted`, `TestEveryLogRecordHasTheTokenRedacted`, `TestKlogAndStandardLogLinesHaveTheTokenRedacted`, `TestControllerRuntimeLinesHaveTheTokenRedacted`
 

@@ -81,15 +81,20 @@ func ParseFormat(value string) (Format, error) {
 	return "", errors.Wrapf(ErrUnknownFormat, "%q, want json or text", value)
 }
 
-// New returns a logger that writes records at level and above to out.
+// New returns a logger that writes records at level and above to out,
+// with token redacted from every line it writes.
 // Every record below info renders as DEBUG, so a filter on DEBUG also
 // matches controller-runtime's verbose records, which slog would render
 // as DEBUG+3 and the like.
-func New(out io.Writer, level slog.Level, format Format, _ string) *slog.Logger {
+func New(out io.Writer, level slog.Level, format Format, token string) *slog.Logger {
 	// logr's Error reaches the handler without a level check, so only a
 	// handler that drops everything keeps LevelOff silent through logr.
 	if level >= LevelOff {
 		return slog.New(slog.DiscardHandler)
+	}
+
+	if token != "" {
+		out = redactingWriter{out: out, token: token}
 	}
 
 	opts := &slog.HandlerOptions{Level: level, ReplaceAttr: debugBelowInfo}

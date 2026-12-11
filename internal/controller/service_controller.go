@@ -5,7 +5,6 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -27,6 +26,7 @@ import (
 	"github.com/aenix-io/go-robotlb/internal/annotations"
 	"github.com/aenix-io/go-robotlb/internal/config"
 	"github.com/aenix-io/go-robotlb/internal/hetzner"
+	"github.com/aenix-io/go-robotlb/internal/logging"
 	"github.com/aenix-io/go-robotlb/internal/memo"
 	"github.com/aenix-io/go-robotlb/internal/ratelimit"
 )
@@ -75,9 +75,6 @@ const (
 	// worker. Five minutes leave room for the retries and action polls of
 	// one reconcile, each request of which has a shorter timeout of its own.
 	reconcileTimeout = 5 * time.Minute
-	// wholeToken is the length from which redact replaces the token even
-	// inside a longer word, where escaping such as %20 or \n can put it.
-	wholeToken = 16
 	// firstWait is how soon a service whose balancer refused some targets,
 	// or whose managed certificate is not issued, is reconciled again; each
 	// wait doubles while its condition lasts.
@@ -231,44 +228,9 @@ func (r *ServiceReconciler) note(svc *corev1.Service, err error) string {
 	return note
 }
 
-// redact replaces a token of wholeToken characters or more wherever it
-// occurs. A shorter one is replaced only where no ASCII letter or digit
-// stands right before or after it, so that it never changes another word.
+// redact replaces the token in text by the rule every output follows.
 func (r *ServiceReconciler) redact(text string) string {
-	token := string(r.Config.HCloudToken)
-
-	switch {
-	case token == "":
-		return text
-	case len(token) >= wholeToken:
-		return strings.ReplaceAll(text, token, "[redacted]")
-	}
-
-	var redacted strings.Builder
-
-	for start := 0; ; {
-		found := strings.Index(text[start:], token)
-		if found < 0 {
-			redacted.WriteString(text[start:])
-
-			return redacted.String()
-		}
-
-		at, end := start+found, start+found+len(token)
-		redacted.WriteString(text[start:at])
-
-		if at > 0 && isAlphanumeric(text[at-1]) || end < len(text) && isAlphanumeric(text[end]) {
-			redacted.WriteString(token)
-		} else {
-			redacted.WriteString("[redacted]")
-		}
-
-		start = end
-	}
-}
-
-func isAlphanumeric(b byte) bool {
-	return '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
+	return logging.Redact(string(r.Config.HCloudToken), text)
 }
 
 // truncate cuts text to at most limit bytes without splitting a character.
