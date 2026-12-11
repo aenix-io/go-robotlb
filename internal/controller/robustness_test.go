@@ -3,6 +3,7 @@ package controller_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -106,6 +107,35 @@ func TestTokenOfSixteenCharactersOrMoreIsRedactedWhereverItOccurs(t *testing.T) 
 		assert.Contains(t, err.Error(), c.want, name)
 		assert.Contains(t, requireEvents(t, h, controller.ReasonSyncFailed, 1)[0].Note, c.want, name)
 	}
+}
+
+func TestTokenInTheNoteOfALastingWarningIsRedacted(t *testing.T) {
+	t.Parallel()
+
+	// A Primary IP annotation that carries the token by mistake.
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	h.balancers.result.PrimaryIPsNotApplied = []string{token}
+
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	note := requireEvents(t, h, reasonPrimaryIPsNotApplied, 1)[0].Note
+	assert.NotContains(t, note, token)
+	assert.Contains(t, note, "[redacted]")
+
+	// The token straddles the cut at MaxEventNote bytes: cutting first
+	// would leave its first half, which no longer matches the token.
+	h = reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	prefix := "Primary IPs the load balancer does not have: "
+	filler := strings.Repeat("x", controller.MaxEventNote-len(prefix)-len(", ")-len(token)/2)
+	h.balancers.result.PrimaryIPsNotApplied = []string{filler, token}
+
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+
+	note = requireEvents(t, h, reasonPrimaryIPsNotApplied, 1)[0].Note
+	require.True(t, strings.HasPrefix(note, prefix+filler+", "), "the token no longer straddles the cut")
+	assert.NotContains(t, note, token[:len(token)/2])
 }
 
 func TestWithoutATokenNothingIsRedacted(t *testing.T) {
