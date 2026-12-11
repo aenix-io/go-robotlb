@@ -14,7 +14,7 @@ Any other Service that does not carry the controller's finalizer gets no Hetzner
 
 ## Lifecycle of a Service
 
-The controller adds the `robotlb/finalizer` finalizer to a Service it serves before it makes any change in Hetzner Cloud, so no balancer outlives its Service. It then reads the annotations, picks the target nodes, finds or creates the balancer, brings it in line with the Service, and writes the balancer's address to the Service status.
+The controller first reads the annotations of a Service it serves. A paused Service stops there and gets no finalizer; see [pausing a Service](annotations.md#pausing-a-service). Any other Service gets the `robotlb/finalizer` finalizer before the controller makes any change in Hetzner Cloud, even when its annotations are invalid, so no balancer outlives its Service. The controller then picks the target nodes, finds or creates the balancer, brings it in line with the Service, and writes the balancer's address to the Service status.
 
 The controller releases a Service that carries its finalizer when the Service is deleted or stops being one it serves:
 
