@@ -199,7 +199,7 @@ Hetzner Cloud limits the requests of a project per hour. The controller keeps it
 - A node heartbeat, or an EndpointSlice rebuilt on the same nodes, does not cause a reconcile that makes requests.
 - A balancer that already matches gets no request that changes it.
 
-The Hetzner Cloud calls of one reconcile or release run under a five minute deadline, so a call that hangs fails the reconcile instead of holding the controller; a reconcile that runs out of time still writes the status for the balancer it reached.
+The Hetzner Cloud calls of one reconcile or release run under a five minute deadline, so a call that hangs fails the reconcile instead of holding one of the `--max-concurrent-reconciles` workers; a reconcile that runs out of time still writes the status for the balancer it reached.
 
 Every request names go-robotlb and its version in the User-Agent. `locked`, `conflict` and `robot_unavailable` answers and 5xx errors are retried at most twice, after 1 and 2 seconds. Other errors, such as `invalid_input` or a 404, are not retried within the reconcile, and neither is a request that gets no answer within 30 seconds.
 
