@@ -58,7 +58,7 @@ A Service that redirects HTTP to HTTPS keeps port 80 as plain HTTP on its own no
 
 When the controller stops serving a Service that still exists, for example once `ROBOTLB_HANDLE_UNCLASSED` is turned off, it first removes the balancer's addresses from the Service status and leaves the addresses of another controller there. A balancer deleted or unlabelled by hand is not found, so its address stays. See [lifecycle of a Service](docs/behaviour.md#lifecycle-of-a-service).
 
-A Warning event about something that lasts, such as targets the balancer refused, repeats once per resync interval while it lasts; with a resync interval under five minutes, each reason slows to about one event every five minutes after a burst of at least 25. See [events](docs/behaviour.md#events).
+A Warning event about something that lasts, such as targets the balancer refused, repeats at most once per resync interval while it lasts; with a resync interval under five minutes, each reason slows to about one event every five minutes after a burst of at least 25. See [events](docs/behaviour.md#events).
 
 ## Documentation
 
