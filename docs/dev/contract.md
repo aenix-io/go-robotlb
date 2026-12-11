@@ -441,9 +441,9 @@ Tests: `TestFailuresBackOffFromFiveSecondsToFiveMinutes`, `TestEveryFailedAttemp
 
 A Hetzner token of 16 characters or more never appears in logs, events or error texts: it is replaced wherever it occurs. A shorter token is replaced only where no ASCII letter or digit stands right before or after it, so redacting it never changes other text.
 
-Status: covered
+Status: pending (controller: this change)
 
-Tests: `TestHCloudTokenIsNotInConfigurationErrors`, `TestHCloudTokenIsNotInFormattedOrLoggedConfiguration`, `TestStartupLogNamesTheVersionAndHidesTheHCloudToken`, `TestHetznerTokenIsNeverInErrorsOrLogs`, `TestTokenNeverAppearsInEventsLogsOrReturnedErrors`, `TestShortTokenIsRedactedOnlyWhereItStandsAlone`, `TestWithoutATokenNothingIsRedacted`, `TestTokenOfSixteenCharactersOrMoreIsRedactedWhereverItOccurs`, `TestTokenInTheNoteOfALastingWarningIsRedacted`
+Tests: `TestHCloudTokenIsNotInConfigurationErrors`, `TestHCloudTokenIsNotInFormattedOrLoggedConfiguration`, `TestStartupLogNamesTheVersionAndHidesTheHCloudToken`, `TestHetznerTokenIsNeverInErrorsOrLogs`, `TestTokenNeverAppearsInEventsLogsOrReturnedErrors`, `TestShortTokenIsRedactedOnlyWhereItStandsAlone`, `TestWithoutATokenNothingIsRedacted`, `TestTokenOfSixteenCharactersOrMoreIsRedactedWhereverItOccurs`, `TestTokenInTheNoteOfALastingWarningIsRedacted`, `TestEveryLogRecordHasTheTokenRedacted`, `TestKlogAndStandardLogLinesHaveTheTokenRedacted`, `TestControllerRuntimeLinesHaveTheTokenRedacted`
 
 ### N-H6
 

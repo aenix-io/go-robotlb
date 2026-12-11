@@ -3,11 +3,16 @@ package cmd_test
 import (
 	"bytes"
 	"context"
+	"log"
+	"os"
+	"os/exec"
 	"testing"
 
 	"github.com/cockroachdb/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/klog/v2"
+	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/aenix-io/go-robotlb/cmd/robotlb/cmd"
 	"github.com/aenix-io/go-robotlb/internal/config"
@@ -69,6 +74,60 @@ func TestStartupLogNamesTheVersionAndHidesTheHCloudToken(t *testing.T) {
 	assert.Contains(t, out, "0123abc")
 	assert.Contains(t, out, "lb21", "the startup log carries the configuration")
 	assert.NotContains(t, out, token)
+}
+
+// It sets the environment, so it runs alone: no other test replaces the
+// process's loggers while it writes through them.
+func TestKlogAndStandardLogLinesHaveTheTokenRedacted(t *testing.T) {
+	t.Setenv("ROBOTLB_HCLOUD_TOKEN", token)
+
+	var out bytes.Buffer
+
+	root := cmd.NewRootCommand("v0.0.0-test", "0123abc", func(context.Context, *config.Config) error {
+		klog.InfoS("klog line "+token, "value", "klog value "+token)
+		log.Print("stdlib line " + token)
+
+		return nil
+	})
+	root.SetArgs(nil)
+	root.SetOut(&out)
+	root.SetErr(&out)
+	require.NoError(t, root.ExecuteContext(t.Context()))
+
+	assert.Contains(t, out.String(), "klog line [redacted]")
+	assert.Contains(t, out.String(), "klog value [redacted]")
+	assert.Contains(t, out.String(), "stdlib line [redacted]")
+	assert.NotContains(t, out.String(), token)
+}
+
+// controller-runtime keeps the first logger a process gives it, so the
+// command runs in a process of its own: the test binary again, told by
+// the environment to run the command instead of the test.
+func TestControllerRuntimeLinesHaveTheTokenRedacted(t *testing.T) {
+	t.Parallel()
+
+	if os.Getenv("ROBOTLB_TEST_CONTROLLER_RUNTIME_LOG") == "1" {
+		root := cmd.NewRootCommand("v0.0.0-test", "0123abc", func(context.Context, *config.Config) error {
+			ctrl.Log.Info("controller-runtime line " + token)
+
+			return nil
+		})
+		root.SetArgs([]string{"--hcloud-token=" + token})
+
+		if root.Execute() != nil {
+			os.Exit(1)
+		}
+
+		os.Exit(0)
+	}
+
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestControllerRuntimeLinesHaveTheTokenRedacted$")
+	child.Env = append(os.Environ(), "ROBOTLB_TEST_CONTROLLER_RUNTIME_LOG=1")
+
+	out, err := child.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.Contains(t, string(out), "controller-runtime line [redacted]")
+	assert.NotContains(t, string(out), token)
 }
 
 func TestVersionFlagPrintsTheVersionWithoutStarting(t *testing.T) {

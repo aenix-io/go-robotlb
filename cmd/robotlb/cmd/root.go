@@ -46,7 +46,7 @@ func NewRootCommand(version, gitsha string, run RunFunc) *cobra.Command {
 			return errors.Wrap(err, "refusing to start")
 		}
 
-		logger := logging.New(cmd.OutOrStdout(), cfg.LogLevel, cfg.LogFormat)
+		logger := logging.New(cmd.OutOrStdout(), cfg.LogLevel, cfg.LogFormat, string(cfg.HCloudToken))
 		slog.SetDefault(logger)
 		ctrl.SetLogger(logr.FromSlogHandler(logger.Handler()))
 		logger.Info("starting robotlb", "version", version, "gitsha", gitsha, "config", cfg)

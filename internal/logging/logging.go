@@ -85,7 +85,7 @@ func ParseFormat(value string) (Format, error) {
 // Every record below info renders as DEBUG, so a filter on DEBUG also
 // matches controller-runtime's verbose records, which slog would render
 // as DEBUG+3 and the like.
-func New(out io.Writer, level slog.Level, format Format) *slog.Logger {
+func New(out io.Writer, level slog.Level, format Format, _ string) *slog.Logger {
 	// logr's Error reaches the handler without a level check, so only a
 	// handler that drops everything keeps LevelOff silent through logr.
 	if level >= LevelOff {
