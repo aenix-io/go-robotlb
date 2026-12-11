@@ -6,7 +6,7 @@ It reads robotlb's configuration, annotations, balancer names and labels, so a c
 
 ## Install
 
-There is no release yet. Until the first one, install the chart from a checkout as its [README](charts/robotlb/README.md#installing) shows, with an image built by `make container` and pushed to a registry the cluster can pull from, set in `image.repository` and `image.tag`. A release is installed from the chart registry as below.
+A release is installed from the chart registry as below. To run a commit that is not released, install the chart from a checkout as its [README](charts/robotlb/README.md#installing) shows, with an image built by `make container` and pushed to a registry the cluster can pull from, set in `image.repository` and `image.tag`.
 
 The controller needs a Hetzner Cloud API token with read and write access to the project. Keep it in a Secret and list the Secret in the chart's `existingSecrets`:
 
