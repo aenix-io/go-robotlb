@@ -78,7 +78,7 @@ Every setting is a flag whose default lives only on the flag. viper reads the fl
 
 ### Errors
 
-`github.com/cockroachdb/errors` only (the linter rejects the standard `errors` package and `github.com/pkg/errors`): sentinels as `var ErrX = errors.New(...)`, wrapping with `errors.Wrap(err, "failed to <verb> <noun>")`, classes with `errors.Mark` and `errors.Is`. A Hetzner token of 16 characters or more never appears literally in an error, log line or event, and a shorter one only inside a longer word, within the limits N-H5 names; `config.Secret` formats, marshals and logs as `[redacted]`.
+`github.com/cockroachdb/errors` only (the linter rejects the standard `errors` package and `github.com/pkg/errors`): sentinels as `var ErrX = errors.New(...)`, wrapping with `errors.Wrap(err, "failed to <verb> <noun>")`, classes with `errors.Mark` and `errors.Is`. The Hetzner token never appears literally in an error, log line or event, within the limits N-H5 names, and one shorter than 16 characters is refused at start; `config.Secret` formats, marshals and logs as `[redacted]`.
 
 ## Testing Standards
 

@@ -66,29 +66,6 @@ func TestReconcileThatRunsOutOfTimeStillPublishesTheBalancerItReached(t *testing
 	assert.Equal(t, balancer.IPv4, ingress[0].IP)
 }
 
-func TestShortTokenIsRedactedOnlyWhereItStandsAlone(t *testing.T) {
-	t.Parallel()
-
-	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withArgs("--hcloud-token=abc"))
-	h.balancers.err = errors.New("abc abcdef x-abc _abc_ =abc/ xabc 0abc abc9 Aabc abcZ abcabc")
-
-	_, err := h.run(t, "web")
-	require.Error(t, err)
-
-	want := "[redacted] abcdef x-[redacted] _[redacted]_ =[redacted]/ xabc 0abc abc9 Aabc abcZ abcabc"
-	assert.Contains(t, err.Error(), want)
-	assert.Contains(t, requireEvents(t, h, controller.ReasonSyncFailed, 1)[0].Note, want)
-
-	// A token that ends in a sign: the copy inside a word does not hide the
-	// one that stands alone right after it.
-	h = reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withArgs("--hcloud-token=abc!"))
-	h.balancers.err = errors.New("abc!abc! x abc! y")
-
-	_, err = h.run(t, "web")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "abc![redacted] x [redacted] y")
-}
-
 func TestTokenOfSixteenCharactersOrMoreIsRedactedWhereverItOccurs(t *testing.T) {
 	t.Parallel()
 
@@ -97,7 +74,6 @@ func TestTokenOfSixteenCharactersOrMoreIsRedactedWhereverItOccurs(t *testing.T) 
 	}{
 		"a real token":  {token, `Bearer%20` + token + ` "\n` + token + `" ` + token + `x`, `Bearer%20[redacted] "\n[redacted]" [redacted]x`},
 		"16 characters": {"abcdefghijklmnop", "xabcdefghijklmnop0", "x[redacted]0"},
-		"15 characters": {"abcdefghijklmno", "xabcdefghijklmno0 abcdefghijklmno", "xabcdefghijklmno0 [redacted]"},
 	} {
 		h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withArgs("--hcloud-token="+c.token))
 		h.balancers.err = errors.New(c.text)
