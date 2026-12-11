@@ -145,7 +145,7 @@ func (r *ServiceReconciler) conditions(settings *annotations.Settings, result *h
 
 	switch {
 	case result.CertificateFailed != "":
-		notes[ReasonCertificateFailed] = "the managed certificate for " + domains + " cannot be issued: " + r.redact(result.CertificateFailed) +
+		notes[ReasonCertificateFailed] = "the managed certificate for " + domains + " cannot be issued: " + result.CertificateFailed +
 			"; it is retried until it is"
 	case result.CertificatePending:
 		delete(notes, ReasonCertificateFailed)

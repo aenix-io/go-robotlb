@@ -205,15 +205,16 @@ func (r *ServiceReconciler) warn(svc *corev1.Service, reason, note string) {
 	r.event(svc, corev1.EventTypeWarning, reason, note)
 }
 
-// event raises an event about svc with note cut to MaxEventNote bytes.
+// event raises an event about svc with note redacted, then cut to
+// MaxEventNote bytes, so a cut never leaves part of the token.
 func (r *ServiceReconciler) event(svc *corev1.Service, eventType, reason, note string) {
-	r.Recorder.Eventf(svc, eventType, reason, "%s", truncate(note, MaxEventNote))
+	r.Recorder.Eventf(svc, eventType, reason, "%s", truncate(r.redact(note), MaxEventNote))
 }
 
 // note is the event note for err: the error and what the user can do
 // about it.
 func (r *ServiceReconciler) note(svc *corev1.Service, err error) string {
-	note := r.redact(err.Error())
+	note := err.Error()
 
 	switch {
 	case errors.Is(err, hetzner.ErrForeignBalancer):
