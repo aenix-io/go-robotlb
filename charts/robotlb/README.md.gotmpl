@@ -41,7 +41,7 @@ Install one release per cluster. Every release serves the `robotlb` class and, w
 
 ## Managed certificates
 
-When a Service goes, the controller deletes its balancer and the managed certificates it created for the Service, except one that is still in use. A Warning event `LoadBalancerCertificateInUse` names that certificate, and its users when Hetzner lists them. The controller leaves it in the project: delete it by hand if no one needs it. When a successful reconcile finds the managed certificate for the Service's domains waiting to be issued, without a failure, the Service gets a Normal event `LoadBalancerCertificatePending`, unless the successful reconcile before it found the certificate for those domains not issued too; after a restart, a change of leader or a completed release, the next successful reconcile that finds it waiting can raise it, also after a failure.
+When a Service goes, the controller deletes its balancer and the managed certificates it created for the Service, except one that is still in use. A Warning event `LoadBalancerCertificateInUse` names that certificate, and its users when Hetzner lists them. The controller leaves it in the project: delete it by hand if no one needs it. Here and below, a successful reconcile is one that gets as far as its Hetzner Cloud calls, is neither skipped as unchanged nor held back by the rate limit pause, and whose Hetzner Cloud calls and status write end without an error, so a reconcile of a paused Service is not one. When a successful reconcile finds the managed certificate for the Service's domains waiting to be issued, without a failure, the Service gets a Normal event `LoadBalancerCertificatePending`, unless the successful reconcile before it found the certificate for those domains not issued too; after a restart, a change of leader or a completed release, the next successful reconcile that finds it waiting can raise it, also after a failure.
 
 ## Replicas and leader election
 
@@ -69,7 +69,7 @@ Next to the Hetzner Cloud request metrics, the controller exports the rate limit
 
 A controller that has sent no request yet reports 0 for both the limit and the remaining requests, so compare the remaining requests only together with the limit, for example `robotlb_hetzner_ratelimit_remaining < 100 and robotlb_hetzner_ratelimit_limit > 0`.
 
-It also counts the Services it serves as the last successful reconcile of this replica left them: after a restart, a change of leader or on a standby replica, a Service counts once a reconcile of this replica has succeeded for it. A released Service no longer counts.
+It also counts the Services it serves as the last successful reconcile of this replica left them: after a restart, a change of leader or on a standby replica, a Service counts from the first successful reconcile of it on this replica. A released Service no longer counts.
 
 | Metric | Type | Meaning |
 | --- | --- | --- |
