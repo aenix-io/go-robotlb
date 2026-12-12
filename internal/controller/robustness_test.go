@@ -469,6 +469,100 @@ func TestReconcileThatReadsThePauseLeavesTheGaugesAsTheyWere(t *testing.T) {
 	assert.Equal(t, 1.0, gauges(t, registry)["robotlb_balancers_managed"], "the reconcile that read the pause changed the gauges")
 }
 
+func TestPausesFailuresAndFailedReleasesKeepWhatTheControllerRemembers(t *testing.T) {
+	t.Parallel()
+
+	setClass := func(t *testing.T, h *harness, class string) {
+		t.Helper()
+
+		svc := h.service(t, "web")
+		svc.Spec.LoadBalancerClass = new(class)
+		require.NoError(t, h.client.Update(t.Context(), svc))
+	}
+
+	setPaused := func(t *testing.T, h *harness, paused bool) {
+		t.Helper()
+
+		svc := h.service(t, "web")
+		if paused {
+			svc.Annotations[annotations.Paused] = "true"
+		} else {
+			delete(svc.Annotations, annotations.Paused)
+		}
+
+		require.NoError(t, h.client.Update(t.Context(), svc))
+	}
+
+	paths := map[string]func(t *testing.T, h *harness, fail func(string) func()){
+		"a reconcile that reads the pause": func(t *testing.T, h *harness, _ func(string) func()) {
+			t.Helper()
+
+			setPaused(t, h, true)
+			_, err := h.run(t, "web")
+			require.NoError(t, err)
+			setPaused(t, h, false)
+		},
+		"a reconcile that fails " + failedSteps[0]: func(t *testing.T, h *harness, fail func(string) func()) {
+			t.Helper()
+
+			disarm := fail(failedSteps[0])
+			_, err := h.run(t, "web")
+			require.Error(t, err)
+			disarm()
+		},
+		"a reconcile that fails " + failedSteps[1]: func(t *testing.T, h *harness, fail func(string) func()) {
+			t.Helper()
+
+			disarm := fail(failedSteps[1])
+			_, err := h.run(t, "web")
+			require.Error(t, err)
+			disarm()
+		},
+		"a release that fails at Hetzner": func(t *testing.T, h *harness, _ func(string) func()) {
+			t.Helper()
+
+			setClass(t, h, "example.com/other")
+			h.balancers.releaseErr = errors.New("failed to delete the load balancer: boom")
+			_, err := h.run(t, "web")
+			require.ErrorContains(t, err, "boom")
+			require.Contains(t, h.balancers.Calls(), "release")
+			h.balancers.releaseErr = nil
+			setClass(t, h, ownClass)
+		},
+	}
+
+	for name, path := range paths {
+		h, fail := failingHarness(t, objects(threeNodes(), objs(lbService("web", managedDomains("a.example.com")))))
+		registry := prometheus.NewRegistry()
+		h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+
+		run := func() {
+			t.Helper()
+
+			_, err := h.run(t, "web")
+			require.NoError(t, err, name)
+		}
+
+		h.balancers.result.CertificatePending = true
+		run()
+		h.balancers.result.CertificateFailed = "dns_zone_not_found"
+		run()
+		require.Equal(t, 1, countEvents(h, reasonCertificatePending), name)
+		require.Equal(t, 1, countEvents(h, reasonCertificateFailed), name)
+
+		path(t, h, fail)
+
+		h.balancers.result.CertificateFailed = ""
+		run()
+		assert.Equal(t, 1, countEvents(h, reasonCertificatePending), "%s: the pending certificate was announced again", name)
+		assert.Equal(t, 1.0, gauges(t, registry)["robotlb_certificates_failed"], "%s: the failure was forgotten", name)
+
+		h.balancers.result.CertificateFailed = "dns_zone_not_found"
+		run()
+		assert.Equal(t, 1, countEvents(h, reasonCertificateFailed), "%s: the Warning was raised again within its interval", name)
+	}
+}
+
 func TestTwoReconcilersShareTheServiceGaugesOfARegistry(t *testing.T) {
 	t.Parallel()
 
