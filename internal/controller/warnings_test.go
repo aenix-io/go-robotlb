@@ -284,6 +284,19 @@ func TestCertificatesInUseOfARetriedReleaseWarnOnce(t *testing.T) {
 	requireEvents(t, h, reasonCertificateInUse, 1)
 }
 
+func TestReleaseThatFailsAtHetznerRaisesNoCertificateInUseWarning(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("gone", deleting, withFinalizers(otherFin, controller.Finalizer)))))
+	h.balancers.releaseResult.CertificatesInUse = []hetzner.CertificateInUse{{Name: "gone.shop-cert", UsedBy: []string{"load_balancer 44"}}}
+	h.balancers.releaseErr = errors.New("failed to delete a managed certificate: boom")
+
+	_, err := h.run(t, "gone")
+	require.ErrorContains(t, err, "boom")
+	require.Contains(t, h.balancers.Calls(), "release")
+	assert.Zero(t, countEvents(h, reasonCertificateInUse))
+}
+
 func TestManagedDomainsInAnotherOrderAreTheSameCertificate(t *testing.T) {
 	t.Parallel()
 
