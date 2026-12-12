@@ -3,6 +3,7 @@ package controller_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -65,29 +66,6 @@ func TestReconcileThatRunsOutOfTimeStillPublishesTheBalancerItReached(t *testing
 	assert.Equal(t, balancer.IPv4, ingress[0].IP)
 }
 
-func TestShortTokenIsRedactedOnlyWhereItStandsAlone(t *testing.T) {
-	t.Parallel()
-
-	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withArgs("--hcloud-token=abc"))
-	h.balancers.err = errors.New("abc abcdef x-abc _abc_ =abc/ xabc 0abc abc9 Aabc abcZ abcabc")
-
-	_, err := h.run(t, "web")
-	require.Error(t, err)
-
-	want := "[redacted] abcdef x-[redacted] _[redacted]_ =[redacted]/ xabc 0abc abc9 Aabc abcZ abcabc"
-	assert.Contains(t, err.Error(), want)
-	assert.Contains(t, requireEvents(t, h, controller.ReasonSyncFailed, 1)[0].Note, want)
-
-	// A token that ends in a sign: the copy inside a word does not hide the
-	// one that stands alone right after it.
-	h = reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withArgs("--hcloud-token=abc!"))
-	h.balancers.err = errors.New("abc!abc! x abc! y")
-
-	_, err = h.run(t, "web")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "abc![redacted] x [redacted] y")
-}
-
 func TestTokenOfSixteenCharactersOrMoreIsRedactedWhereverItOccurs(t *testing.T) {
 	t.Parallel()
 
@@ -96,7 +74,6 @@ func TestTokenOfSixteenCharactersOrMoreIsRedactedWhereverItOccurs(t *testing.T) 
 	}{
 		"a real token":  {token, `Bearer%20` + token + ` "\n` + token + `" ` + token + `x`, `Bearer%20[redacted] "\n[redacted]" [redacted]x`},
 		"16 characters": {"abcdefghijklmnop", "xabcdefghijklmnop0", "x[redacted]0"},
-		"15 characters": {"abcdefghijklmno", "xabcdefghijklmno0 abcdefghijklmno", "xabcdefghijklmno0 [redacted]"},
 	} {
 		h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withArgs("--hcloud-token="+c.token))
 		h.balancers.err = errors.New(c.text)
@@ -106,6 +83,35 @@ func TestTokenOfSixteenCharactersOrMoreIsRedactedWhereverItOccurs(t *testing.T) 
 		assert.Contains(t, err.Error(), c.want, name)
 		assert.Contains(t, requireEvents(t, h, controller.ReasonSyncFailed, 1)[0].Note, c.want, name)
 	}
+}
+
+func TestTokenInTheNoteOfALastingWarningIsRedacted(t *testing.T) {
+	t.Parallel()
+
+	// A Primary IP annotation that carries the token by mistake.
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	h.balancers.result.PrimaryIPsNotApplied = []string{token}
+
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	note := requireEvents(t, h, reasonPrimaryIPsNotApplied, 1)[0].Note
+	assert.NotContains(t, note, token)
+	assert.Contains(t, note, "[redacted]")
+
+	// The token straddles the cut at MaxEventNote bytes: cutting first
+	// would leave its first half, which no longer matches the token.
+	h = reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	prefix := "Primary IPs the load balancer does not have: "
+	filler := strings.Repeat("x", controller.MaxEventNote-len(prefix)-len(", ")-len(token)/2)
+	h.balancers.result.PrimaryIPsNotApplied = []string{filler, token}
+
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+
+	note = requireEvents(t, h, reasonPrimaryIPsNotApplied, 1)[0].Note
+	require.True(t, strings.HasPrefix(note, prefix+filler+", "), "the token no longer straddles the cut")
+	assert.NotContains(t, note, token[:len(token)/2])
 }
 
 func TestWithoutATokenNothingIsRedacted(t *testing.T) {
@@ -303,7 +309,11 @@ func (s *eventSink) Create(event *corev1.Event) (*corev1.Event, error) {
 
 func (s *eventSink) Update(event *corev1.Event) (*corev1.Event, error) { return event, nil }
 
-func (s *eventSink) Patch(event *corev1.Event, _ []byte) (*corev1.Event, error) { return event, nil }
+// Patch records the event too: client-go patches the event of a repeated
+// or combined note instead of creating one.
+func (s *eventSink) Patch(event *corev1.Event, _ []byte) (*corev1.Event, error) {
+	return s.Create(event)
+}
 
 func (s *eventSink) reasons() []string {
 	s.mu.Lock()
@@ -328,14 +338,26 @@ func TestEveryReasonOfAServiceHasItsOwnShareOfTheEventRateLimit(t *testing.T) {
 	recorder := broadcaster.NewRecorder(scheme.Scheme, corev1.EventSource{Component: controller.RecorderName})
 	svc := lbService("web")
 
-	for refused := range 30 {
+	// Above client-go's default burst, or nothing here is held back.
+	const sent = 30
+
+	for refused := range sent {
 		recorder.Eventf(svc, corev1.EventTypeWarning, controller.ReasonTargetsMissing, "targets the load balancer refused: %d", refused+1)
 	}
 
 	recorder.Event(svc, corev1.EventTypeWarning, controller.ReasonCertificateFailed, "the managed certificate cannot be issued")
 
-	assert.Eventually(t, func() bool { return slices.Contains(sink.reasons(), controller.ReasonCertificateFailed) },
+	require.Eventually(t, func() bool { return slices.Contains(sink.reasons(), controller.ReasonCertificateFailed) },
 		5*time.Second, 10*time.Millisecond, "the warnings of one reason used up the allowance of another")
+
+	written := 0
+	for _, reason := range sink.reasons() {
+		if reason == controller.ReasonTargetsMissing {
+			written++
+		}
+	}
+
+	assert.Less(t, written, sent, "the first reason was never held back, so its allowance was never used up")
 }
 
 func TestEventRecorderWritesNothingOnceStopped(t *testing.T) {

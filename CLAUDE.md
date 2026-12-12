@@ -60,7 +60,7 @@ make container
 | --- | --- |
 | `cmd/robotlb`, `cmd/robotlb/cmd` | cobra root command; version via ldflags |
 | `internal/config` | flags and `ROBOTLB_*` environment variables through viper, parsing and validation |
-| `internal/logging` | slog handler setup and log level parsing |
+| `internal/logging` | slog handler setup, log level parsing, and the token redaction that every log line, every event and every error the reconciler returns go through |
 | `internal/controller` | controller-runtime manager and the Service reconciler: which Services it serves, the finalizer, the status and events, and the Node and EndpointSlice watches that enqueue the Services they affect |
 | `internal/hetzner` | the `Balancers` interface the reconciler drives Hetzner Cloud through, and its hcloud-go client: find, adopt or create, converge and release balancers with their services, certificates, Primary IPs and reverse DNS, with the retry policy and request metrics |
 | `internal/naming` | default and legacy names of balancers |
@@ -78,7 +78,7 @@ Every setting is a flag whose default lives only on the flag. viper reads the fl
 
 ### Errors
 
-`github.com/cockroachdb/errors` only (the linter rejects the standard `errors` package and `github.com/pkg/errors`): sentinels as `var ErrX = errors.New(...)`, wrapping with `errors.Wrap(err, "failed to <verb> <noun>")`, classes with `errors.Mark` and `errors.Is`. The Hetzner token never appears in an error, log line or event; `config.Secret` formats, marshals and logs as `[redacted]`.
+`github.com/cockroachdb/errors` only (the linter rejects the standard `errors` package and `github.com/pkg/errors`): sentinels as `var ErrX = errors.New(...)`, wrapping with `errors.Wrap(err, "failed to <verb> <noun>")`, classes with `errors.Mark` and `errors.Is`. The Hetzner token never appears literally in an error, log line or event, within the limits N-H5 names, and one shorter than 16 characters is refused at start; `config.Secret` formats, marshals and logs as `[redacted]`.
 
 ## Testing Standards
 

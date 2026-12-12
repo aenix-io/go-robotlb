@@ -12,6 +12,7 @@ import (
 	"github.com/cockroachdb/errors"
 	"github.com/go-logr/logr"
 	"github.com/spf13/cobra"
+	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/aenix-io/go-robotlb/internal/config"
@@ -46,9 +47,11 @@ func NewRootCommand(version, gitsha string, run RunFunc) *cobra.Command {
 			return errors.Wrap(err, "refusing to start")
 		}
 
-		logger := logging.New(cmd.OutOrStdout(), cfg.LogLevel, cfg.LogFormat)
+		logger := logging.New(cmd.OutOrStdout(), cfg.LogLevel, cfg.LogFormat, string(cfg.HCloudToken))
 		slog.SetDefault(logger)
-		ctrl.SetLogger(logr.FromSlogHandler(logger.Handler()))
+		sink := logr.FromSlogHandler(logger.Handler())
+		ctrl.SetLogger(sink)
+		klog.SetLogger(sink)
 		logger.Info("starting robotlb", "version", version, "gitsha", gitsha, "config", cfg)
 
 		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)

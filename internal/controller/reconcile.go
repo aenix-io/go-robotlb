@@ -89,7 +89,7 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 // report raises the events for what the balancer of svc could not do. It
 // returns how soon to reconcile svc again, after the resync interval or
 // sooner while targets are missing or the managed certificate is not
-// issued, and whether that certificate counts as refused.
+// issued, and whether the issuance of that certificate counts as failed.
 func (r *ServiceReconciler) report(svc *corev1.Service, settings *annotations.Settings, result *hetzner.Result, now time.Time) (time.Duration, bool) {
 	// The same domains in any order are one certificate (M-L9).
 	domains := strings.Join(slices.Compact(slices.Sorted(slices.Values(settings.HTTP.ManagedCertificateDomains))), ", ")
@@ -145,7 +145,7 @@ func (r *ServiceReconciler) conditions(settings *annotations.Settings, result *h
 
 	switch {
 	case result.CertificateFailed != "":
-		notes[ReasonCertificateFailed] = "the managed certificate for " + domains + " cannot be issued: " + r.redact(result.CertificateFailed) +
+		notes[ReasonCertificateFailed] = "the managed certificate for " + domains + " cannot be issued: " + result.CertificateFailed +
 			"; it is retried until it is"
 	case result.CertificatePending:
 		delete(notes, ReasonCertificateFailed)

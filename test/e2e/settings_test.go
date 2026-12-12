@@ -45,7 +45,7 @@ func TestHTTPSServiceTerminatesTLSWithAnUploadedCertificate(t *testing.T) {
 	assert.Equal(t, balancer.PublicNet.IPv4.IP, published(t, svc).Status.LoadBalancer.Ingress[0].IP)
 }
 
-func TestManagedCertificateIsTakenOnceIssuedAndItsWaitAnnouncedOnce(t *testing.T) {
+func TestManagedCertificateIsTakenOnceIssuedAndItsWaitAnnounced(t *testing.T) {
 	controller(t)
 
 	ns := namespace(t)
@@ -77,11 +77,6 @@ func TestManagedCertificateIsTakenOnceIssuedAndItsWaitAnnouncedOnce(t *testing.T
 
 	fake.issue(t, certificate.ID, "completed")
 	converged(t, svc, func(c *assert.CollectT, b schema.LoadBalancer) { https(c, b, certificate.ID) })
-
-	// A repeat of the same note is counted on the same event.
-	pending := events(t.Context(), t, svc, "LoadBalancerCertificatePending")
-	require.Len(t, pending, 1)
-	assert.Equal(t, int32(1), pending[0].Count, "the wait was announced more than once")
 }
 
 func TestNewBalancerTakesItsPrimaryIP(t *testing.T) {

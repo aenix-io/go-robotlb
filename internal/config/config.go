@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cockroachdb/errors"
 	"github.com/spf13/pflag"
@@ -130,7 +131,7 @@ const (
 func Bind(flags *pflag.FlagSet) (*viper.Viper, error) {
 	// Integers are string flags: pflag's own integer flags parse "010" as
 	// octal, and Load parses every setting the same way, flag or variable.
-	flags.String(keyHCloudToken, "", "Hetzner Cloud API token (required)")
+	flags.String(keyHCloudToken, "", "Hetzner Cloud API token (required, at least 16 characters)")
 	flags.String(keyHCloudEndpoint, "", "Hetzner Cloud API base URL for tests and API mirrors: http or https, without credentials, query or fragment; http sends the API token unencrypted; empty is the public API")
 	flags.String(keyClusterName, "", "DNS label put in front of default balancer names, for clusters that share a Hetzner project")
 	flags.String(keyDefaultNetwork, "", "private network to attach balancers to when the service names none")
@@ -185,7 +186,7 @@ func Load(settings *viper.Viper) (*Config, error) {
 	r := &reader{settings: settings}
 
 	cfg := &Config{
-		HCloudToken:               Secret(r.required(keyHCloudToken)),
+		HCloudToken:               Secret(r.token()),
 		HCloudEndpoint:            r.endpoint(keyHCloudEndpoint),
 		ClusterName:               r.clusterName(),
 		DefaultNetwork:            settings.GetString(keyDefaultNetwork),
@@ -264,10 +265,20 @@ func parse[T any](r *reader, key string, parser func(string) (T, error)) T {
 	return value
 }
 
-func (r *reader) required(key string) string {
-	value := r.settings.GetString(key)
-	if value == "" {
-		r.reject(key, errors.New("must be set"))
+// minTokenLength is far below the 64 characters of a Hetzner Cloud API
+// token. Redaction replaces the token wherever it occurs, and a shorter
+// one would match the syntax a log handler writes around it.
+const minTokenLength = 16
+
+// The error never shows the token.
+func (r *reader) token() string {
+	value := r.settings.GetString(keyHCloudToken)
+
+	switch {
+	case value == "":
+		r.reject(keyHCloudToken, errors.New("must be set"))
+	case utf8.RuneCountInString(value) < minTokenLength:
+		r.reject(keyHCloudToken, errors.Newf("is shorter than %d characters", minTokenLength))
 	}
 
 	return value

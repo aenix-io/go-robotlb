@@ -255,6 +255,29 @@ func TestMissingHCloudTokenIsRejected(t *testing.T) {
 	requireRejected(t, err, "hcloud-token", "ROBOTLB_HCLOUD_TOKEN")
 }
 
+func TestHCloudTokenShorterThanSixteenCharactersIsRejectedWithoutShowingIt(t *testing.T) {
+	t.Parallel()
+
+	// The second one is 15 characters in 30 bytes.
+	for _, short := range []string{"q7Wz5Kp2Xv9Lm3R", strings.Repeat("ä", 15)} {
+		_, err := load(t, "--hcloud-token="+short, "--resync-interval=0")
+		requireRejected(t, err, "hcloud-token", "ROBOTLB_HCLOUD_TOKEN")
+		requireRejected(t, err, "resync-interval", "ROBOTLB_RESYNC_INTERVAL")
+
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+			assert.NotContains(t, fmt.Sprintf(verb, err), short, verb)
+		}
+	}
+}
+
+func TestHCloudTokenOfSixteenCharactersIsAccepted(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := load(t, "--hcloud-token=q7Wz5Kp2Xv9Lm3Rt")
+	require.NoError(t, err)
+	assert.Equal(t, config.Secret("q7Wz5Kp2Xv9Lm3Rt"), cfg.HCloudToken)
+}
+
 func TestDNSLabelClusterNameIsAccepted(t *testing.T) {
 	t.Parallel()
 
