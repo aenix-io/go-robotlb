@@ -102,9 +102,9 @@ A Primary IP changes only through its balancer: a new balancer takes it, and the
 
 ## Pausing a Service
 
-`robotlb/paused: "true"` stops the reconciles of the Service. No reconcile of the Service makes a Hetzner Cloud request, writes its status, raises an event or adds a finalizer, whatever the other annotations say, even ones it would reject. Changes made to the balancer by hand stay while the pause lasts.
+`robotlb/paused: "true"` stops the reconciles of the Service. No reconcile of the Service makes a Hetzner Cloud request, writes its status, raises an event or adds a finalizer, whatever the other annotations say, even ones it would reject. No reconcile undoes changes made to the balancer by hand while the pause lasts.
 
-A pause stops reconciles only. A finalizer the Service already has stays, so deleting a paused Service, or making it stop being served, still deletes its balancer. When the pause ends, the next reconcile is a full one and brings the balancer's settings back to what the Service asks for.
+A pause stops reconciles only. A finalizer the Service already has stays, so deleting a paused Service, or making it stop being served, still deletes its balancer. When the pause ends, the first reconcile is not skipped as unchanged, and from there the Service is reconciled as [behaviour](behaviour.md) describes.
 
 ## Invalid annotations
 

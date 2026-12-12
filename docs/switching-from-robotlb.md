@@ -26,7 +26,7 @@ The rules below are how go-robotlb behaves. Check each against the cluster befor
 2. Cordoned and `NotReady` nodes stay targets, and the balancer's health check takes a node that does not answer out of rotation. A node stops being a target when it has the `node.kubernetes.io/exclude-from-external-load-balancers` label, is being deleted, or carries the `ToBeDeletedByClusterAutoscaler` taint.
 3. A Service with `externalTrafficPolicy: Local` is health-checked over HTTP at `/healthz` on its `healthCheckNodePort`, so only nodes with a ready endpoint get traffic. `--local-health-check=nodeport` checks the `nodePort` over TCP instead.
 4. A Service with the PROXY protocol gets `ipMode: Proxy` in its status, so traffic from inside the cluster goes through the balancer too. `robotlb/ip-mode: VIP` keeps `VIP`.
-5. Health check settings outside what the Hetzner Cloud API takes are refused: interval 3 to 60 seconds, timeout 1 to 60 seconds, retries 1 to 5. A variable outside these ranges stops the controller from starting, and an annotation outside them gives the Service an event and no change.
+5. Health check settings outside what the Hetzner Cloud API takes are refused: interval 3 to 60 seconds, timeout 1 to 60 seconds, retries 1 to 5. A variable outside these ranges stops the controller from starting, and an annotation outside them is rejected like any [invalid annotation](annotations.md#invalid-annotations).
 6. Besides `robotlb`, the controller serves the class `robotlb.aenix.io/hetzner` by default, and Services without a class while `--handle-unclassed` is on, which it is by default. `--lb-class` sets the other class. Changing `--lb-class` or turning `--handle-unclassed` off later releases the Services the controller stops serving and deletes their balancers.
 7. When go-robotlb releases a Service that still exists, it first removes the addresses of the Service's balancers from `status.loadBalancer.ingress`, whatever the Service's type and class, and leaves the entries of another controller there. A balancer deleted or unlabelled by hand is not found, so its address stays; see [lifecycle of a Service](behaviour.md#lifecycle-of-a-service).
 8. A new balancer for a Service with a private network is created only in a location whose zone holds a subnet of the network; elsewhere the create is refused, see [placement](behaviour.md#placement). go-robotlb never refuses or moves a balancer that already exists, or that it adopts, for its zone.
@@ -62,7 +62,7 @@ kubectl get services --all-namespaces --output json \
       | "\(.metadata.namespace)/\(.metadata.name)"'
 ```
 
-Each of these gets an event, and no reconcile changes its balancer until the ranges are removed; meanwhile the balancer is open to every address.
+Each of these that is not paused gets an event, and no reconcile changes its balancer until the ranges are removed; meanwhile the balancer is open to every address.
 
 Served Services without `robotlb/lb-location`, for item 10:
 
