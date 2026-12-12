@@ -49,9 +49,15 @@ func NewRootCommand(version, gitsha string, run RunFunc) *cobra.Command {
 
 		logger := logging.New(cmd.OutOrStdout(), cfg.LogLevel, cfg.LogFormat, string(cfg.HCloudToken))
 		slog.SetDefault(logger)
-		sink := logr.FromSlogHandler(logger.Handler())
-		ctrl.SetLogger(sink)
-		klog.SetLogger(sink)
+		ctrl.SetLogger(logr.FromSlogHandler(logger.Handler()))
+
+		// klog hands its warning and fatal lines to its logger as info.
+		klogLevel := cfg.LogLevel
+		if klogLevel < logging.LevelOff {
+			klogLevel = min(klogLevel, slog.LevelInfo)
+		}
+
+		klog.SetLogger(logr.FromSlogHandler(logging.New(cmd.OutOrStdout(), klogLevel, cfg.LogFormat, string(cfg.HCloudToken)).Handler()))
 		logger.Info("starting robotlb", "version", version, "gitsha", gitsha, "config", cfg)
 
 		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)

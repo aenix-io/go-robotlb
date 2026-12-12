@@ -35,7 +35,8 @@ func execute(t *testing.T, args ...string) (*config.Config, string, error) {
 
 		return nil
 	})
-	root.SetArgs(args)
+	// A nil list would make cobra read the test binary's own arguments.
+	root.SetArgs(append([]string{}, args...))
 	root.SetOut(&out)
 	root.SetErr(&out)
 
@@ -81,23 +82,116 @@ func TestStartupLogNamesTheVersionAndHidesTheHCloudToken(t *testing.T) {
 func TestKlogAndStandardLogLinesHaveTheTokenRedacted(t *testing.T) {
 	t.Setenv("ROBOTLB_HCLOUD_TOKEN", token)
 
+	out := logOf(t, func() {
+		klog.InfoS("klog line "+token, "value", "klog value "+token)
+		log.Print("stdlib line " + token)
+	})
+	assert.Contains(t, out, `"msg":"klog line [redacted]"`, "klog writes in the configured format")
+	assert.Contains(t, out, "klog value [redacted]")
+	assert.Contains(t, out, "stdlib line [redacted]")
+	assert.NotContains(t, out, token)
+}
+
+// logOf runs the command with the configuration from the environment and
+// a run function that calls write, and returns what the command printed.
+func logOf(t *testing.T, write func()) string {
+	t.Helper()
+
 	var out bytes.Buffer
 
 	root := cmd.NewRootCommand("v0.0.0-test", "0123abc", func(context.Context, *config.Config) error {
-		klog.InfoS("klog line "+token, "value", "klog value "+token)
-		log.Print("stdlib line " + token)
+		write()
 
 		return nil
 	})
-	root.SetArgs(nil)
+	root.SetArgs([]string{})
 	root.SetOut(&out)
 	root.SetErr(&out)
 	require.NoError(t, root.ExecuteContext(t.Context()))
 
-	assert.Contains(t, out.String(), "klog line [redacted]")
-	assert.Contains(t, out.String(), "klog value [redacted]")
-	assert.Contains(t, out.String(), "stdlib line [redacted]")
-	assert.NotContains(t, out.String(), token)
+	return out.String()
+}
+
+func TestKlogInfoAndWarningLinesAreWrittenAtLevelsWarnAndError(t *testing.T) {
+	t.Setenv("ROBOTLB_HCLOUD_TOKEN", token)
+	t.Setenv("ROBOTLB_LOG_FORMAT", "text")
+
+	for _, level := range []string{"warn", "error"} {
+		t.Run(level, func(t *testing.T) {
+			t.Setenv("ROBOTLB_LOG_LEVEL", level)
+
+			out := logOf(t, func() {
+				klog.InfoS("klog info line")
+				klog.Warning("klog warning line")
+			})
+			assert.Contains(t, out, `msg="klog info line"`, "klog writes in the configured format")
+			assert.Contains(t, out, "klog warning line")
+			assert.NotContains(t, out, "v0.0.0-test", "the controller's own info lines, such as the startup line, follow the level")
+		})
+	}
+}
+
+// A logger the command failed to set would write to the process's
+// standard error, so the command runs in a process of its own, the test
+// binary again, and the test reads everything that process writes.
+func TestNothingIsWrittenAtLevelOff(t *testing.T) {
+	t.Parallel()
+
+	if os.Getenv("ROBOTLB_TEST_LOG_OFF") == "1" {
+		// The error proves the run function was reached and wrote its lines.
+		errWrote := errors.New("wrote")
+
+		root := cmd.NewRootCommand("v0.0.0-test", "0123abc", func(context.Context, *config.Config) error {
+			klog.InfoS("klog info line")
+			klog.ErrorS(nil, "klog error line")
+			log.Print("stdlib line")
+
+			return errWrote
+		})
+		root.SetArgs([]string{"--hcloud-token=" + token, "--log-level=off"})
+
+		if !errors.Is(root.Execute(), errWrote) {
+			os.Exit(1)
+		}
+
+		os.Exit(0)
+	}
+
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+	child.Env = append(os.Environ(), "ROBOTLB_TEST_LOG_OFF=1")
+
+	out, err := child.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.Empty(t, string(out))
+}
+
+// klog exits after a fatal line, so the command runs in a process of its
+// own: the test binary again, told by the environment to run the command.
+func TestKlogFatalLineIsWrittenAtLevelWarnBeforeTheExit(t *testing.T) {
+	t.Parallel()
+
+	if os.Getenv("ROBOTLB_TEST_KLOG_FATAL") == "1" {
+		root := cmd.NewRootCommand("v0.0.0-test", "0123abc", func(context.Context, *config.Config) error {
+			klog.Fatal("klog fatal line " + token)
+
+			return nil
+		})
+		root.SetArgs([]string{"--hcloud-token=" + token, "--log-level=warn"})
+
+		_ = root.Execute()
+
+		os.Exit(0)
+	}
+
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+	child.Env = append(os.Environ(), "ROBOTLB_TEST_KLOG_FATAL=1")
+
+	out, err := child.CombinedOutput()
+
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit, "%s", out)
+	assert.Equal(t, 255, exit.ExitCode())
+	assert.Contains(t, string(out), "klog fatal line [redacted]")
 }
 
 // controller-runtime keeps the first logger a process gives it, so the
@@ -128,6 +222,17 @@ func TestControllerRuntimeLinesHaveTheTokenRedacted(t *testing.T) {
 	require.NoError(t, err, "%s", out)
 	assert.Contains(t, string(out), "controller-runtime line [redacted]")
 	assert.NotContains(t, string(out), token)
+}
+
+// The test binary runs the other tests again with an argument of its own,
+// which a command that read the process's arguments would refuse.
+func TestCommandTestsIgnoreTheArgumentsOfTheTestBinary(t *testing.T) {
+	t.Parallel()
+
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.skip=^"+t.Name()+"$", "extra")
+
+	out, err := child.CombinedOutput()
+	require.NoError(t, err, "%s", out)
 }
 
 func TestVersionFlagPrintsTheVersionWithoutStarting(t *testing.T) {
