@@ -222,6 +222,33 @@ func TestPendingCertificateRaisesOneNormalEventPerDomains(t *testing.T) {
 	requireEvents(t, h, reasonCertificatePending, 3)
 }
 
+func TestFailedReconcilesNeitherAnnounceAPendingCertificateNorLetItBeAnnouncedTwice(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", managedDomains("a.example.com")))))
+	h.balancers.result.CertificatePending = true
+
+	fail := func() {
+		t.Helper()
+
+		h.balancers.err = errors.New("failed to update a service")
+		_, err := h.run(t, "web")
+		require.Error(t, err)
+
+		h.balancers.err = nil
+	}
+
+	fail()
+	requireEvents(t, h, reasonCertificatePending, 0)
+
+	requeues(t, h, 1)
+	requireEvents(t, h, reasonCertificatePending, 1)
+
+	fail()
+	requeues(t, h, 1)
+	requireEvents(t, h, reasonCertificatePending, 1)
+}
+
 func TestCertificatesInUseRaiseAWarningNamingThemAndTheirUsers(t *testing.T) {
 	t.Parallel()
 
