@@ -523,6 +523,16 @@ Status: covered
 
 Tests: `TestE2EOnlyTheLeaderReconciles`
 
+### N-P3
+
+Unless the log level is `off`, the controller's log level filters out no line klog writes through its own logger: the lines of the klog functions, and those of `klog.FromContext` for a context without a logger. klog hands its warning and fatal lines to that logger as info, so at `warn` and `error` its info lines are written too, and a fatal line is written before the process exits. At `off` no log line is written.
+
+Limits: client-go calls that controller-runtime makes with its own logger in the context, such as those of the informers and of leader election, log through that logger, so their lines follow the controller's log level.
+
+Status: pending (controller: this change)
+
+Tests: `TestKlogInfoAndWarningLinesAreWrittenAtLevelsWarnAndError`, `TestKlogFatalLineIsWrittenAtLevelWarnBeforeTheExit`, `TestNothingIsWrittenAtLevelOff`
+
 ### M-P2
 
 The metrics endpoint serves the Hetzner Cloud API request metrics, the controller's reconcile metrics, and gauges of the served services as their last successful reconcile left them: `robotlb_balancers_managed` counts the services with a balancer, `robotlb_services_targets_missing` those whose balancer refused targets, `robotlb_targets_dropped` the targets the limits of the balancer types left out, `robotlb_certificates_failed` the services whose managed certificate failed or was refused, from that failure until it is issued or the managed domains change, a retry pending after the failure included, and `robotlb_certificates_pending` the other services whose managed certificate is not issued yet; no service counts in both. The controller remembers the failure only while it runs, so after a restart or a change of leader a retry still pending counts as pending until the next failure. A released service no longer counts.
