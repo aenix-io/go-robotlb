@@ -715,6 +715,27 @@ func TestReleasedServiceStartsTheMissingTargetsBackOffOver(t *testing.T) {
 	assert.Equal(t, []time.Duration{30 * time.Second}, requeues(t, h, 1), "the released service kept its backoff")
 }
 
+func TestReleasedServiceStartsTheCertificateWaitOver(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", managedDomains("a.example.com")))))
+	h.balancers.result.CertificatePending = true
+	require.Equal(t, []time.Duration{30 * time.Second, time.Minute}, requeues(t, h, 2))
+
+	svc := h.service(t, "web")
+	svc.Spec.LoadBalancerClass = new("example.com/other")
+	require.NoError(t, h.client.Update(t.Context(), svc))
+
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	require.Contains(t, h.balancers.Calls(), "release")
+
+	svc = h.service(t, "web")
+	svc.Spec.LoadBalancerClass = new(ownClass)
+	require.NoError(t, h.client.Update(t.Context(), svc))
+	assert.Equal(t, []time.Duration{30 * time.Second}, requeues(t, h, 1), "the released service kept its certificate wait")
+}
+
 func TestReleaseThatFailsAtHetznerStartsNoWaitOver(t *testing.T) {
 	t.Parallel()
 

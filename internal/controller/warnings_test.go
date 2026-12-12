@@ -93,6 +93,35 @@ func countEvents(h *harness, reason string) int {
 	return count
 }
 
+func TestCompletedReleaseLetsALastingWarningBeRaisedAgainWithinItsInterval(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range lastingConditions() {
+		h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+		c.hold(t, h, true)
+
+		_, err := h.run(t, "web")
+		require.NoError(t, err, name)
+		require.Equal(t, 1, countEvents(h, c.reason), name)
+
+		svc := h.service(t, "web")
+		svc.Spec.LoadBalancerClass = new("example.com/other")
+		require.NoError(t, h.client.Update(t.Context(), svc))
+
+		_, err = h.run(t, "web")
+		require.NoError(t, err, name)
+		require.Contains(t, h.balancers.Calls(), "release", name)
+
+		svc = h.service(t, "web")
+		svc.Spec.LoadBalancerClass = new(ownClass)
+		require.NoError(t, h.client.Update(t.Context(), svc))
+
+		_, err = h.run(t, "web")
+		require.NoError(t, err, name)
+		assert.Equal(t, 2, countEvents(h, c.reason), "%s: the released service kept its Warning", name)
+	}
+}
+
 func TestWarningsRepeatOncePerResyncWhileTheConditionLasts(t *testing.T) {
 	t.Parallel()
 
