@@ -276,6 +276,7 @@ func TestCertificatesInUseOfARetriedReleaseWarnOnce(t *testing.T) {
 
 	_, err := h.run(t, "gone")
 	require.Error(t, err, "the finalizer patch did not fail")
+	requireEvents(t, h, reasonCertificateInUse, 1)
 
 	_, err = h.run(t, "gone")
 	require.NoError(t, err)
