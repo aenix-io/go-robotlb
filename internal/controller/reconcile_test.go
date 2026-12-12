@@ -556,6 +556,37 @@ func TestMissingTargetsThatStayMissingBackOffToTheResync(t *testing.T) {
 	assert.Equal(t, []time.Duration{30 * time.Second, time.Minute}, requeues(t, h, 2), "a reconcile without missing targets did not start the backoff over")
 }
 
+func TestReconcileThatReadsThePauseRaisesNoWarningAndResetsNoWait(t *testing.T) {
+	t.Parallel()
+
+	conditions := lastingConditions()
+
+	// The two conditions that hold a wait of their own: M-C4 and M-L9.
+	for _, name := range []string{"refused targets", "failed certificate"} {
+		c := conditions[name]
+		h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+		c.hold(t, h, true)
+		require.Equal(t, []time.Duration{30 * time.Second, time.Minute}, requeues(t, h, 2), name)
+
+		annotate := func(values map[string]string) {
+			svc := h.service(t, "web")
+			svc.Annotations = values
+			require.NoError(t, h.client.Update(t.Context(), svc))
+		}
+
+		annotate(map[string]string{annotations.Paused: "true"})
+
+		h.now = h.now.Add(time.Hour)
+		_, err := h.run(t, "web")
+		require.NoError(t, err, name)
+		require.Len(t, h.balancers.Calls(), 2, "%s: the paused service was reconciled", name)
+		assert.Equal(t, 1, countEvents(h, c.reason), "%s: the reconcile that read the pause raised a Warning", name)
+
+		annotate(nil)
+		assert.Equal(t, []time.Duration{2 * time.Minute}, requeues(t, h, 1), "%s: the reconcile that read the pause started the wait over", name)
+	}
+}
+
 func TestReleasedServiceStartsTheMissingTargetsBackOffOver(t *testing.T) {
 	t.Parallel()
 

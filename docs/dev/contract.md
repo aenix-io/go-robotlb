@@ -35,7 +35,7 @@ A reconcile that reads a service annotated `robotlb/paused: "true"` leaves it al
 
 Status: covered
 
-Tests: `TestPausedServiceGetsPausedSettingsWhateverElseItAsks`, `TestPausedAnnotationIsExactlyTrueOrFalse`, `TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges`, `TestServiceWithoutAnnotationsTakesTheConfiguredDefaults`, `TestPausedServiceGetsNoRequestNoFinalizerNoStatusAndNoEvent`, `TestPausedServiceIsStillReleasedWhenDeletedOrNoLongerServed`, `TestFirstReconcileAfterThePauseIsNotSkippedByTheMemo`, `TestPausedServiceIsUntouched`
+Tests: `TestPausedServiceGetsPausedSettingsWhateverElseItAsks`, `TestPausedAnnotationIsExactlyTrueOrFalse`, `TestEveryInvalidSettingIsReportedTogetherWithTheSourceRanges`, `TestServiceWithoutAnnotationsTakesTheConfiguredDefaults`, `TestPausedServiceGetsNoRequestNoFinalizerNoStatusAndNoEvent`, `TestPausedServiceIsStillReleasedWhenDeletedOrNoLongerServed`, `TestFirstReconcileAfterThePauseIsNotSkippedByTheMemo`, `TestReconcileThatReadsThePauseRaisesNoWarningAndResetsNoWait`, `TestPausedServiceIsUntouched`
 
 ### N-S1
 
