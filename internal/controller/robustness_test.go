@@ -331,6 +331,74 @@ func TestCompletedReleaseForgetsTheCertificateFailure(t *testing.T) {
 	requireEvents(t, h, reasonCertificatePending, 1)
 }
 
+func TestRestartLetsALastingWarningBeRaisedAgainWithinItsInterval(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range lastingConditions() {
+		h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+		c.hold(t, h, true)
+
+		_, err := h.run(t, "web")
+		require.NoError(t, err, name)
+		require.Equal(t, 1, countEvents(h, c.reason), name)
+
+		h.restart(nil)
+
+		_, err = h.run(t, "web")
+		require.NoError(t, err, name)
+		assert.Equal(t, 2, countEvents(h, c.reason), "%s: the new reconciler knew the Warning", name)
+	}
+}
+
+func TestRestartLetsAPendingCertificateBeAnnouncedAgainAlsoAfterAFailure(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", managedDomains("a.example.com")))))
+	h.balancers.result.CertificatePending = true
+	requeues(t, h, 1)
+	requireEvents(t, h, reasonCertificatePending, 1)
+
+	h.restart(nil)
+	requeues(t, h, 1)
+	requireEvents(t, h, reasonCertificatePending, 2)
+
+	h.balancers.result.CertificateFailed = "dns_zone_not_found"
+	requeues(t, h, 1)
+	requireEvents(t, h, reasonCertificatePending, 2)
+
+	h.restart(nil)
+	h.balancers.result.CertificateFailed = ""
+	requeues(t, h, 1)
+	requireEvents(t, h, reasonCertificatePending, 3)
+}
+
+func TestRestartCountsAPendingRetryAfterAFailureAsPendingUntilAFailureIsFoundAgain(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", managedDomains("a.example.com")))))
+	h.reconcile.Metrics = controller.NewServiceMetrics(prometheus.NewRegistry())
+	h.balancers.result.CertificatePending = true
+	h.balancers.result.CertificateFailed = "dns_zone_not_found"
+	requeues(t, h, 1)
+
+	registry := prometheus.NewRegistry()
+	h.restart(controller.NewServiceMetrics(registry))
+
+	certificates := func() [2]float64 {
+		values := gauges(t, registry)
+
+		return [2]float64{values["robotlb_certificates_pending"], values["robotlb_certificates_failed"]}
+	}
+
+	h.balancers.result.CertificateFailed = ""
+	requeues(t, h, 2)
+	assert.Equal(t, [2]float64{1, 0}, certificates(), "the retry after the restart counts as pending")
+
+	h.balancers.result.CertificateFailed = "dns_zone_not_found"
+	requeues(t, h, 1)
+	assert.Equal(t, [2]float64{0, 1}, certificates(), "a failure found again counts as failed")
+}
+
 func TestTwoReconcilersShareTheServiceGaugesOfARegistry(t *testing.T) {
 	t.Parallel()
 

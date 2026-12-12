@@ -857,6 +857,31 @@ func TestRateLimitedReconcileDropsTheMemoSoThatARevertIsApplied(t *testing.T) {
 	assert.Equal(t, []string{"reconcile", "reconcile", "reconcile"}, h.balancers.Calls(), "the revert was skipped")
 }
 
+func TestFailedReconcileDropsTheMemoSoThatARevertIsApplied(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	svc := h.service(t, "web")
+	svc.Annotations = map[string]string{annotations.Algorithm: "least-connections"}
+	require.NoError(t, h.client.Update(t.Context(), svc))
+
+	h.balancers.err = errors.New("failed to update a service")
+	_, err = h.run(t, "web")
+	require.Error(t, err)
+
+	svc = h.service(t, "web")
+	svc.Annotations = nil
+	require.NoError(t, h.client.Update(t.Context(), svc))
+
+	h.balancers.err = nil
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"reconcile", "reconcile", "reconcile"}, h.balancers.Calls(), "the revert was skipped")
+}
+
 func TestPortsEventNoteIsCutToAtMost1024BytesOfValidUTF8(t *testing.T) {
 	t.Parallel()
 
