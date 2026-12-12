@@ -102,13 +102,13 @@ A Primary IP changes only through its balancer: a new balancer takes it, and the
 
 ## Pausing a Service
 
-`robotlb/paused: "true"` makes the controller leave the Service alone. It makes no Hetzner Cloud request for it, writes no status, raises no event and adds no finalizer, whatever the other annotations say, even ones it would reject. Changes made to the balancer by hand stay while the pause lasts.
+`robotlb/paused: "true"` makes the controller leave the Service alone. No reconcile of the Service makes a Hetzner Cloud request, writes its status, raises an event or adds a finalizer, whatever the other annotations say, even ones it would reject. Changes made to the balancer by hand stay while the pause lasts.
 
 A pause stops reconciles only. A finalizer the Service already has stays, so deleting a paused Service, or making it stop being served, still deletes its balancer. When the pause ends, the next reconcile is a full one and brings the balancer's settings back to what the Service asks for.
 
 ## Invalid annotations
 
-When an annotation does not parse or is out of range, the controller makes no Hetzner Cloud request for the Service. It raises a `SyncLoadBalancerFailed` Warning event whose note names every rejected annotation with its value, and retries after 5 seconds, then with a delay that doubles up to 5 minutes. The balancer and the Service status stay as they were until the annotations are fixed.
+When an annotation does not parse or is out of range, no reconcile of the Service makes a Hetzner Cloud request. It raises a `SyncLoadBalancerFailed` Warning event whose note names every rejected annotation with its value, up to the 1024 bytes a note holds, and retries after 5 seconds, then with a delay that doubles up to 5 minutes. The balancer and the Service status stay as they were until the annotations are fixed.
 
 Some values can be checked only against Hetzner Cloud, and their event names the value that failed rather than the annotation. The network of `robotlb/lb-network`, and whether `robotlb/lb-private-ip` lies in it, are checked before any balancer is created or changed. When the Service joins a network, the location of a new balancer must exist and lie in a zone where the network has a subnet, see [placement](behaviour.md#placement); without a network, Hetzner Cloud checks the location when it creates the balancer. The certificates of `robotlb/http-certificates` are checked before any balancer is created or changed, and the Primary IPs before a balancer is created. The type is checked by Hetzner Cloud during the reconcile.
 

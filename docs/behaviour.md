@@ -54,7 +54,7 @@ Hetzner Cloud can refuse a single target for good, for example an address it doe
 
 ## Ports and health checks
 
-Each TCP port of the Service becomes a service of the balancer that listens on the port and forwards to the port's `nodePort` on every target. It speaks the protocol of `robotlb/lb-protocol`, `tcp` by default; port 80 next to a redirect to HTTPS is the exception, see [HTTPS](#https).
+Each TCP port of the Service that has a `nodePort` becomes a service of the balancer that listens on the port and forwards to that `nodePort` on every target. It speaks the protocol of `robotlb/lb-protocol`, `tcp` by default; port 80 next to a redirect to HTTPS is the exception, see [HTTPS](#https).
 
 A port the balancer cannot serve gets an error in the Service status, under `status.loadBalancer.ingress[].ports[]`, and the controller raises one `LoadBalancerPortsNotExposed` event:
 
@@ -80,7 +80,7 @@ The Service status carries an `ipMode` for each address. It is `Proxy` when the 
 
 ## HTTPS
 
-With `robotlb/lb-protocol: https` every port of the balancer terminates TLS, with the certificates of `robotlb/http-certificates` or with the Service's managed certificate. [Annotations](annotations.md#http-and-https) lists what each HTTP annotation takes and needs.
+With `robotlb/lb-protocol: https` every port of the balancer, except a port 80 next to a redirect, terminates TLS, with the certificates of `robotlb/http-certificates` or with the Service's managed certificate. [Annotations](annotations.md#http-and-https) lists what each HTTP annotation takes and needs.
 
 ### Managed certificates
 
@@ -94,7 +94,7 @@ The controller does not wait for the issuance. Until Hetzner Cloud has issued th
 
 When the issuance fails, the controller asks Hetzner Cloud to retry it, once per reconcile and never while an issuance runs. When Hetzner Cloud refuses to create the certificate or to retry its issuance, the rest of the balancer still converges, and the next reconcile tries again.
 
-New domains get a new certificate: the controller creates it, moves the ports to it once it is issued, and then deletes the old one. Every reconcile deletes the Service's managed certificates for domains it no longer asks for, all of them when it asks for none, once no port of the balancer uses them.
+New domains get a new certificate: the controller creates it, moves the ports to it once it is issued, and then deletes the old one. Every reconcile deletes the Service's managed certificates for domains it no longer asks for, all of them when it asks for none, once neither a port of the balancer nor anything else uses them.
 
 Only managed certificates labelled with the Service's UID are ever deleted. One that another balancer uses, or that Hetzner Cloud refuses to delete as `resource_in_use`, is kept without failing the reconcile or the release. A later reconcile deletes it once it is free; after a release nothing does, and it stays in the project. A release deletes the certificates only once every balancer labelled with the Service's UID is gone: when a balancer cannot be deleted, the release keeps them and fails, and the next release tries both again.
 
@@ -130,7 +130,7 @@ The controller raises events on the Service through the core `v1` Events API, fr
 | `LoadBalancerSettingIgnored` | Warning | The Service asks for something its balancer does without, such as `spec.sessionAffinity: ClientIP`: Hetzner Cloud balancers have no client IP affinity. |
 | `LoadBalancerCertificatePending` | Normal | The managed certificate waits to be issued, and the HTTPS listeners that need it wait too. Raised once when the certificate for its domains starts pending, unless its issuance failed or was refused first, and not again until it is issued. The controller remembers this only while it runs, so a restart or a change of leader can announce the same pending certificate once more. |
 | `LoadBalancerCertificateFailed` | Warning | Hetzner Cloud cannot issue the managed certificate, or refused to create it or to retry its issuance; the note gives Hetzner Cloud's reason. |
-| `LoadBalancerCertificateInUse` | Warning | Managed certificates of the Service are kept because something else uses them; the note names them with their users. After a release it says they stay in the project. |
+| `LoadBalancerCertificateInUse` | Warning | Managed certificates of the Service are kept because something else uses them; the note names them with the users Hetzner Cloud lists. After a release it says they stay in the project. |
 
 `LoadBalancerTargetsDropped`, `LoadBalancerTargetsMissing`, `LoadBalancerPrimaryIPsNotApplied`, `LoadBalancerSettingIgnored`, `LoadBalancerCertificateFailed` and `LoadBalancerCertificateInUse` describe a condition that lasts. Such a Warning is raised when the condition appears or its note changes, then at most once per `--resync-interval` while it lasts, on the first successful reconcile after the interval that is not skipped as unchanged, and never on the reconciles in between: neither on the retries of a backoff nor on those a watch event starts. [Hetzner Cloud API budget](#hetzner-cloud-api-budget) says when a reconcile is skipped. The controller remembers its Warnings only while it runs, so after a restart or a change of leader the first successful reconcile raises the lasting ones again. `SyncLoadBalancerFailed` is not one of them: it comes with every failed attempt, which the backoff spaces.
 
@@ -140,7 +140,7 @@ The controller cuts every note to 1024 bytes. An event that client-go combines c
 
 ## Balancer names and ownership
 
-Every balancer the controller manages carries the Hetzner Cloud label `robotlb/service-uid` with the UID of its Service. The controller looks a Service's balancer up by that label first; only [adoption](#adoption) looks balancers up by name, and a release never does. More than one balancer with the label is an error, and none of them is changed.
+Every balancer the controller manages carries the Hetzner Cloud label `robotlb/service-uid` with the UID of its Service. The controller looks a Service's balancer up by that label first; only [adoption](#adoption) looks balancers up by name, and a release never does. A reconcile that finds more than one balancer with the label fails and changes none of them; a release deletes them all.
 
 A new balancer is named:
 
@@ -183,7 +183,7 @@ When the Service joins a private network, a balancer outside the network's zones
 
 A Primary IP in a network zone where the network has no subnet is refused before the create as well, with an event that names the Primary IP and the network. `robotlb/lb-location` does not fix that; a Primary IP in a zone of the network does, or none. [Primary IPs](annotations.md#primary-ips-and-reverse-dns) lists the other checks of a Primary IP.
 
-A balancer that exists, created or [adopted](#adoption), is never moved to another zone and never refused for the zone it is in.
+A balancer that exists, created or [adopted](#adoption), is never moved to another zone, and the controller never refuses it for the zone it is in.
 
 ## Private-only balancers
 
