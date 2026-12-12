@@ -232,6 +232,17 @@ func TestControllerRuntimeLinesHaveTheTokenRedacted(t *testing.T) {
 	assert.NotContains(t, string(out), token)
 }
 
+// The test binary runs the other tests again with an argument of its own,
+// which a command that read the process's arguments would refuse.
+func TestCommandTestsIgnoreTheArgumentsOfTheTestBinary(t *testing.T) {
+	t.Parallel()
+
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.skip=^"+t.Name()+"$", "extra")
+
+	out, err := child.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+}
+
 func TestVersionFlagPrintsTheVersionWithoutStarting(t *testing.T) {
 	t.Parallel()
 
