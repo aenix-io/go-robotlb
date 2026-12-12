@@ -32,6 +32,7 @@ The rules below are how go-robotlb behaves. Check each against the Services in t
 8. A new balancer for a Service with a private network is created only in a location whose zone holds a subnet of the network; elsewhere the create is refused, see [placement](behaviour.md#placement). A balancer that already exists, or that go-robotlb adopts, is never refused or moved for its zone.
 9. A Service with `spec.loadBalancerSourceRanges`, or with a non-empty `service.beta.kubernetes.io/load-balancer-source-ranges` annotation, is refused: Hetzner Cloud firewalls do not apply to load balancers, so the ranges could not be enforced. See [invalid annotations](annotations.md#invalid-annotations).
 10. `ROBOTLB_DEFAULT_LB_LOCATION` is empty by default, where robotlb's default is `hel1`. A new balancer without `robotlb/lb-location` then goes to the location of its Primary IP, else to the network zone of its private network when all subnets of the network are in one zone, else to `hel1`; see [placement](behaviour.md#placement). Balancers that exist stay where they are. Set the variable to `hel1` to keep `hel1` for every new balancer without the annotation.
+11. `ROBOTLB_HCLOUD_TOKEN` must be at least 16 characters; a shorter one keeps go-robotlb from starting. A Hetzner Cloud API token has 64.
 
 ## Before switching
 
