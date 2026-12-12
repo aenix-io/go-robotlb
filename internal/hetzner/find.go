@@ -25,17 +25,38 @@ const fallbackLocation = "hel1"
 // obtain returns the balancer labelled with the service UID, else adopts
 // an unlabelled one under the legacy name or the name, else creates one.
 func (c *Client) obtain(ctx context.Context, spec *Spec, found *found) (*hcloud.LoadBalancer, error) {
+	balancer, ok, err := c.find(ctx, spec)
+	if err != nil || ok {
+		return balancer, err
+	}
+
+	return c.create(ctx, spec, found)
+}
+
+// find returns the balancer labelled with the service UID, else adopts an
+// unlabelled one under the legacy name or the name; ok is false when there
+// is neither. It holds the adoption token throughout, so a service that
+// reconciles at the same time reads the label an adoption wrote.
+func (c *Client) find(ctx context.Context, spec *Spec) (*hcloud.LoadBalancer, bool, error) {
+	select {
+	case c.adoption <- struct{}{}:
+	case <-ctx.Done():
+		return nil, false, errors.Wrap(ctx.Err(), "failed to wait for another service's balancer lookup")
+	}
+
+	defer func() { <-c.adoption }()
+
 	labelled, err := c.owned(ctx, spec.ServiceUID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	switch len(labelled) {
 	case 0:
 	case 1:
-		return labelled[0], nil
+		return labelled[0], true, nil
 	default:
-		return nil, errors.Errorf("%d load balancers are labelled %s=%s", len(labelled), OwnerLabel, spec.ServiceUID)
+		return nil, false, errors.Errorf("%d load balancers are labelled %s=%s", len(labelled), OwnerLabel, spec.ServiceUID)
 	}
 
 	names := []string{spec.Name}
@@ -46,19 +67,21 @@ func (c *Client) obtain(ctx context.Context, spec *Spec, found *found) (*hcloud.
 	for i, name := range names {
 		balancer, verdict, err := c.recogniseNamed(ctx, name, spec, i < len(names)-1)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 
 		switch verdict {
 		case use:
-			return balancer, nil
+			return balancer, true, nil
 		case adopt:
-			return c.adopt(ctx, balancer, spec.ServiceUID)
+			adopted, err := c.adopt(ctx, balancer, spec.ServiceUID)
+
+			return adopted, err == nil, err
 		case skip:
 		}
 	}
 
-	return c.create(ctx, spec, found)
+	return nil, false, nil
 }
 
 func (c *Client) owned(ctx context.Context, serviceUID string) ([]*hcloud.LoadBalancer, error) {
