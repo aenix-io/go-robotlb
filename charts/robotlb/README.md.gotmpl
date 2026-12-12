@@ -41,7 +41,7 @@ Install one release per cluster. Every release serves the `robotlb` class and, w
 
 ## Managed certificates
 
-When a Service goes, the controller deletes its balancer and the managed certificates it created for the Service, except one that is still in use. A Warning event `LoadBalancerCertificateInUse` names that certificate, and its users when Hetzner lists them. The controller leaves it in the project: delete it by hand if no one needs it. While the managed certificate for the Service's domains waits to be issued, the Service gets a Normal event `LoadBalancerCertificatePending` once a successful reconcile finds it pending, unless such a reconcile found the issuance for those domains failed or refused first; after a restart, a change of leader or a completed release, the next successful reconcile that finds it pending can raise it, also after a failure.
+When a Service goes, the controller deletes its balancer and the managed certificates it created for the Service, except one that is still in use. A Warning event `LoadBalancerCertificateInUse` names that certificate, and its users when Hetzner lists them. The controller leaves it in the project: delete it by hand if no one needs it. When a successful reconcile finds the managed certificate for the Service's domains waiting to be issued, without a failure, the Service gets a Normal event `LoadBalancerCertificatePending`, unless the successful reconcile before it found the certificate for those domains not issued too; after a restart, a change of leader or a completed release, the next successful reconcile that finds it waiting can raise it, also after a failure.
 
 ## Replicas and leader election
 
