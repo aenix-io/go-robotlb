@@ -121,7 +121,7 @@ Tests: `TestExistingBalancerIsNeverRenamedOrMoved`, `TestBalancerLabelledWithThe
 
 ### N-O5
 
-Two services never share one balancer.
+Two services never share one balancer, also when they are reconciled at the same time: looking a service's balancer up and adopting one run for one service at a time, so a service reads the label that another one's adoption wrote, and a service waiting for its turn gives up when its reconcile's context ends. This holds within one controller process; with leader election off, more than one replica is unsupported.
 
 Status: covered
 

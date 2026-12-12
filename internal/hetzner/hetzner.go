@@ -316,6 +316,10 @@ type Client struct {
 
 	mu         sync.Mutex
 	maxTargets map[string]int
+
+	// adoption holds one token, taken across looking a balancer up and
+	// adopting it, so that two services never both adopt one balancer.
+	adoption chan struct{}
 }
 
 var _ Balancers = (*Client)(nil)
@@ -384,6 +388,7 @@ func New(token string, opts ...Option) *Client {
 		clock:      settings.clock,
 		logger:     settings.logger,
 		maxTargets: map[string]int{},
+		adoption:   make(chan struct{}, 1),
 	}
 }
 
