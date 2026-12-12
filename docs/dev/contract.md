@@ -39,7 +39,7 @@ Tests: `TestPausedServiceGetsPausedSettingsWhateverElseItAsks`, `TestPausedAnnot
 
 ### N-S1
 
-A service of another class gets no Hetzner request, no finalizer, no status write and no event.
+A service of another class that does not carry the `robotlb/finalizer` finalizer gets no Hetzner request, no finalizer, no status write and no event.
 
 Status: covered
 
