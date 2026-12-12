@@ -43,7 +43,7 @@ Booleans in annotations are exactly `true` or `false`, and integers are decimal.
 The controller applies a changed annotation to the existing balancer: the health check, PROXY protocol, protocol, certificates, redirect, sticky sessions, network, private IP, type, algorithm, public interface, reverse DNS, `ipMode` and target nodes follow it. These annotations never change an existing balancer:
 
 - `robotlb/balancer`: a balancer is never renamed. The controller keeps using the balancer labelled with the Service's UID under its old name.
-- `robotlb/lb-location`: a balancer never moves. A Service created again gets a new balancer, with new addresses, in the new location.
+- `robotlb/lb-location`: a balancer never moves to another location. A Service created again gets a new balancer, with new addresses, in the new location.
 - `robotlb/lb-primary-ipv4` and `robotlb/lb-primary-ipv6`: a balancer keeps the addresses it was created with, so a Primary IP named later is not applied.
 
 Removing `robotlb/lb-ipv4-rdns` or `robotlb/lb-ipv6-rdns` leaves the reverse DNS as it is.
