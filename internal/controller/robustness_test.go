@@ -302,6 +302,35 @@ func TestRefusalSeenOnlyByAFailedReconcileLeavesThePendingCertificateAnnouncedOn
 	assert.Equal(t, [2]float64{1, 0}, [2]float64{values["robotlb_certificates_pending"], values["robotlb_certificates_failed"]})
 }
 
+func TestCompletedReleaseForgetsTheCertificateFailure(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", managedDomains("a.example.com")))))
+	registry := prometheus.NewRegistry()
+	h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+
+	h.balancers.result.CertificatePending = true
+	h.balancers.result.CertificateFailed = "dns_zone_not_found"
+	requeues(t, h, 1)
+
+	svc := h.service(t, "web")
+	svc.Spec.LoadBalancerClass = new("example.com/other")
+	require.NoError(t, h.client.Update(t.Context(), svc))
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	require.Contains(t, h.balancers.Calls(), "release")
+
+	h.balancers.result.CertificateFailed = ""
+	svc = h.service(t, "web")
+	svc.Spec.LoadBalancerClass = new(ownClass)
+	require.NoError(t, h.client.Update(t.Context(), svc))
+	requeues(t, h, 1)
+
+	values := gauges(t, registry)
+	assert.Equal(t, [2]float64{1, 0}, [2]float64{values["robotlb_certificates_pending"], values["robotlb_certificates_failed"]})
+	requireEvents(t, h, reasonCertificatePending, 1)
+}
+
 func TestTwoReconcilersShareTheServiceGaugesOfARegistry(t *testing.T) {
 	t.Parallel()
 
