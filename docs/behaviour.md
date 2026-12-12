@@ -128,7 +128,7 @@ The controller raises events on the Service through the core `v1` Events API, fr
 | `LoadBalancerTargetsMissing` | Warning | Hetzner Cloud refused some targets; the note gives their number, and the controller log says why. |
 | `LoadBalancerPrimaryIPsNotApplied` | Warning | An existing balancer does not have the Primary IPs the Service names; a balancer takes Primary IPs only when it is created. |
 | `LoadBalancerSettingIgnored` | Warning | The Service asks for something its balancer does without, such as `spec.sessionAffinity: ClientIP`: Hetzner Cloud balancers have no client IP affinity. |
-| `LoadBalancerCertificatePending` | Normal | The managed certificate waits to be issued, and the HTTPS listeners that need it wait too. Raised when the certificate for its domains starts pending, unless its issuance failed or was refused first. The controller remembers this only while it runs, so a restart or a change of leader can announce the same pending certificate once more. |
+| `LoadBalancerCertificatePending` | Normal | The managed certificate waits to be issued, and the HTTPS listeners that need it wait too. Contract item [M-L9](dev/contract.md#m-l9) says when it is raised. |
 | `LoadBalancerCertificateFailed` | Warning | Hetzner Cloud cannot issue the managed certificate, or refused to create it or to retry its issuance; the note gives Hetzner Cloud's reason. |
 | `LoadBalancerCertificateInUse` | Warning | Managed certificates of the Service are kept because something else uses them; the note names them, with their users when Hetzner Cloud lists them. After a release it says they stay in the project and to delete them by hand if no one needs them. |
 
