@@ -62,7 +62,7 @@ kubectl get services --all-namespaces --output json \
       | "\(.metadata.namespace)/\(.metadata.name)"'
 ```
 
-Each of these gets an event and no change, and its balancer stays as it was, open to every address, until the ranges are removed.
+Each of these gets an event, and no reconcile changes its balancer until the ranges are removed; meanwhile the balancer is open to every address.
 
 Served Services without `robotlb/lb-location`, for item 10:
 
