@@ -139,8 +139,7 @@ func (r *ServiceReconciler) conditions(settings *annotations.Settings, result *h
 	}
 
 	if len(result.CertificatesInUse) > 0 {
-		notes[ReasonCertificateInUse] = "managed certificates kept while something else uses them: " + describeInUse(result.CertificatesInUse) +
-			"; they are deleted once they are free"
+		notes[ReasonCertificateInUse] = "managed certificates kept while something else uses them: " + describeInUse(result.CertificatesInUse)
 	}
 
 	switch {
@@ -363,7 +362,7 @@ func (r *ServiceReconciler) release(ctx context.Context, svc *corev1.Service) er
 
 	if len(result.CertificatesInUse) > 0 {
 		r.warnDue(svc, map[string]string{ReasonCertificateInUse: "managed certificates left in the project because something else uses them: " +
-			describeInUse(result.CertificatesInUse) + "; nothing deletes them once they are free"}, r.now())
+			describeInUse(result.CertificatesInUse) + "; delete them by hand if no one needs them"}, r.now())
 	}
 
 	err = r.patchFinalizers(ctx, svc, func() { controllerutil.RemoveFinalizer(svc, Finalizer) })

@@ -109,6 +109,28 @@ func TestPendingCertificateIsRetriedOnTheMissingTargetsCadenceWithoutTheMemo(t *
 	assert.Equal(t, []time.Duration{30 * time.Second}, requeues(t, h, 1), "an issued certificate did not start the wait over")
 }
 
+// The clock moves past the resync interval while the retried issuance is
+// pending, so only the pending result keeps the Warning back.
+func TestFailedCertificateIsNotWarnedAgainWhileItsRetriedIssuanceIsPending(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	h.balancers.result.CertificatePending, h.balancers.result.CertificateFailed = true, "dns_zone_not_found"
+	requeues(t, h, 1)
+	requireEvents(t, h, reasonCertificateFailed, 1)
+
+	h.balancers.result.CertificateFailed = ""
+	h.now = h.now.Add(time.Hour)
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	requireEvents(t, h, reasonCertificateFailed, 1)
+
+	h.balancers.result.CertificateFailed = "dns_zone_not_found"
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	requireEvents(t, h, reasonCertificateFailed, 2)
+}
+
 func TestFailedCertificateWarnsOnFirstFailureAndWhenTheReasonChanges(t *testing.T) {
 	t.Parallel()
 

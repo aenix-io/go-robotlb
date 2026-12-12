@@ -241,7 +241,7 @@ func TestCertificatesInUseRaiseAWarningNamingThemAndTheirUsers(t *testing.T) {
 	assert.Equal(t, corev1.EventTypeWarning, e.Type)
 	assert.Equal(t, "shop/web", e.Regarding)
 
-	assert.Contains(t, e.Note, ": web.shop-old (used by load_balancer 42, load_balancer 43), web.shop-older;")
+	assert.Equal(t, "managed certificates kept while something else uses them: web.shop-old (used by load_balancer 42, load_balancer 43), web.shop-older", e.Note)
 
 	// A release that leaves a certificate in use still completes.
 	h.balancers.releaseResult.CertificatesInUse = []hetzner.CertificateInUse{{Name: "gone.shop-cert", UsedBy: []string{"load_balancer 44"}}}
@@ -253,8 +253,7 @@ func TestCertificatesInUseRaiseAWarningNamingThemAndTheirUsers(t *testing.T) {
 	e = requireEvents(t, h, reasonCertificateInUse, 2)[1]
 	assert.Equal(t, corev1.EventTypeWarning, e.Type)
 	assert.Equal(t, "shop/gone", e.Regarding)
-	assert.Contains(t, e.Note, "gone.shop-cert")
-	assert.Contains(t, e.Note, "load_balancer 44")
+	assert.Equal(t, "managed certificates left in the project because something else uses them: gone.shop-cert (used by load_balancer 44); delete them by hand if no one needs them", e.Note)
 }
 
 func TestCertificatesInUseOfARetriedReleaseWarnOnce(t *testing.T) {
@@ -277,11 +276,25 @@ func TestCertificatesInUseOfARetriedReleaseWarnOnce(t *testing.T) {
 
 	_, err := h.run(t, "gone")
 	require.Error(t, err, "the finalizer patch did not fail")
+	requireEvents(t, h, reasonCertificateInUse, 1)
 
 	_, err = h.run(t, "gone")
 	require.NoError(t, err)
 	assert.Equal(t, []string{otherFin}, h.service(t, "gone").Finalizers)
 	requireEvents(t, h, reasonCertificateInUse, 1)
+}
+
+func TestReleaseThatFailsAtHetznerRaisesNoCertificateInUseWarning(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("gone", deleting, withFinalizers(otherFin, controller.Finalizer)))))
+	h.balancers.releaseResult.CertificatesInUse = []hetzner.CertificateInUse{{Name: "gone.shop-cert", UsedBy: []string{"load_balancer 44"}}}
+	h.balancers.releaseErr = errors.New("failed to delete a managed certificate: boom")
+
+	_, err := h.run(t, "gone")
+	require.ErrorContains(t, err, "boom")
+	require.Contains(t, h.balancers.Calls(), "release")
+	assert.Zero(t, countEvents(h, reasonCertificateInUse))
 }
 
 func TestManagedDomainsInAnotherOrderAreTheSameCertificate(t *testing.T) {

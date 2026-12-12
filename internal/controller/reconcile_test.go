@@ -2,6 +2,7 @@ package controller_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"fmt"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/aenix-io/go-robotlb/internal/annotations"
@@ -407,6 +409,24 @@ func TestStatusOfABalancerWithoutAPublicInterfaceCarriesItsPrivateAddressOnly(t 
 	}}, h.service(t, "web").Status.LoadBalancer.Ingress)
 }
 
+// The balancer has no public interface yet, as while one is being turned
+// on, and the address already in the status makes the controller write it.
+func TestServiceThatAsksForAPublicInterfaceGetsNoPrivateAddressPublished(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web",
+		withIngress("198.51.100.7"), withAnnotations(annotations.Network, "vswitch")))))
+	h.balancers.result.Balancer = hetzner.Balancer{ID: 7, Name: "web.shop", PrivateIP: "10.0.0.2"}
+
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	require.Contains(t, h.writes, "status", "the reconcile wrote no status")
+
+	for _, entry := range h.service(t, "web").Status.LoadBalancer.Ingress {
+		assert.NotEqual(t, "10.0.0.2", entry.IP)
+	}
+}
+
 func TestTargetsTheLimitLeftOutRaiseOneEventNamingTheirCountAndTheType(t *testing.T) {
 	t.Parallel()
 
@@ -538,6 +558,142 @@ func TestMissingTargetsThatStayMissingBackOffToTheResync(t *testing.T) {
 	assert.Equal(t, []time.Duration{30 * time.Second, time.Minute}, requeues(t, h, 2), "a reconcile without missing targets did not start the backoff over")
 }
 
+func TestReconcileThatReadsThePauseRaisesNoWarningAndResetsNoWait(t *testing.T) {
+	t.Parallel()
+
+	conditions := lastingConditions()
+
+	// The two conditions that hold a wait of their own: M-C4 and M-L9.
+	for _, name := range []string{"refused targets", "failed certificate"} {
+		c := conditions[name]
+		h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+		c.hold(t, h, true)
+		require.Equal(t, []time.Duration{30 * time.Second, time.Minute}, requeues(t, h, 2), name)
+
+		annotate := func(values map[string]string) {
+			svc := h.service(t, "web")
+			svc.Annotations = values
+			require.NoError(t, h.client.Update(t.Context(), svc))
+		}
+
+		annotate(map[string]string{annotations.Paused: "true"})
+
+		h.now = h.now.Add(time.Hour)
+		_, err := h.run(t, "web")
+		require.NoError(t, err, name)
+		require.Len(t, h.balancers.Calls(), 2, "%s: the paused service was reconciled", name)
+		assert.Equal(t, 1, countEvents(h, c.reason), "%s: the reconcile that read the pause raised a Warning", name)
+
+		annotate(nil)
+		assert.Equal(t, []time.Duration{2 * time.Minute}, requeues(t, h, 1), "%s: the reconcile that read the pause started the wait over", name)
+	}
+}
+
+// The Warning is due when each step fails, and the wait has grown to two
+// minutes: a step that raised it or started the wait over would show.
+func TestReconcileThatIsNotSuccessfulRaisesNoWarningAndResetsNoWait(t *testing.T) {
+	t.Parallel()
+
+	conditions := lastingConditions()
+
+	for _, name := range []string{"refused targets", "failed certificate"} {
+		for _, step := range []string{"before its Hetzner calls", "at its Hetzner calls", "at its status write"} {
+			c := conditions[name]
+
+			var failList, failStatus bool
+
+			h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withInterceptor(interceptor.Funcs{
+				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if failList {
+						return errors.New("list refused")
+					}
+
+					return cl.List(ctx, list, opts...)
+				},
+				SubResourcePatch: func(ctx context.Context, cl client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
+					if failStatus {
+						return errors.New("status write refused")
+					}
+
+					return cl.SubResource(sub).Patch(ctx, obj, p, opts...)
+				},
+			}))
+			c.hold(t, h, true)
+			require.Equal(t, []time.Duration{30 * time.Second, time.Minute}, requeues(t, h, 2), "%s %s", name, step)
+
+			want, disarm := map[string]func() (string, func()){
+				"before its Hetzner calls": func() (string, func()) {
+					failList = true
+
+					return "list refused", func() { failList = false }
+				},
+				"at its Hetzner calls": func() (string, func()) {
+					h.balancers.err = errors.New("failed to add a service: boom")
+
+					return "boom", func() { h.balancers.err = nil }
+				},
+				"at its status write": func() (string, func()) {
+					failStatus = true
+					h.balancers.result.Balancer.IPv4 = "198.51.100.8"
+
+					return "status write refused", func() { failStatus = false }
+				},
+			}[step]()
+
+			h.now = h.now.Add(time.Hour)
+			_, err := h.run(t, "web")
+			require.ErrorContains(t, err, want, "%s %s", name, step)
+			assert.Equal(t, 1, countEvents(h, c.reason), "%s: a reconcile that failed %s raised the Warning", name, step)
+
+			disarm()
+			assert.Equal(t, []time.Duration{2 * time.Minute}, requeues(t, h, 1), "%s: a reconcile that failed %s started the wait over", name, step)
+		}
+	}
+}
+
+func TestReconcileTheMemoSkipsStartsNoWaitOver(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	h.balancers.result.TargetsRefused = 1
+	require.Equal(t, []time.Duration{30 * time.Second}, requeues(t, h, 1))
+
+	result, err := h.run(t, "web")
+	require.NoError(t, err)
+	require.Equal(t, time.Minute, result.RequeueAfter)
+
+	// The record of that reconcile lasts its minute.
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	require.Len(t, h.balancers.Calls(), 2, "the memo did not skip the reconcile")
+
+	h.now = h.now.Add(time.Minute)
+	assert.Equal(t, []time.Duration{2 * time.Minute}, requeues(t, h, 1), "the reconcile the memo skipped started the wait over")
+}
+
+// The first reconcile spends two minutes in its Hetzner calls; the
+// interval still counts from its start.
+func TestWarningIntervalCountsFromTheStartOfTheReconcileThatRaisedIt(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	h.balancers.result.TargetsRefused = 1
+	start := h.now
+	h.balancers.beforeCall = func() { h.now = h.now.Add(2 * time.Minute) }
+
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	require.Equal(t, 1, countEvents(h, controller.ReasonTargetsMissing))
+
+	h.balancers.beforeCall = nil
+	h.now = start.Add(5 * time.Minute)
+	touch(t, h)
+
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, 2, countEvents(h, controller.ReasonTargetsMissing), "the interval counted from the end of the Hetzner calls")
+}
+
 func TestReleasedServiceStartsTheMissingTargetsBackOffOver(t *testing.T) {
 	t.Parallel()
 
@@ -557,6 +713,33 @@ func TestReleasedServiceStartsTheMissingTargetsBackOffOver(t *testing.T) {
 	svc.Spec.LoadBalancerClass = new(ownClass)
 	require.NoError(t, h.client.Update(t.Context(), svc))
 	assert.Equal(t, []time.Duration{30 * time.Second}, requeues(t, h, 1), "the released service kept its backoff")
+}
+
+func TestReleaseThatFailsAtHetznerStartsNoWaitOver(t *testing.T) {
+	t.Parallel()
+
+	conditions := lastingConditions()
+
+	for _, name := range []string{"refused targets", "failed certificate"} {
+		h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+		conditions[name].hold(t, h, true)
+		require.Equal(t, []time.Duration{30 * time.Second, time.Minute}, requeues(t, h, 2), name)
+
+		svc := h.service(t, "web")
+		svc.Spec.LoadBalancerClass = new("example.com/other")
+		require.NoError(t, h.client.Update(t.Context(), svc))
+
+		h.balancers.releaseErr = errors.New("failed to delete the load balancer: boom")
+		_, err := h.run(t, "web")
+		require.ErrorContains(t, err, "boom", name)
+		require.Contains(t, h.balancers.Calls(), "release", name)
+
+		h.balancers.releaseErr = nil
+		svc = h.service(t, "web")
+		svc.Spec.LoadBalancerClass = new(ownClass)
+		require.NoError(t, h.client.Update(t.Context(), svc))
+		assert.Equal(t, []time.Duration{2 * time.Minute}, requeues(t, h, 1), "%s: the release that failed started the wait over", name)
+	}
 }
 
 // refuse makes every following reconcile of h report n refused targets.
