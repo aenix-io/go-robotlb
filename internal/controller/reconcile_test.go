@@ -407,6 +407,24 @@ func TestStatusOfABalancerWithoutAPublicInterfaceCarriesItsPrivateAddressOnly(t 
 	}}, h.service(t, "web").Status.LoadBalancer.Ingress)
 }
 
+// The balancer has no public interface yet, as while one is being turned
+// on, and the address already in the status makes the controller write it.
+func TestServiceThatAsksForAPublicInterfaceGetsNoPrivateAddressPublished(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web",
+		withIngress("198.51.100.7"), withAnnotations(annotations.Network, "vswitch")))))
+	h.balancers.result.Balancer = hetzner.Balancer{ID: 7, Name: "web.shop", PrivateIP: "10.0.0.2"}
+
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	require.Contains(t, h.writes, "status", "the reconcile wrote no status")
+
+	for _, entry := range h.service(t, "web").Status.LoadBalancer.Ingress {
+		assert.NotEqual(t, "10.0.0.2", entry.IP)
+	}
+}
+
 func TestTargetsTheLimitLeftOutRaiseOneEventNamingTheirCountAndTheType(t *testing.T) {
 	t.Parallel()
 

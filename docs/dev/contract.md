@@ -487,7 +487,7 @@ An entry the controller publishes in the status holds no unknown field and never
 
 Status: covered
 
-Tests: `TestStatusOfABalancerWithAPublicInterfaceHoldsNoUnknownFieldAndNoTargetOrPrivateAddress`, `TestStatusOfABalancerWithoutAPublicInterfaceCarriesItsPrivateAddressOnly`, `TestE2EServiceWithoutAPublicInterfaceGetsTheBalancersPrivateAddressInItsStatus`
+Tests: `TestStatusOfABalancerWithAPublicInterfaceHoldsNoUnknownFieldAndNoTargetOrPrivateAddress`, `TestServiceThatAsksForAPublicInterfaceGetsNoPrivateAddressPublished`, `TestStatusOfABalancerWithoutAPublicInterfaceCarriesItsPrivateAddressOnly`, `TestE2EServiceWithoutAPublicInterfaceGetsTheBalancersPrivateAddressInItsStatus`
 
 ### N-K4
 
