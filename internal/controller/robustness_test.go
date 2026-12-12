@@ -276,6 +276,32 @@ func TestServiceCountsAsFailedFromARefusalUntilItsCertificateIsIssuedOrItsDomain
 	assert.Equal(t, pending, certificates(), "the refusal before the issue still counts")
 }
 
+func TestRefusalSeenOnlyByAFailedReconcileLeavesThePendingCertificateAnnouncedOnceAndCountedAsPending(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", managedDomains("a.example.com")))))
+	registry := prometheus.NewRegistry()
+	h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+
+	// Hetzner refuses the create, and a later step of the same reconcile fails.
+	h.balancers.result.CertificatePending = true
+	h.balancers.result.CertificateFailed = `creating certificate "web.shop-0a1b2c3d" was refused: rate_limit_exceeded`
+	h.balancers.err = errors.New("failed to update a service")
+
+	_, err := h.run(t, "web")
+	require.Error(t, err)
+
+	h.balancers.result.CertificateFailed = ""
+	h.balancers.err = nil
+	requeues(t, h, 2)
+
+	requireEvents(t, h, reasonCertificatePending, 1)
+	requireEvents(t, h, reasonCertificateFailed, 0)
+
+	values := gauges(t, registry)
+	assert.Equal(t, [2]float64{1, 0}, [2]float64{values["robotlb_certificates_pending"], values["robotlb_certificates_failed"]})
+}
+
 func TestTwoReconcilersShareTheServiceGaugesOfARegistry(t *testing.T) {
 	t.Parallel()
 
