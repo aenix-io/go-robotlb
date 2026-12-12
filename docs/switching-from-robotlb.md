@@ -20,7 +20,7 @@ Helm chart. go-robotlb's chart takes the token from a Secret listed in `existing
 
 ## Behaviour to check
 
-The rules below are how go-robotlb behaves. Check each against the Services in the cluster before switching.
+The rules below are how go-robotlb behaves. Check each against the cluster before switching.
 
 1. `robotlb/node-selector` filters the target nodes under every `externalTrafficPolicy` and with `--dynamic-node-selector=false` alike. A Service with the annotation targets only the nodes it selects.
 2. Cordoned and `NotReady` nodes stay targets, and the balancer's health check takes a node that does not answer out of rotation. A node stops being a target when it has the `node.kubernetes.io/exclude-from-external-load-balancers` label, is being deleted, or carries the `ToBeDeletedByClusterAutoscaler` taint.
