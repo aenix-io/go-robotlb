@@ -241,7 +241,7 @@ func TestCertificatesInUseRaiseAWarningNamingThemAndTheirUsers(t *testing.T) {
 	assert.Equal(t, corev1.EventTypeWarning, e.Type)
 	assert.Equal(t, "shop/web", e.Regarding)
 
-	assert.Contains(t, e.Note, ": web.shop-old (used by load_balancer 42, load_balancer 43), web.shop-older;")
+	assert.Equal(t, "managed certificates kept while something else uses them: web.shop-old (used by load_balancer 42, load_balancer 43), web.shop-older", e.Note)
 
 	// A release that leaves a certificate in use still completes.
 	h.balancers.releaseResult.CertificatesInUse = []hetzner.CertificateInUse{{Name: "gone.shop-cert", UsedBy: []string{"load_balancer 44"}}}
