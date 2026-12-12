@@ -1,8 +1,8 @@
 # go-robotlb
 
-go-robotlb is a Kubernetes controller that gives each `Service` of type `LoadBalancer` a Hetzner Cloud Load Balancer whose targets are the nodes of the cluster, for clusters on bare-metal Hetzner (Robot) servers. It targets the nodes' private addresses in a Hetzner Cloud network or their public addresses, writes the balancer's address to the Service status, and deletes the balancer, and the managed certificates it created that no other balancer uses, when the Service goes.
+go-robotlb is a Kubernetes controller that gives a `Service` of type `LoadBalancer` a Hetzner Cloud Load Balancer whose targets are the nodes of the cluster, for clusters on bare-metal Hetzner (Robot) servers. It targets the nodes' private addresses in a Hetzner Cloud network or their public addresses, writes the balancer's address to the Service status, and deletes the balancer, and the managed certificates it created that no other balancer uses, when the Service goes ([M-S2](docs/dev/contract.md#m-s2)). Contract items [M-S1](docs/dev/contract.md#m-s1), [M-C1](docs/dev/contract.md#m-c1), [M-C2](docs/dev/contract.md#m-c2) and [M-K1](docs/dev/contract.md#m-k1) have the exact rules for the rest.
 
-It reads robotlb's configuration, annotations, balancer names and labels, so a cluster that runs robotlb can switch to go-robotlb and keep its balancers and their addresses; see [switching from robotlb](docs/switching-from-robotlb.md). One default differs: `ROBOTLB_DEFAULT_LB_LOCATION` is empty. Set it to `hel1` to keep placing new balancers as robotlb did.
+It reads robotlb's configuration, annotations, balancer names and labels, so a cluster that runs robotlb can switch to go-robotlb and keep its balancers and their addresses; see [switching from robotlb](docs/switching-from-robotlb.md). One default differs: `ROBOTLB_DEFAULT_LB_LOCATION` is empty ([M-P1](docs/dev/contract.md#m-p1)). Set it to `hel1` to keep placing new balancers as robotlb did.
 
 ## Install
 
@@ -46,30 +46,30 @@ spec:
       targetPort: 8080
 ```
 
-The controller creates a balancer named `web.default` that listens on port 80 and forwards to the Service's `nodePort` on the target nodes, then writes the balancer's public address to `status.loadBalancer.ingress`. The class can be left out: Services without a class are served by default.
+The controller creates a balancer named `web.default` that listens on port 80 and forwards to the Service's `nodePort` on the target nodes, then writes the balancer's public address to `status.loadBalancer.ingress`. The class can be left out: Services without a class are served by default. Contract items [M-S1](docs/dev/contract.md#m-s1), [M-O1](docs/dev/contract.md#m-o1) and [M-L1](docs/dev/contract.md#m-l1) have the exact rules.
 
 ## Placement and HTTPS
 
-A new balancer goes to the location the Service or `ROBOTLB_DEFAULT_LB_LOCATION` names, else to the location of its Primary IP, else to the network zone of its private network when all subnets of the network are in one zone, else to `hel1`. For a Service that joins a private network, it is not created in a network zone where that network has no subnet: the Service gets an error that names the network and its zones, and setting `robotlb/lb-location` to a location in one of those zones fixes it; a network without any subnet needs a subnet first. A Primary IP in such a zone is refused the same way, and no `robotlb/lb-location` fixes that: a Primary IP in a zone where the network has a subnet does, or a Service without the Primary IP annotation. See [placement](docs/behaviour.md#placement).
+A new balancer goes to the location the Service or `ROBOTLB_DEFAULT_LB_LOCATION` names, else to the location of its Primary IP, else to the network zone of its private network when all subnets of the network are in one zone, else to `hel1`. For a Service that joins a private network, it is not created in a network zone where that network has no subnet ([N-L14](docs/dev/contract.md#n-l14)): the Service gets an error that names the network and its zones, and setting `robotlb/lb-location` to a location in one of those zones fixes it; a network without any subnet needs a subnet first. A Primary IP in such a zone is refused the same way, and `robotlb/lb-location` does not fix that: a Primary IP in a zone where the network has a subnet does, or a Service without the Primary IP annotation. See [placement](docs/behaviour.md#placement) and contract items [M-L7](docs/dev/contract.md#m-l7), [N-L14](docs/dev/contract.md#n-l14) and [M-L6](docs/dev/contract.md#m-l6).
 
-A Service that redirects HTTP to HTTPS keeps port 80 as plain HTTP on its own node port until the redirect takes the port; with a managed certificate that waits for the certificate to be issued. See [HTTPS](docs/behaviour.md#https).
+A Service that redirects HTTP to HTTPS serves port 80 as plain HTTP on its own node port while the redirect waits; with a managed certificate, the redirect waits for the certificate to be issued. See [HTTPS](docs/behaviour.md#https) and contract item [N-L11](docs/dev/contract.md#n-l11).
 
 ## Release and warnings
 
-When the controller stops serving a Service that still exists, for example once `ROBOTLB_HANDLE_UNCLASSED` is turned off, it first removes the balancer's addresses from the Service status and leaves the addresses of another controller there. A balancer deleted or unlabelled by hand is not found, so its address stays. See [lifecycle of a Service](docs/behaviour.md#lifecycle-of-a-service).
+When the controller stops serving a Service that is not being deleted, for example once `ROBOTLB_HANDLE_UNCLASSED` is turned off, it first removes the balancer's addresses from the Service status and leaves the addresses of another controller there. A balancer deleted or unlabelled by hand is not found, so its address stays. See [lifecycle of a Service](docs/behaviour.md#lifecycle-of-a-service) and contract item [M-S2](docs/dev/contract.md#m-s2).
 
-A failed reconcile raises `SyncLoadBalancerFailed` and is retried after a backoff from 5 seconds to 5 minutes, or after the pause of Hetzner's rate limit; a write that lost a conflict is retried after a second without an event. A Warning about a condition that lasts, such as targets the balancer refused, repeats at most once per resync interval while it lasts, measured between the starts of the reconciles that raise it, so a long reconcile can bring two of them closer together; with a resync interval under five minutes, each reason slows to about one event every five minutes after a burst of at least 25. The controller remembers its Warnings only while it runs, so after a restart or a change of leader a lasting one can be raised again before its interval has passed. See [events](docs/behaviour.md#events).
+A failed reconcile raises `SyncLoadBalancerFailed` and is retried after a backoff from 5 seconds to 5 minutes, or after the pause of Hetzner's rate limit; a write that lost a conflict is retried after a second without `SyncLoadBalancerFailed`. A Warning about a condition that lasts, such as targets the balancer refused, repeats once per resync interval while it lasts, measured between the starts of the reconciles that raise it, so a long reconcile can bring two of them closer together; with a resync interval under five minutes, each reason slows to about one event every five minutes after a burst of at least 25. The controller keeps its Warnings in memory, so after a restart or a change of leader a lasting one can be raised again before its interval has passed. See [events](docs/behaviour.md#events); contract item [M-K1](docs/dev/contract.md#m-k1) has the exact rule.
 
 ## Documentation
 
-- [Configuration](docs/configuration.md): every setting, its environment variable and its default.
+- [Configuration](docs/configuration.md): the settings, their environment variables and their defaults.
 - [Annotations](docs/annotations.md): what a Service can ask of its balancer.
 - [Behaviour](docs/behaviour.md): which Services are served and how they are released, targets, health checks, HTTPS and managed certificates, status, events, names and adoption, placement, private-only balancers, the API budget, leader election, logs and metrics.
 - [Switching from robotlb](docs/switching-from-robotlb.md): what stays the same and what to check first.
 
 ## Helm chart
 
-The chart is in [charts/robotlb](charts/robotlb); its [README](charts/robotlb/README.md) lists every value. A release publishes the chart to `oci://ghcr.io/aenix-io/charts/robotlb` and the image to `ghcr.io/aenix-io/robotlb`, both signed with cosign.
+The chart is in [charts/robotlb](charts/robotlb); its [README](charts/robotlb/README.md) lists the values. A release publishes the chart to `oci://ghcr.io/aenix-io/charts/robotlb` and the image to `ghcr.io/aenix-io/robotlb`, both signed with cosign.
 
 ## Development
 
