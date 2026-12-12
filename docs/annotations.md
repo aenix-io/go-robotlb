@@ -56,7 +56,7 @@ With a network, from `robotlb/lb-network` or `--default-network`, the balancer i
 
 `robotlb/lb-private-ip` asks for one address in the network. It has to be an IPv4 address inside the network's range. Without a network the annotation is ignored and not checked.
 
-`robotlb/lb-public-interface: "false"` needs a network. The Service status then carries the balancer's private address. Without a network the Service is rejected. A change of `robotlb/lb-private-ip`, or of `robotlb/lb-network` when Hetzner Cloud keeps the balancer in one network at a time, turns the public interface on while the balancer moves, since a balancer is never left without an interface; see [private-only balancers](behaviour.md#private-only-balancers).
+`robotlb/lb-public-interface: "false"` needs a network. [Service status](behaviour.md#service-status) says which address the status then carries. Without a network the Service is rejected. A change of `robotlb/lb-private-ip`, or of `robotlb/lb-network` when Hetzner Cloud keeps the balancer in one network at a time, turns the public interface on while the balancer moves, since a balancer is never left without an interface; see [private-only balancers](behaviour.md#private-only-balancers).
 
 ## HTTP and HTTPS
 
@@ -102,7 +102,7 @@ A Primary IP changes only through its balancer: a new balancer takes it, and the
 
 ## Pausing a Service
 
-`robotlb/paused: "true"` stops the reconciles of the Service. No reconcile that starts during the pause makes a Hetzner Cloud request, writes the status, raises an event or adds a finalizer, whatever the other annotations say, even ones it would reject, so none of them undoes changes made to the balancer by hand.
+`robotlb/paused: "true"` stops the reconciles of the Service. No reconcile that reads the Service paused makes a Hetzner Cloud request, writes the status, raises an event or adds a finalizer, whatever the other annotations say, even ones it would reject.
 
 A pause stops reconciles only. A finalizer the Service already has stays, so deleting a paused Service, or making it stop being served, still deletes its balancer. When the pause ends, the Service is reconciled again as [behaviour](behaviour.md) describes.
 
