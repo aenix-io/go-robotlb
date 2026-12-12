@@ -253,8 +253,7 @@ func TestCertificatesInUseRaiseAWarningNamingThemAndTheirUsers(t *testing.T) {
 	e = requireEvents(t, h, reasonCertificateInUse, 2)[1]
 	assert.Equal(t, corev1.EventTypeWarning, e.Type)
 	assert.Equal(t, "shop/gone", e.Regarding)
-	assert.Contains(t, e.Note, "gone.shop-cert")
-	assert.Contains(t, e.Note, "load_balancer 44")
+	assert.Equal(t, "managed certificates left in the project because something else uses them: gone.shop-cert (used by load_balancer 44); delete them by hand if no one needs them", e.Note)
 }
 
 func TestCertificatesInUseOfARetriedReleaseWarnOnce(t *testing.T) {
