@@ -11,7 +11,7 @@ import (
 )
 
 // ServiceMetrics are the gauges of the services the controller serves, as
-// their last reconcile left them.
+// their last successful reconcile in this process left them.
 type ServiceMetrics struct {
 	balancers, missing, dropped, pending, failed prometheus.Gauge
 
@@ -30,11 +30,11 @@ type serviceState struct {
 // own services to them.
 func NewServiceMetrics(registry prometheus.Registerer) *ServiceMetrics {
 	return &ServiceMetrics{
-		balancers: gauge(registry, "robotlb_balancers_managed", "Services that have a load balancer."),
-		missing:   gauge(registry, "robotlb_services_targets_missing", "Services whose load balancer refused some of their targets."),
-		dropped:   gauge(registry, "robotlb_targets_dropped", "Wanted IP targets the limit of the balancer type left out, summed over the services."),
-		pending:   gauge(registry, "robotlb_certificates_pending", "Services whose managed certificate is not issued yet and that do not count as failed."),
-		failed:    gauge(registry, "robotlb_certificates_failed", "Services whose managed certificate a successful reconcile found failed or refused, until it is issued or the domains change; a restart, a change of leader or a completed release forgets the failure."),
+		balancers: gauge(registry, "robotlb_balancers_managed", "Services that have a load balancer, as the last successful reconcile of this process left them."),
+		missing:   gauge(registry, "robotlb_services_targets_missing", "Services whose load balancer refused some of their targets, as the last successful reconcile of this process left them."),
+		dropped:   gauge(registry, "robotlb_targets_dropped", "Wanted IP targets the limit of the balancer type left out, summed over the services as the last successful reconcile of this process left them."),
+		pending:   gauge(registry, "robotlb_certificates_pending", "Services whose managed certificate is not issued yet and that do not count as failed, as the last successful reconcile of this process left them."),
+		failed:    gauge(registry, "robotlb_certificates_failed", "Services whose managed certificate a successful reconcile of this process found failed or refused, until it is issued or the domains change; a restart, a change of leader or a completed release forgets the failure."),
 		services:  map[types.UID]serviceState{},
 	}
 }

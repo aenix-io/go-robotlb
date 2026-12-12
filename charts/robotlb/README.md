@@ -69,7 +69,7 @@ Next to the Hetzner Cloud request metrics, the controller exports the rate limit
 
 A controller that has sent no request yet reports 0 for both the limit and the remaining requests, so compare the remaining requests only together with the limit, for example `robotlb_hetzner_ratelimit_remaining < 100 and robotlb_hetzner_ratelimit_limit > 0`.
 
-It also counts the Services it serves as the last successful reconcile of this replica left them: after a restart, a change of leader or on a standby replica, a Service counts once this replica has reconciled it. A released Service no longer counts.
+It also counts the Services it serves as the last successful reconcile of this replica left them: after a restart, a change of leader or on a standby replica, a Service counts once a reconcile of this replica has succeeded for it. A released Service no longer counts.
 
 | Metric | Type | Meaning |
 | --- | --- | --- |
