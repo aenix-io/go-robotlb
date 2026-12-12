@@ -282,6 +282,23 @@ func (h *harness) run(t *testing.T, name string) (ctrl.Result, error) {
 	return h.reconcile.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: namespace, Name: name}}) //nolint:wrapcheck // the tests assert on the error Reconcile returns
 }
 
+// restart replaces the reconciler by one that starts with nothing in
+// memory over the same API server, Hetzner Cloud and events, as after a
+// restart or a change of leader.
+func (h *harness) restart(metrics *controller.ServiceMetrics) {
+	previous := h.reconcile
+	h.memo = &memo.Memo{}
+	h.reconcile = &controller.ServiceReconciler{
+		Client:    previous.Client,
+		Balancers: previous.Balancers,
+		Recorder:  previous.Recorder,
+		Config:    previous.Config,
+		Memo:      h.memo,
+		Metrics:   metrics,
+		Now:       previous.Now,
+	}
+}
+
 func (h *harness) service(t *testing.T, name string) *corev1.Service {
 	t.Helper()
 
