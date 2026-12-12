@@ -93,7 +93,7 @@ A balancer without this service's UID label is never deleted or changed, except 
 
 Status: covered
 
-Tests: `TestReleaseNeverLooksUpOrDeletesABalancerByName`, `TestReleaseDeletesEveryBalancerLabelledWithTheServiceUID`, `TestBalancerUnderTheNameLabelledForAnotherServiceIsForeignAndNamesItsOwner`, `TestBalancerUnderTheLegacyNameLabelledForAnotherServiceIsSkipped`, `TestBalancerWithServerOrLabelSelectorTargetsIsNotAdopted`, `TestBalancerWhoseTargetsAreNotNodesOfTheServiceIsNotAdopted`, `TestUnlabelledBalancerIsNotAdoptedOrSkippedWhileTheServiceHasNoNodes`, `TestUnrecognisedBalancerUnderTheLegacyNameIsSkipped`, `TestTwoBalancersUnderTheNameAreAnErrorAndGetNoChange`, `TestEmptyNameNeverAdoptsTheBalancersAnEmptyNameFilterLists`, `TestLegacyNameIsTriedBeforeTheName`
+Tests: `TestReleaseNeverLooksUpOrDeletesABalancerByName`, `TestReleaseDeletesEveryBalancerLabelledWithTheServiceUID`, `TestBalancerUnderTheNameLabelledForAnotherServiceIsForeignAndNamesItsOwner`, `TestBalancerUnderTheLegacyNameLabelledForAnotherServiceIsSkipped`, `TestBalancerWithServerOrLabelSelectorTargetsIsNotAdopted`, `TestBalancerWhoseTargetsAreNotNodesOfTheServiceIsNotAdopted`, `TestUnlabelledBalancerIsNotAdoptedOrSkippedWhileTheServiceHasNoNodes`, `TestUnrecognisedBalancerUnderTheLegacyNameIsSkipped`, `TestTwoBalancersUnderTheNameAreAnErrorAndGetNoChange`, `TestEmptyNameNeverAdoptsTheBalancersAnEmptyNameFilterLists`, `TestLegacyNameIsTriedBeforeTheName`, `TestTwoServicesReconciledAtOnceNeverBothTakeOneUnlabelledBalancer`
 
 ### N-O2
 
@@ -101,7 +101,7 @@ A balancer labelled with another UID is never taken, even when its name matches;
 
 Status: covered
 
-Tests: `TestBalancerUnderTheNameLabelledForAnotherServiceIsForeignAndNamesItsOwner`, `TestBalancerUnderTheLegacyNameLabelledForAnotherServiceIsSkipped`, `TestTwoServicesNeverShareABalancer`, `TestForeignBalancerEventNamesTheOwner`, `TestE2EForeignAndUnrecognisedBalancersStayUntouched`
+Tests: `TestBalancerUnderTheNameLabelledForAnotherServiceIsForeignAndNamesItsOwner`, `TestBalancerUnderTheLegacyNameLabelledForAnotherServiceIsSkipped`, `TestTwoServicesNeverShareABalancer`, `TestForeignBalancerEventNamesTheOwner`, `TestE2EForeignAndUnrecognisedBalancersStayUntouched`, `TestTwoServicesReconciledAtOnceNeverBothTakeOneUnlabelledBalancer`
 
 ### N-O3
 
@@ -125,7 +125,7 @@ Two services never share one balancer.
 
 Status: covered
 
-Tests: `TestTwoServicesNeverShareABalancer`, `TestBalancerUnderTheNameLabelledForAnotherServiceIsForeignAndNamesItsOwner`
+Tests: `TestTwoServicesNeverShareABalancer`, `TestBalancerUnderTheNameLabelledForAnotherServiceIsForeignAndNamesItsOwner`, `TestTwoServicesReconciledAtOnceNeverBothTakeOneUnlabelledBalancer`, `TestServiceWaitingForAnotherServicesLookupGivesUpWithItsContext`
 
 ## C. Targets
 
