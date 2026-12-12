@@ -6,7 +6,7 @@ With the Helm chart, put settings in the `envs` value as `NAME: value` and the t
 
 ## Values and validation
 
-The controller checks its settings before it starts. When any is invalid it exits, and the error names each invalid setting by its flag and its variable, so a single run reports every mistake, a boolean given as a flag included. `--default-lb-location`, `--default-lb-type` and `--default-network` name things in Hetzner Cloud and are not checked at start: a name Hetzner Cloud does not know fails the reconcile of each Service that uses it, with a `SyncLoadBalancerFailed` event.
+The controller checks its settings before it starts. When any is invalid it exits, and the error names each invalid setting by its flag and its variable, so a single run reports every mistake, a boolean given as a flag included. `--default-lb-location`, `--default-lb-type` and `--default-network` name things in Hetzner Cloud and are not checked at start. A type or network Hetzner Cloud does not know fails the reconcile of each Service that uses it, and a location it does not know fails the create of each new balancer that uses it, with a `SyncLoadBalancerFailed` event.
 
 - Booleans are `true` or `false`. `1`, `0`, `t`, `f`, `T`, `F`, `TRUE`, `True`, `FALSE` and `False` are accepted as well.
 - Integers are decimal: `010` is ten. A value outside the range a setting gives is refused.
