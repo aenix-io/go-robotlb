@@ -439,7 +439,7 @@ Tests: `TestFailuresBackOffFromFiveSecondsToFiveMinutes`, `TestEveryFailedAttemp
 
 ### N-H5
 
-A Hetzner token never appears literally in the controller's three outputs, its log lines, its events and its error texts: it is replaced wherever it occurs, inside a longer word too. Every log line passes through one writer that redacts it as it is written: the controller's own records, the lines of klog, which client-go logs through, and those of the standard `log` package. A token shorter than 16 characters, which could match the syntax a log handler writes around it, keeps the controller from starting (N-P1).
+A Hetzner token never appears literally in the controller's three outputs, its log lines, its events and its error texts: it is replaced wherever it occurs, inside a longer word too. Every log line is redacted as it is written: the controller's own records, the lines of klog, which client-go logs through, and those of the standard `log` package. A token shorter than 16 characters, which could match the syntax a log handler writes around it, keeps the controller from starting (N-P1).
 
 Limits: the token never appears literally in a log line as written; a value the handler encodes, such as base64 of bytes in JSON, keeps that encoding. A Go runtime panic and the error the process exits with go to standard error outside the logger and are not redacted.
 
@@ -529,7 +529,7 @@ Unless the log level is `off`, the controller's log level filters out no line kl
 
 Limits: client-go calls that controller-runtime makes with its own logger in the context, such as those of the informers and of leader election, log through that logger, so their lines follow the controller's log level.
 
-Status: pending (controller: this change)
+Status: covered
 
 Tests: `TestKlogInfoAndWarningLinesAreWrittenAtLevelsWarnAndError`, `TestKlogFatalLineIsWrittenAtLevelWarnBeforeTheExit`, `TestNothingIsWrittenAtLevelOff`
 
