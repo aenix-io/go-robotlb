@@ -183,7 +183,7 @@ When the Service joins a private network, a balancer outside the network's zones
 
 A Primary IP in a network zone where the network has no subnet is refused before the create as well, with an event that names the Primary IP and the network. `robotlb/lb-location` does not fix that; a Primary IP in a zone of the network does, or none. [Primary IPs](annotations.md#primary-ips-and-reverse-dns) lists the other checks of a Primary IP.
 
-A balancer that exists, created or [adopted](#adoption), is never moved to another zone and never refused for it.
+A balancer that exists, created or [adopted](#adoption), is never moved to another zone and never refused for the zone it is in.
 
 ## Private-only balancers
 
