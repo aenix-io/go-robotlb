@@ -145,7 +145,7 @@ func Bind(flags *pflag.FlagSet) (*viper.Viper, error) {
 	boolFlag(flags, keyDefaultLBProxyMode, false, "speak the PROXY protocol to targets")
 	flags.String(keyDefaultIPMode, string(corev1.LoadBalancerIPModeVIP), "ipMode in the service status: VIP or Proxy")
 	boolFlag(flags, keyIPv6Ingress, false, "put the balancer's IPv6 address in the service status too")
-	flags.String(keyResyncInterval, "300", "longest wait in seconds before a service is reconciled again, 1 to 31536000; missing targets and a pending certificate shorten it")
+	flags.String(keyResyncInterval, "300", "seconds after a successful reconcile at which the next one of a service nothing changed is scheduled, 1 to 31536000; the waits after refused targets or for a managed certificate never exceed it")
 	flags.String(keyLogLevel, "INFO", "off, error, warn, info, debug or trace, or 0 to 5; empty is info")
 	flags.String(keyLogFormat, string(logging.FormatJSON), "json or text")
 	flags.String(keyLBClass, "robotlb.aenix.io/hetzner", "spec.loadBalancerClass served besides robotlb")
