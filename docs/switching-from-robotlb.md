@@ -50,8 +50,6 @@ kubectl get services --all-namespaces --output json \
       | "\(.metadata.namespace)/\(.metadata.name)\t\(.spec.externalTrafficPolicy)\t\(.metadata.annotations["robotlb/node-selector"])"'
 ```
 
-Each of these targets only the nodes its selector matches, whatever its traffic policy and `--dynamic-node-selector` say.
-
 Served Services with source ranges, for item 9:
 
 ```bash
