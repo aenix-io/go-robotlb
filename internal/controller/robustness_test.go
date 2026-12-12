@@ -2,6 +2,7 @@ package controller_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -276,30 +277,78 @@ func TestServiceCountsAsFailedFromARefusalUntilItsCertificateIsIssuedOrItsDomain
 	assert.Equal(t, pending, certificates(), "the refusal before the issue still counts")
 }
 
+// failedSteps are the steps at which a reconcile fails after its Hetzner
+// calls returned a result, so that it is not successful (M-K1) although it
+// has the result in hand.
+var failedSteps = []string{"at its Hetzner calls", "at its status write"}
+
+// failingHarness is a reconciled harness whose next reconciles of web fail
+// at step once fail(step) is called, until the returned disarm is.
+func failingHarness(t *testing.T, objects []client.Object) (*harness, func(step string) func()) {
+	t.Helper()
+
+	var failStatus bool
+
+	h := reconciledHarness(t, objects, withInterceptor(interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, cl client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
+			if failStatus {
+				return errors.New("status write refused")
+			}
+
+			return cl.SubResource(sub).Patch(ctx, obj, p, opts...)
+		},
+	}))
+
+	addresses := 0
+
+	fail := func(step string) func() {
+		if step == failedSteps[0] {
+			h.balancers.err = errors.New("failed to update a service")
+
+			return func() { h.balancers.err = nil }
+		}
+
+		// A new address makes the reconcile write the status.
+		addresses++
+		h.balancers.result.Balancer.IPv4 = fmt.Sprintf("198.51.100.%d", 10+addresses)
+		failStatus = true
+
+		return func() { failStatus = false }
+	}
+
+	return h, fail
+}
+
 func TestRefusalSeenOnlyByAFailedReconcileLeavesThePendingCertificateAnnouncedOnceAndCountedAsPending(t *testing.T) {
 	t.Parallel()
 
-	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", managedDomains("a.example.com")))))
-	registry := prometheus.NewRegistry()
-	h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+	for _, step := range failedSteps {
+		h, fail := failingHarness(t, objects(threeNodes(), objs(lbService("web", managedDomains("a.example.com")))))
+		registry := prometheus.NewRegistry()
+		h.reconcile.Metrics = controller.NewServiceMetrics(registry)
 
-	// Hetzner refuses the create, and a later step of the same reconcile fails.
-	h.balancers.result.CertificatePending = true
-	h.balancers.result.CertificateFailed = `creating certificate "web.shop-0a1b2c3d" was refused: rate_limit_exceeded`
-	h.balancers.err = errors.New("failed to update a service")
+		h.balancers.result.CertificatePending = true
+		h.balancers.result.CertificateFailed = `creating certificate "web.shop-0a1b2c3d" was refused: rate_limit_exceeded`
+		disarm := fail(step)
 
-	_, err := h.run(t, "web")
-	require.Error(t, err)
+		certificates := func() [2]float64 {
+			values := gauges(t, registry)
 
-	h.balancers.result.CertificateFailed = ""
-	h.balancers.err = nil
-	requeues(t, h, 2)
+			return [2]float64{values["robotlb_certificates_pending"], values["robotlb_certificates_failed"]}
+		}
 
-	requireEvents(t, h, reasonCertificatePending, 1)
-	requireEvents(t, h, reasonCertificateFailed, 0)
+		_, err := h.run(t, "web")
+		require.Error(t, err, step)
+		assert.Equal(t, [2]float64{0, 0}, certificates(), "%s: the failed reconcile set the gauges", step)
 
-	values := gauges(t, registry)
-	assert.Equal(t, [2]float64{1, 0}, [2]float64{values["robotlb_certificates_pending"], values["robotlb_certificates_failed"]})
+		disarm()
+		h.balancers.result.CertificateFailed = ""
+		requeues(t, h, 2)
+
+		assert.Equal(t, 1, countEvents(h, reasonCertificatePending), step)
+		assert.Zero(t, countEvents(h, reasonCertificateFailed), step)
+		assert.Equal(t, [2]float64{1, 0}, certificates(), step)
+	}
 }
 
 func TestCompletedReleaseForgetsTheCertificateFailure(t *testing.T) {
