@@ -34,7 +34,7 @@ A Service tunes its balancer with `robotlb/*` annotations. An annotation always 
 | `robotlb/lb-check-path` | Path of an `http` or `https` check: starts with `/`, has no whitespace, at most 256 characters. | `/` |
 | `robotlb/lb-check-domain` | Host name an `http` or `https` check sends, a lowercase DNS name of at most 128 characters. | No host name. |
 | `robotlb/lb-check-status-codes` | Status codes an `http` or `https` check accepts, at most 20, separated by commas: three characters each, a digit or `?` for any digit, such as `2??`. | `2??` and `3??` |
-| `robotlb/paused` | `true` or `false`. `true` makes the controller leave the Service alone, see [pausing a Service](#pausing-a-service). | `false` |
+| `robotlb/paused` | `true` or `false`. `true` stops the reconciles of the Service, see [pausing a Service](#pausing-a-service). | `false` |
 
 Booleans in annotations are exactly `true` or `false`, and integers are decimal. In a list, spaces around an entry are ignored and no entry may be empty.
 
@@ -102,18 +102,18 @@ A Primary IP changes only through its balancer: a new balancer takes it, and the
 
 ## Pausing a Service
 
-`robotlb/paused: "true"` makes the controller leave the Service alone. No reconcile of the Service makes a Hetzner Cloud request, writes its status, raises an event or adds a finalizer, whatever the other annotations say, even ones it would reject. Changes made to the balancer by hand stay while the pause lasts.
+`robotlb/paused: "true"` stops the reconciles of the Service. No reconcile of the Service makes a Hetzner Cloud request, writes its status, raises an event or adds a finalizer, whatever the other annotations say, even ones it would reject. Changes made to the balancer by hand stay while the pause lasts.
 
 A pause stops reconciles only. A finalizer the Service already has stays, so deleting a paused Service, or making it stop being served, still deletes its balancer. When the pause ends, the next reconcile is a full one and brings the balancer's settings back to what the Service asks for.
 
 ## Invalid annotations
 
-When an annotation does not parse or is out of range, no reconcile of the Service makes a Hetzner Cloud request. It raises a `SyncLoadBalancerFailed` Warning event whose note names every rejected annotation with its value, up to the 1024 bytes a note holds, and retries after 5 seconds, then with a delay that doubles up to 5 minutes. The balancer and the Service status stay as they were until the annotations are fixed.
+When an annotation does not parse or is out of range, no reconcile of the Service makes a Hetzner Cloud request. The controller raises a `SyncLoadBalancerFailed` Warning event whose note names every rejected annotation with its value, up to the 1024 bytes a note holds, and retries after 5 seconds, then with a delay that doubles up to 5 minutes. No reconcile changes the balancer or the Service status until the annotations are fixed.
 
 Some values can be checked only against Hetzner Cloud, and their event names the value that failed rather than the annotation. The network of `robotlb/lb-network`, and whether `robotlb/lb-private-ip` lies in it, are checked before any balancer is created or changed. When the Service joins a network, the location of a new balancer must exist and lie in a zone where the network has a subnet, see [placement](behaviour.md#placement); without a network, Hetzner Cloud checks the location when it creates the balancer. The certificates of `robotlb/http-certificates` are checked before any balancer is created or changed, and the Primary IPs before a balancer is created. The type is checked by Hetzner Cloud during the reconcile.
 
 A value beyond a limit of the Hetzner Cloud API that the [reference](#reference) gives, such as the cookie lifetime or the length of the health check path, is rejected with its annotation like any other invalid value.
 
-A Service with `spec.loadBalancerSourceRanges`, or with a `service.beta.kubernetes.io/load-balancer-source-ranges` annotation that is not blank, is rejected the same way, together with any invalid annotations: Hetzner Cloud firewalls do not apply to load balancers, so the ranges could not be enforced. Any ranges are refused, `0.0.0.0/0` included, and an annotation that is empty or only whitespace is ignored. A balancer the Service already has stays as it was, open to every address, until the ranges are removed.
+A Service with `spec.loadBalancerSourceRanges`, or with a `service.beta.kubernetes.io/load-balancer-source-ranges` annotation that is not blank, is rejected the same way, together with any invalid annotations: Hetzner Cloud firewalls do not apply to load balancers, so the ranges could not be enforced. Any ranges are refused, `0.0.0.0/0` included, and an annotation that is empty or only whitespace is ignored. No reconcile changes a balancer the Service already has until the ranges are removed; meanwhile it is open to every address.
 
-A Service that is being deleted is still released when its annotations do not parse: the controller deletes its balancer and removes the finalizer.
+A Service that is being deleted, or that stops being served, is still released when its annotations do not parse: the controller deletes its balancer and removes the finalizer.

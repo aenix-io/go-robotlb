@@ -61,7 +61,7 @@ A port the balancer cannot serve gets an error in the Service status, under `sta
 - `robotlb.aenix.io/ProtocolNotSupported` for a UDP or SCTP port;
 - `robotlb.aenix.io/NodePortNotAllocated` for a port without a `nodePort`, as with `allocateLoadBalancerNodePorts: false`.
 
-A Service with no port the balancer can serve gets no new balancer; an existing balancer and the status stay as they are, and the reconcile fails with an event.
+A Service with no port the balancer can serve gets no new balancer; no reconcile changes an existing balancer or the status, and each fails with an event.
 
 Every balancer service has a health check. Its interval, timeout and retries come from the `robotlb/lb-check-interval`, `robotlb/lb-timeout` and `robotlb/lb-retries` annotations or the matching defaults, and must stay within what the Hetzner Cloud API takes: 3 to 60 seconds, 1 to 60 seconds and 1 to 5. What is checked depends on the traffic policy:
 
@@ -80,7 +80,7 @@ The Service status carries an `ipMode` for each address. It is `Proxy` when the 
 
 ## HTTPS
 
-With `robotlb/lb-protocol: https` every port of the balancer, except a port 80 next to a redirect, terminates TLS, with the certificates of `robotlb/http-certificates` or with the Service's managed certificate. [Annotations](annotations.md#http-and-https) lists what each HTTP annotation takes and needs.
+With `robotlb/lb-protocol: https` every port of the balancer, except a port 80 next to a redirect, terminates TLS, with the certificates of `robotlb/http-certificates`, or with the Service's managed certificate once it is issued; until then, see [managed certificates](#managed-certificates). [Annotations](annotations.md#http-and-https) lists what each HTTP annotation takes and needs.
 
 ### Managed certificates
 
@@ -94,9 +94,9 @@ The controller does not wait for the issuance. Until Hetzner Cloud has issued th
 
 When the issuance fails, the controller asks Hetzner Cloud to retry it, once per reconcile and never while an issuance runs. When Hetzner Cloud refuses to create the certificate or to retry its issuance, the rest of the balancer still converges, and the next reconcile tries again.
 
-New domains get a new certificate: the controller creates it, moves the ports to it once it is issued, and then deletes the old one. Every reconcile deletes the Service's managed certificates for domains it no longer asks for, all of them when it asks for none, once neither a port of the balancer nor anything else uses them.
+New domains get a new certificate: the controller creates it, moves the ports to it once it is issued, and then deletes the old one. Every successful reconcile deletes the Service's managed certificates for domains it no longer asks for, all of them when it asks for none, once neither a port of the balancer nor anything else uses them.
 
-Only managed certificates labelled with the Service's UID are ever deleted. One that another balancer uses, or that Hetzner Cloud refuses to delete as `resource_in_use`, is kept without failing the reconcile or the release. A later reconcile deletes it once it is free; after a release nothing does, and it stays in the project. A release deletes the certificates only once every balancer labelled with the Service's UID is gone: when a balancer cannot be deleted, the release keeps them and fails, and the next release tries both again.
+Only managed certificates labelled with the Service's UID are ever deleted. One that another balancer uses, or that Hetzner Cloud refuses to delete as `resource_in_use`, is kept without failing the reconcile or the release. A later successful reconcile deletes it once it is free; after a release nothing does, and it stays in the project. A release deletes the certificates only once every balancer labelled with the Service's UID is gone: when a balancer cannot be deleted, the release keeps them and fails, and the next release tries both again.
 
 ### Port 80 and the redirect
 
@@ -114,7 +114,7 @@ The controller writes `status.loadBalancer.ingress` with:
 - its public IPv6 address as well, with `--ipv6-ingress`;
 - only its private address for a balancer without a public interface.
 
-Each entry carries the `ipMode` and every port of the Service, with the error of a port the balancer does not serve. The status holds no private address of a balancer that has a public interface. An unchanged status is not written again.
+Each entry carries the `ipMode` and every port of the Service, with the error of a port the balancer cannot serve. The status holds no private address of a balancer that has a public interface. An unchanged status is not written again.
 
 ## Events
 
