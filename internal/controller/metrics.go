@@ -11,7 +11,8 @@ import (
 )
 
 // ServiceMetrics are the gauges of the services the controller serves, as
-// their last reconcile left them.
+// their last successful reconcile in this process left them, until a
+// release of them gets through its Hetzner calls.
 type ServiceMetrics struct {
 	balancers, missing, dropped, pending, failed prometheus.Gauge
 
@@ -25,16 +26,20 @@ type serviceState struct {
 	dropped                  int
 }
 
+// gaugeScope ends the help of each service gauge with when a service
+// counts in it.
+const gaugeScope = " A successful reconcile in this process sets what a service adds here, and a release of it that gets through its Hetzner Cloud calls removes it."
+
 // NewServiceMetrics registers the service gauges in registry, or takes the
 // ones another reconciler of the process registered there; each adds its
 // own services to them.
 func NewServiceMetrics(registry prometheus.Registerer) *ServiceMetrics {
 	return &ServiceMetrics{
-		balancers: gauge(registry, "robotlb_balancers_managed", "Services that have a load balancer."),
-		missing:   gauge(registry, "robotlb_services_targets_missing", "Services whose load balancer refused some of their targets."),
-		dropped:   gauge(registry, "robotlb_targets_dropped", "Wanted IP targets the limit of the balancer type left out, summed over the services."),
-		pending:   gauge(registry, "robotlb_certificates_pending", "Services whose managed certificate is not issued yet and has not failed."),
-		failed:    gauge(registry, "robotlb_certificates_failed", "Services whose managed certificate failed or was refused, until it is issued or the domains change."),
+		balancers: gauge(registry, "robotlb_balancers_managed", "Services that have a load balancer."+gaugeScope),
+		missing:   gauge(registry, "robotlb_services_targets_missing", "Services whose load balancer refused some of their targets."+gaugeScope),
+		dropped:   gauge(registry, "robotlb_targets_dropped", "Wanted IP targets the limit of the balancer type left out, summed over the services."+gaugeScope),
+		pending:   gauge(registry, "robotlb_certificates_pending", "Services whose managed certificate is not issued yet and that do not count as failed."+gaugeScope),
+		failed:    gauge(registry, "robotlb_certificates_failed", "Services whose managed certificate a successful reconcile found failed or refused, until it is issued or the domains change; a restart, a change of leader or a completed release forgets the failure."+gaugeScope),
 		services:  map[types.UID]serviceState{},
 	}
 }
