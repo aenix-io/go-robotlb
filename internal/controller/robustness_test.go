@@ -221,6 +221,13 @@ func TestServiceGaugesFollowTheReconciledServices(t *testing.T) {
 		"robotlb_certificates_failed":      1,
 	}, gauges(t, registry))
 
+	// A reconcile the memo skips leaves the gauges as they were.
+	before, calls := gauges(t, registry), len(h.balancers.Calls())
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	require.Len(t, h.balancers.Calls(), calls, "the memo did not skip the reconcile")
+	assert.Equal(t, before, gauges(t, registry), "the reconcile the memo skipped changed the gauges")
+
 	api := h.service(t, "api")
 	require.NoError(t, h.client.Delete(t.Context(), api))
 
@@ -550,7 +557,9 @@ func TestPausesFailuresAndFailedReleasesKeepWhatTheControllerRemembers(t *testin
 		require.Equal(t, 1, countEvents(h, reasonCertificatePending), name)
 		require.Equal(t, 1, countEvents(h, reasonCertificateFailed), name)
 
+		before := gauges(t, registry)
 		path(t, h, fail)
+		assert.Equal(t, before, gauges(t, registry), "%s: the gauges changed", name)
 
 		h.balancers.result.CertificateFailed = ""
 		run()
