@@ -41,7 +41,7 @@ Install one release per cluster. Every release serves the `robotlb` class and, w
 
 ## Managed certificates
 
-When a Service goes, the controller deletes its balancer and the managed certificates it created for the Service, except one that is still in use. A Warning event `LoadBalancerCertificateInUse` names that certificate, and its users when Hetzner lists them. The controller leaves it in the project: delete it by hand if no one needs it. While a managed certificate waits to be issued, the Service gets one Normal event `LoadBalancerCertificatePending`, unless its issuance failed or was refused first; a restart or a change of leader can raise it once more.
+When a Service goes, the controller deletes its balancer and the managed certificates it created for the Service, except one that is still in use. A Warning event `LoadBalancerCertificateInUse` names that certificate, and its users when Hetzner lists them. The controller leaves it in the project: delete it by hand if no one needs it. While a managed certificate waits to be issued, the Service gets a Normal event `LoadBalancerCertificatePending` once a successful reconcile finds it pending, unless such a reconcile found its issuance failed or refused first; after a restart, a change of leader or a completed release, the next successful reconcile that finds it pending can raise it, also after a failure.
 
 ## Replicas and leader election
 
@@ -76,8 +76,8 @@ It also counts the Services it serves as their last successful reconcile left th
 | `robotlb_balancers_managed` | gauge | Services that have a balancer |
 | `robotlb_services_targets_missing` | gauge | Services whose balancer refused some of their targets |
 | `robotlb_targets_dropped` | gauge | Targets the limit of the balancer type left out, over all Services |
-| `robotlb_certificates_pending` | gauge | Services whose managed certificate waits to be issued and has not failed |
-| `robotlb_certificates_failed` | gauge | Services whose managed certificate failed or was refused, until it is issued or the managed domains change; a retry after the failure still counts here, unless the controller restarted or changed leader since |
+| `robotlb_certificates_pending` | gauge | Services whose managed certificate waits to be issued and that do not count as failed |
+| `robotlb_certificates_failed` | gauge | Services whose managed certificate a successful reconcile found failed or refused, until it is issued or the managed domains change; a retry after the failure still counts here, unless the controller restarted, changed leader or completed a release of the Service since |
 
 ## Security defaults
 
