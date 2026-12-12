@@ -64,7 +64,7 @@ A failed reconcile raises `SyncLoadBalancerFailed` on every attempt and is retri
 
 - [Configuration](docs/configuration.md): every setting, its environment variable and its default.
 - [Annotations](docs/annotations.md): what a Service can ask of its balancer.
-- [Behaviour](docs/behaviour.md): which Services are served, targets, health checks, HTTPS and managed certificates, status, events, names and adoption, placement, the API budget, leader election and metrics.
+- [Behaviour](docs/behaviour.md): which Services are served and how they are released, targets, health checks, HTTPS and managed certificates, status, events, names and adoption, placement, private-only balancers, the API budget, leader election, logs and metrics.
 - [Switching from robotlb](docs/switching-from-robotlb.md): what stays the same and what to check first.
 
 ## Helm chart
