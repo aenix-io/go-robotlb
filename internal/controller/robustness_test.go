@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/aenix-io/go-robotlb/internal/annotations"
 	"github.com/aenix-io/go-robotlb/internal/controller"
 	"github.com/aenix-io/go-robotlb/internal/hetzner"
 )
@@ -446,6 +447,26 @@ func TestRestartCountsAPendingRetryAfterAFailureAsPendingUntilAFailureIsFoundAga
 	h.balancers.result.CertificateFailed = "dns_zone_not_found"
 	requeues(t, h, 1)
 	assert.Equal(t, [2]float64{0, 1}, certificates(), "a failure found again counts as failed")
+}
+
+func TestReconcileThatReadsThePauseLeavesTheGaugesAsTheyWere(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	registry := prometheus.NewRegistry()
+	h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	require.Equal(t, 1.0, gauges(t, registry)["robotlb_balancers_managed"])
+
+	svc := h.service(t, "web")
+	svc.Annotations = map[string]string{annotations.Paused: "true"}
+	require.NoError(t, h.client.Update(t.Context(), svc))
+
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, 1.0, gauges(t, registry)["robotlb_balancers_managed"], "the reconcile that read the pause changed the gauges")
 }
 
 func TestTwoReconcilersShareTheServiceGaugesOfARegistry(t *testing.T) {
