@@ -215,7 +215,7 @@ type Result struct {
 	// it or to retry the issuance. The same refusal gives the same reason.
 	CertificateFailed string
 	// CertificatesInUse are the superseded managed certificates of the
-	// service that something else still uses; they stay until it is free.
+	// service that something else still uses, so the reconcile kept them.
 	CertificatesInUse []CertificateInUse
 }
 

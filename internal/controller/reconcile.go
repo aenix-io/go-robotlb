@@ -139,8 +139,7 @@ func (r *ServiceReconciler) conditions(settings *annotations.Settings, result *h
 	}
 
 	if len(result.CertificatesInUse) > 0 {
-		notes[ReasonCertificateInUse] = "managed certificates kept while something else uses them: " + describeInUse(result.CertificatesInUse) +
-			"; they are deleted once they are free"
+		notes[ReasonCertificateInUse] = "managed certificates kept while something else uses them: " + describeInUse(result.CertificatesInUse)
 	}
 
 	switch {
