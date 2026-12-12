@@ -50,7 +50,7 @@ The controller manages only IP targets. Server and label selector targets added 
 
 Each balancer type holds a limited number of targets. The controller sorts and deduplicates the addresses and keeps as many as the type holds, less the server and label selector targets the balancer already has. The cut is the same from one reconcile to the next. When addresses are left out, the controller raises a `LoadBalancerTargetsDropped` event that says how many. A larger type in `robotlb/balancer-type` makes room.
 
-Hetzner Cloud can refuse a single target for good, for example an address it does not accept. The controller logs why, adds the other targets, and raises a `LoadBalancerTargetsMissing` event with the number of refused targets when targets go missing, whenever that number changes, and at most once per `--resync-interval` while they stay missing. It tries again after 30 seconds, then after waits that double while targets stay missing, never longer than `--resync-interval`; a reconcile without missing targets, or a release, starts the wait over. When the balancer ends up with none of the targets it keeps, the reconcile fails.
+Hetzner Cloud can refuse a single target for good, for example an address it does not accept. The controller logs why, adds the other targets, and raises a `LoadBalancerTargetsMissing` event with the number of refused targets when targets go missing, whenever that number changes, and at most once per `--resync-interval` while they stay missing. It tries again after 30 seconds, then after waits that double while targets stay missing, never longer than `--resync-interval`; a reconcile without missing targets, or a completed release, starts the wait over. When the balancer ends up with none of the targets it keeps, the reconcile fails.
 
 ## Ports and health checks
 
@@ -96,7 +96,7 @@ When the issuance fails, the controller asks Hetzner Cloud to retry it, once per
 
 New domains get a new certificate: the controller creates it, moves the ports to it once it is issued, and then deletes the old one. Every successful reconcile deletes the Service's managed certificates for domains it no longer asks for, all of them when it asks for none, once neither a port of the balancer nor anything else uses them.
 
-Only managed certificates labelled with the Service's UID are ever deleted. One that another balancer uses, or that Hetzner Cloud refuses to delete as `resource_in_use`, is kept without failing the reconcile or the release. A later successful reconcile deletes it once it is free; after a release only a reconcile of the same Service, served again, does; otherwise it stays in the project. A release deletes the certificates only once every balancer labelled with the Service's UID is gone: when a balancer cannot be deleted, the release keeps them and fails, and the next release tries both again.
+Only managed certificates labelled with the Service's UID are ever deleted. One that another balancer uses, or that Hetzner Cloud refuses to delete as `resource_in_use`, is kept without failing the reconcile or the release. A later successful reconcile deletes it once it is free. A release leaves it in the project. A release deletes the certificates only once every balancer labelled with the Service's UID is gone: when a balancer cannot be deleted, the release keeps them and fails, and the next release tries both again.
 
 ### Port 80 and the redirect
 
@@ -112,9 +112,9 @@ The controller writes `status.loadBalancer.ingress` with:
 
 - the balancer's public IPv4 address;
 - its public IPv6 address as well, with `--ipv6-ingress`;
-- only its private address for a balancer without a public interface.
+- only its private address when the Service asks for a balancer without a public interface.
 
-Each entry carries the `ipMode` and every port of the Service, with the error of a port the balancer cannot serve. The status holds no private address of a balancer that has a public interface. An unchanged status is not written again.
+Each entry carries the `ipMode` and every port of the Service, with the error of a port the balancer cannot serve. An unchanged status is not written again.
 
 ## Events
 
@@ -132,7 +132,7 @@ The controller raises events on the Service through the core `v1` Events API, fr
 | `LoadBalancerCertificateFailed` | Warning | Hetzner Cloud cannot issue the managed certificate, or refused to create it or to retry its issuance; the note gives Hetzner Cloud's reason. |
 | `LoadBalancerCertificateInUse` | Warning | Managed certificates of the Service are kept because something else uses them; the note names them with the users Hetzner Cloud lists. After a release it says they stay in the project. |
 
-`LoadBalancerTargetsDropped`, `LoadBalancerTargetsMissing`, `LoadBalancerPrimaryIPsNotApplied`, `LoadBalancerSettingIgnored`, `LoadBalancerCertificateFailed` and `LoadBalancerCertificateInUse` describe a condition that lasts. Such a Warning is raised when the condition appears or its note changes, then at most once per `--resync-interval` while it lasts, on the first reconcile after the interval that makes its requests and succeeds, and never on the reconciles in between: neither on the retries of a backoff nor on those a watch event starts. [Hetzner Cloud API budget](#hetzner-cloud-api-budget) says when a reconcile is skipped. The controller remembers its Warnings only while it runs, so after a restart or a change of leader the first successful reconcile raises the lasting ones again. `SyncLoadBalancerFailed` is not one of them: it comes with every failed attempt, which the backoff spaces.
+`LoadBalancerTargetsDropped`, `LoadBalancerTargetsMissing`, `LoadBalancerPrimaryIPsNotApplied`, `LoadBalancerSettingIgnored`, `LoadBalancerCertificateFailed` and `LoadBalancerCertificateInUse` describe a condition that lasts. Such a Warning is raised when the condition appears or its note changes, then at most once per `--resync-interval` while it lasts. The controller remembers its Warnings only while it runs, so after a restart or a change of leader it raises the lasting ones again. `SyncLoadBalancerFailed` is not one of them: it comes with every failed attempt, which the backoff spaces.
 
 A repeated note is counted on its event. A different note becomes an event of its own until ten different notes of one reason follow each other within ten minutes; from then on client-go combines them on one event that carries the latest note. client-go also limits the events about one object, and each reason of a Service has its own share: a burst of at least 25 events, since the allowance refills during the burst, and then about one event every five minutes. The repeats of a lasting Warning reach that limit only with a resync interval under five minutes; a reason whose note keeps changing, or `SyncLoadBalancerFailed` on frequent attempts, can reach it at any interval.
 
