@@ -33,8 +33,8 @@ func NewServiceMetrics(registry prometheus.Registerer) *ServiceMetrics {
 		balancers: gauge(registry, "robotlb_balancers_managed", "Services that have a load balancer."),
 		missing:   gauge(registry, "robotlb_services_targets_missing", "Services whose load balancer refused some of their targets."),
 		dropped:   gauge(registry, "robotlb_targets_dropped", "Wanted IP targets the limit of the balancer type left out, summed over the services."),
-		pending:   gauge(registry, "robotlb_certificates_pending", "Services whose managed certificate is not issued yet and has not failed."),
-		failed:    gauge(registry, "robotlb_certificates_failed", "Services whose managed certificate failed or was refused, until it is issued or the domains change."),
+		pending:   gauge(registry, "robotlb_certificates_pending", "Services whose managed certificate is not issued yet and that do not count as failed."),
+		failed:    gauge(registry, "robotlb_certificates_failed", "Services whose managed certificate a successful reconcile found failed or refused, until it is issued or the domains change; a restart, a change of leader or a completed release forgets the failure."),
 		services:  map[types.UID]serviceState{},
 	}
 }
