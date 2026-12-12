@@ -50,7 +50,7 @@ The controller manages only IP targets. Server and label selector targets added 
 
 Each balancer type holds a limited number of targets. The controller sorts and deduplicates the addresses and keeps as many as the type holds, less the server and label selector targets the balancer already has. The cut is the same from one reconcile to the next. When addresses are left out, the controller raises a `LoadBalancerTargetsDropped` event that says how many. A larger type in `robotlb/balancer-type` makes room.
 
-Hetzner Cloud can refuse a single target for good, for example an address it does not accept. The controller logs why, adds the other targets, and raises a `LoadBalancerTargetsMissing` event with the number of refused targets when targets go missing, whenever that number changes, and at most once per `--resync-interval` while they stay missing. It tries again after 30 seconds, then after waits that double while targets stay missing, never longer than `--resync-interval`; a reconcile without missing targets, or a completed release, starts the wait over. When the balancer ends up with none of the targets it keeps, the reconcile fails.
+Hetzner Cloud can refuse a single target for good, for example an address it does not accept. The controller logs why, adds the other targets, and raises a `LoadBalancerTargetsMissing` event with the number of refused targets when targets go missing, whenever that number changes, and at most once per `--resync-interval` while they stay missing. It tries again after 30 seconds, then after waits that double while targets stay missing, never longer than `--resync-interval`. When the balancer ends up with none of the targets it keeps, the reconcile fails.
 
 ## Ports and health checks
 
@@ -96,7 +96,7 @@ When the issuance fails, the controller asks Hetzner Cloud to retry it, once per
 
 New domains get a new certificate: the controller creates it, moves the ports to it once it is issued, and then deletes the old one. Every successful reconcile deletes the Service's managed certificates for domains it no longer asks for, all of them when it asks for none, once neither a port of the balancer nor anything else uses them.
 
-Only managed certificates labelled with the Service's UID are ever deleted. One that another balancer uses, or that Hetzner Cloud refuses to delete as `resource_in_use`, is kept without failing the reconcile or the release. A later successful reconcile deletes it once it is free. A release leaves it in the project. A release deletes the certificates only once every balancer labelled with the Service's UID is gone: when a balancer cannot be deleted, the release keeps them and fails, and the next release tries both again.
+Only managed certificates labelled with the Service's UID are ever deleted. One that another balancer uses, or that Hetzner Cloud refuses to delete as `resource_in_use`, is kept without failing the reconcile or the release. A release leaves it in the project. A release deletes the certificates only once every balancer labelled with the Service's UID is gone: when a balancer cannot be deleted, the release keeps them and fails, and the next release tries both again.
 
 ### Port 80 and the redirect
 
@@ -128,7 +128,7 @@ The controller raises events on the Service through the core `v1` Events API, fr
 | `LoadBalancerTargetsMissing` | Warning | Hetzner Cloud refused some targets; the note gives their number, and the controller log says why. |
 | `LoadBalancerPrimaryIPsNotApplied` | Warning | An existing balancer does not have the Primary IPs the Service names; a balancer takes Primary IPs only when it is created. |
 | `LoadBalancerSettingIgnored` | Warning | The Service asks for something its balancer does without, such as `spec.sessionAffinity: ClientIP`: Hetzner Cloud balancers have no client IP affinity. |
-| `LoadBalancerCertificatePending` | Normal | The managed certificate waits to be issued, and the HTTPS listeners that need it wait too. Raised once when the certificate for its domains starts pending, unless its issuance failed or was refused first, and not again until it is issued. The controller remembers this only while it runs, so a restart or a change of leader can announce the same pending certificate once more. |
+| `LoadBalancerCertificatePending` | Normal | The managed certificate waits to be issued, and the HTTPS listeners that need it wait too. Raised when the certificate for its domains starts pending, unless its issuance failed or was refused first. The controller remembers this only while it runs, so a restart or a change of leader can announce the same pending certificate once more. |
 | `LoadBalancerCertificateFailed` | Warning | Hetzner Cloud cannot issue the managed certificate, or refused to create it or to retry its issuance; the note gives Hetzner Cloud's reason. |
 | `LoadBalancerCertificateInUse` | Warning | Managed certificates of the Service are kept because something else uses them; the note names them with the users Hetzner Cloud lists. After a release it says they stay in the project. |
 
@@ -195,11 +195,11 @@ A balancer is never left without an interface. Its public interface is turned of
 
 Hetzner Cloud limits the requests of a project per hour. The controller keeps its share small:
 
-- A reconcile of a Service whose relevant state has not changed makes no request until the wait after the last successful one has passed: `--resync-interval`, or the shorter wait while Hetzner Cloud refuses some of its targets. A failed reconcile is never skipped, and neither is one while the Service's managed certificate is not issued.
+- A reconcile of a Service whose relevant state has not changed can be skipped, with no request, until the wait after the last successful one has passed: `--resync-interval`, or the shorter wait while Hetzner Cloud refuses some of its targets. After a failed reconcile, or while the Service's managed certificate is not issued, no reconcile is skipped.
 - A node heartbeat, or an EndpointSlice rebuilt on the same nodes, does not cause a reconcile that makes requests.
 - A balancer that already matches gets no request that changes it.
 
-The Hetzner Cloud calls of one reconcile or release run under a five minute deadline, so a call that hangs fails the reconcile instead of holding one of the `--max-concurrent-reconciles` workers; a reconcile that runs out of time still writes the status for the balancer it reached.
+The Hetzner Cloud calls of one reconcile or release run under a five minute deadline, so a call that hangs fails the reconcile instead of holding one of the `--max-concurrent-reconciles` workers.
 
 Every request names go-robotlb and its version in the User-Agent. `locked`, `conflict` and `robot_unavailable` answers and 5xx errors are retried at most twice, after 1 and 2 seconds. Other errors, such as `invalid_input` or a 404, are not retried within the reconcile, and neither is a request that gets no answer within 30 seconds.
 
