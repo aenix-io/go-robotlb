@@ -131,7 +131,7 @@ Tests: `TestTwoServicesNeverShareABalancer`, `TestBalancerUnderTheNameLabelledFo
 
 ### M-C1
 
-Under `externalTrafficPolicy: Cluster` the targets are every admitted node. Under `Local` they are the nodes of the service's EndpointSlices whose endpoints are ready, or serving and terminating, an unset ready or serving condition counting as true and an unset terminating one as false. `robotlb/node-selector` filters on top of either.
+Under `externalTrafficPolicy: Cluster` the targets are every admitted node. Under `Local` they are the nodes of the service's EndpointSlices whose endpoints are ready, or serving and terminating, an unset ready or serving condition counting as true and an unset terminating one as false. With `dynamic-node-selector=false` the policy does not choose the targets: they are every admitted node under either policy. `robotlb/node-selector` filters on top of each.
 
 Status: covered
 
