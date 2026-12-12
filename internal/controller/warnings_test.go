@@ -279,6 +279,25 @@ func TestFailedReconcilesNeitherAnnounceAPendingCertificateNorLetItBeAnnouncedTw
 	}
 }
 
+func TestPendingCertificateIsAnnouncedAgainOnceItsDomainsChangedBack(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", managedDomains("a.example.com")))))
+	h.balancers.result.CertificatePending = true
+	h.balancers.result.CertificateFailed = `creating certificate "web.shop-0a1b2c3d" was refused: rate_limit_exceeded`
+	requeues(t, h, 1)
+	requireEvents(t, h, reasonCertificatePending, 0)
+
+	h.balancers.result.CertificateFailed = ""
+	setManagedDomains(t, h, "b.example.com")
+	requeues(t, h, 1)
+	assert.Contains(t, requireEvents(t, h, reasonCertificatePending, 1)[0].Note, "b.example.com")
+
+	setManagedDomains(t, h, "a.example.com")
+	requeues(t, h, 1)
+	assert.Contains(t, requireEvents(t, h, reasonCertificatePending, 2)[1].Note, "a.example.com")
+}
+
 func TestCertificatesInUseRaiseAWarningNamingThemAndTheirUsers(t *testing.T) {
 	t.Parallel()
 
