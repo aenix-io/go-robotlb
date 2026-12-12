@@ -35,7 +35,8 @@ func execute(t *testing.T, args ...string) (*config.Config, string, error) {
 
 		return nil
 	})
-	root.SetArgs(args)
+	// A nil list would make cobra read the test binary's own arguments.
+	root.SetArgs(append([]string{}, args...))
 	root.SetOut(&out)
 	root.SetErr(&out)
 
@@ -81,23 +82,14 @@ func TestStartupLogNamesTheVersionAndHidesTheHCloudToken(t *testing.T) {
 func TestKlogAndStandardLogLinesHaveTheTokenRedacted(t *testing.T) {
 	t.Setenv("ROBOTLB_HCLOUD_TOKEN", token)
 
-	var out bytes.Buffer
-
-	root := cmd.NewRootCommand("v0.0.0-test", "0123abc", func(context.Context, *config.Config) error {
+	out := logOf(t, func() {
 		klog.InfoS("klog line "+token, "value", "klog value "+token)
 		log.Print("stdlib line " + token)
-
-		return nil
 	})
-	root.SetArgs(nil)
-	root.SetOut(&out)
-	root.SetErr(&out)
-	require.NoError(t, root.ExecuteContext(t.Context()))
-
-	assert.Contains(t, out.String(), `"msg":"klog line [redacted]"`, "klog writes in the configured format")
-	assert.Contains(t, out.String(), "klog value [redacted]")
-	assert.Contains(t, out.String(), "stdlib line [redacted]")
-	assert.NotContains(t, out.String(), token)
+	assert.Contains(t, out, `"msg":"klog line [redacted]"`, "klog writes in the configured format")
+	assert.Contains(t, out, "klog value [redacted]")
+	assert.Contains(t, out, "stdlib line [redacted]")
+	assert.NotContains(t, out, token)
 }
 
 // logOf runs the command with the configuration from the environment and
