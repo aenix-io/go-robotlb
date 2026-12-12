@@ -155,6 +155,7 @@ func TestReleaseRetriedAfterAFailedFinalizerPatchCountsTheServiceOnce(t *testing
 
 	_, err := h.run(t, "web")
 	require.Error(t, err, "the finalizer patch did not fail")
+	assert.Equal(t, 1.0, gauges(t, registry)["robotlb_balancers_managed"], "the service whose balancers the release deleted still counts")
 
 	_, err = h.run(t, "web")
 	require.NoError(t, err)
@@ -273,6 +274,10 @@ func TestServiceCountsAsFailedFromARefusalUntilItsCertificateIsIssuedOrItsDomain
 	setManagedDomains(t, h, "b.example.com")
 	requeues(t, h, 1)
 	assert.Equal(t, pending, certificates(), "the refusal for other domains still counts")
+
+	setManagedDomains(t, h, "a.example.com")
+	requeues(t, h, 1)
+	assert.Equal(t, pending, certificates(), "the refusal before the domains changed and changed back still counts")
 
 	h.balancers.result.CertificateFailed = "dns_zone_not_found"
 	requeues(t, h, 1)

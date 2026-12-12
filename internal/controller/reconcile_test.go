@@ -829,6 +829,7 @@ func TestRateLimitedReconcileRequeuesAfterTheSpreadPauseWithoutAnError(t *testin
 	result, err := h.run(t, "web")
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{RequeueAfter: ratelimit.Spread(time.Minute, "shop/web")}, result)
+	requireEvents(t, h, controller.ReasonSyncFailed, 1)
 }
 
 func TestRateLimitedReconcileDropsTheMemoSoThatARevertIsApplied(t *testing.T) {
