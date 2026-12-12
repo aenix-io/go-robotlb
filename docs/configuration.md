@@ -20,7 +20,7 @@ The controller checks its settings before it starts. When any is invalid it exit
 
 | Flag | Variable | Default | What it does |
 | --- | --- | --- | --- |
-| `--hcloud-token` | `ROBOTLB_HCLOUD_TOKEN` | empty | Hetzner Cloud API token. Required. Logs and events never show it. |
+| `--hcloud-token` | `ROBOTLB_HCLOUD_TOKEN` | empty | Hetzner Cloud API token. Required, at least 16 characters; a shorter one keeps the controller from starting, and the error does not show it. Logs, events and errors never show it; see [logs](behaviour.md#logs). |
 | `--hcloud-endpoint` | `ROBOTLB_HCLOUD_ENDPOINT` | empty | Base URL of the Hetzner Cloud API, for tests and API mirrors; empty is the public API. An `http` or `https` URL with a host and without credentials, query or fragment. Over `http` the token travels unencrypted. |
 | `--cluster-name` | `ROBOTLB_CLUSTER_NAME` | empty | Put in front of default balancer names, for clusters that share a Hetzner Cloud project. See [balancer names](behaviour.md#balancer-names-and-ownership). |
 | `--default-network` | `ROBOTLB_DEFAULT_NETWORK` | empty | Private network a balancer is attached to when the Service names none with `robotlb/lb-network`. With a network the targets are the nodes' private addresses. |
@@ -35,7 +35,7 @@ The controller checks its settings before it starts. When any is invalid it exit
 | `--default-ip-mode` | `ROBOTLB_DEFAULT_IP_MODE` | `VIP` | `ipMode` written to the Service status: `VIP` or `Proxy`. A Service with the PROXY protocol gets `Proxy` whatever this says. |
 | `--ipv6-ingress` | `ROBOTLB_IPV6_INGRESS` | `false` | Write the balancer's public IPv6 address to the Service status next to the IPv4 one. |
 | `--resync-interval` | `ROBOTLB_RESYNC_INTERVAL` | `300` | Seconds from a successful reconcile to the next one of a Service nothing changed, 1 to 31536000; shorter while Hetzner Cloud refuses some of its targets or its managed certificate is not issued. |
-| `--log-level` | `ROBOTLB_LOG_LEVEL` | `INFO` | `off`, `error`, `warn`, `info`, `debug` or `trace` in any case, or `0` to `5`; empty is `info`. |
+| `--log-level` | `ROBOTLB_LOG_LEVEL` | `INFO` | `off`, `error`, `warn`, `info`, `debug` or `trace` in any case, or `0` to `5`; empty is `info`. It filters the lines of the controller and its libraries alike; every level but `off` keeps klog's own lines. See [logs](behaviour.md#logs). |
 | `--log-format` | `ROBOTLB_LOG_FORMAT` | `json` | `json` or `text`. |
 | `--lb-class` | `ROBOTLB_LB_CLASS` | `robotlb.aenix.io/hetzner` | `spec.loadBalancerClass` the controller serves, besides `robotlb`. Changing it releases the Services of the old class and deletes their balancers. |
 | `--handle-unclassed` | `ROBOTLB_HANDLE_UNCLASSED` | `true` | Serve `LoadBalancer` Services without a class. Turning it off releases those Services and deletes their balancers. |

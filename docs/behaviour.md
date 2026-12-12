@@ -136,7 +136,7 @@ The controller raises events on the Service through the core `v1` Events API, fr
 
 A repeated note is counted on its event. A different note becomes an event of its own until ten different notes of one reason follow each other within ten minutes; from then on client-go combines them on one event that carries the latest note. client-go also limits the events about one object, and each reason of a Service has its own share: with a resync interval under five minutes, each reason gets a burst of at least 25 events, since the allowance refills during the burst, and then about one event every five minutes.
 
-The controller cuts every note to 1024 bytes. An event that client-go combines carries `(combined from similar events):` and a space before the latest note, so its message can be longer. A Hetzner Cloud token of 16 characters or more never appears in an event, a log line or an error: it is replaced wherever it occurs. A shorter token is replaced only where no ASCII letter or digit stands right before or after it, so redacting it never changes other text. A failing Service gets no more `SyncLoadBalancerFailed` events than reconcile attempts. After an error the attempts back off from 5 seconds to 5 minutes; after the Hetzner Cloud rate limit they wait for the [pause](#hetzner-cloud-api-budget) instead.
+The controller cuts every note to 1024 bytes. An event that client-go combines carries `(combined from similar events):` and a space before the latest note, so its message can be longer. The Hetzner Cloud token never appears in an event, a log line or an error: it is replaced wherever it occurs, inside a longer word too. A token shorter than 16 characters keeps the controller from starting. [Logs](#logs) says what redaction cannot reach. A failing Service gets no more `SyncLoadBalancerFailed` events than reconcile attempts. After an error the attempts back off from 5 seconds to 5 minutes; after the Hetzner Cloud rate limit they wait for the [pause](#hetzner-cloud-api-budget) instead.
 
 ## Balancer names and ownership
 
@@ -208,6 +208,12 @@ When Hetzner Cloud answers 429, the controller stops sending requests for every 
 ## Leader election
 
 With `--leader-elect`, which the chart sets from `leaderElection.enabled`, only the replica that holds the lease reconciles. The other replicas make no Hetzner Cloud request. The lease is named by `--leader-election-id`; the chart sets it to the release's full name, in the release namespace. A replica that shuts down gives the lease up, so another one takes over without waiting for it to expire. Running more than one replica needs leader election; the chart refuses `replicas` above 1 without it.
+
+## Logs
+
+The controller writes its logs to standard output, one record per line, in `--log-format`. `--log-level` filters every line the controller and its libraries write through its logger: controller-runtime, client-go when it logs through the logger in its context, as for the informers and leader election, and Go's standard `log` package. logr has no warning level, so a library line that means a warning, such as a failed lease renewal, is an info line, and `warn` and `error` leave it out. klog's own lines are the exception: every level but `off` writes them, because klog hands its info, warning and fatal lines over as info and a fatal klog line ends the process. A lost lease still shows at every level, as the error the process exits with on standard error. A failed reconcile shows as an error line, which every level but `off` writes, and an event; one that the Hetzner Cloud rate limit stopped writes an info line instead, so at `warn` and `error` only its event shows.
+
+Every log line is redacted as it is written, the controller's own records, klog's lines and those of the standard `log` package alike: the Hetzner Cloud token is replaced wherever it occurs. Redaction sees each line as the log handler wrote it, so a token inside a value the handler encodes, such as bytes it writes as base64 in JSON, keeps that encoding. A Go runtime panic and the error the process exits with go to standard error, outside the logger, and are not redacted.
 
 ## Probes and metrics
 
