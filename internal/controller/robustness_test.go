@@ -295,14 +295,26 @@ func TestServiceCountsAsFailedFromARefusalUntilItsCertificateIsIssuedOrItsDomain
 // has the result in hand.
 var failedSteps = []string{"at its Hetzner calls", "at its status write"}
 
-// failingHarness is a reconciled harness whose next reconciles of web fail
-// at step once fail(step) is called, until the returned disarm is.
+// failedReleaseSteps are the steps at which a release fails, so that it
+// does not complete (M-K1).
+var failedReleaseSteps = []string{failedSteps[0], "at its finalizer patch"}
+
+// failingHarness is a reconciled harness whose next reconciles and
+// releases of web fail at step once fail(step) is called, until the
+// returned disarm is.
 func failingHarness(t *testing.T, objects []client.Object) (*harness, func(step string) func()) {
 	t.Helper()
 
-	var failStatus bool
+	var failStatus, failPatch bool
 
 	h := reconciledHarness(t, objects, withInterceptor(interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if failPatch {
+				return errors.New("patch refused")
+			}
+
+			return c.Patch(ctx, obj, patch, opts...)
+		},
 		SubResourcePatch: func(ctx context.Context, cl client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
 			if failStatus {
 				return errors.New("status write refused")
@@ -315,10 +327,16 @@ func failingHarness(t *testing.T, objects []client.Object) (*harness, func(step 
 	addresses := 0
 
 	fail := func(step string) func() {
-		if step == failedSteps[0] {
+		switch step {
+		case failedSteps[0]:
 			h.balancers.err = errors.New("failed to update a service")
+			h.balancers.releaseErr = errors.New("failed to delete the load balancer")
 
-			return func() { h.balancers.err = nil }
+			return func() { h.balancers.err, h.balancers.releaseErr = nil, nil }
+		case failedReleaseSteps[1]:
+			failPatch = true
+
+			return func() { failPatch = false }
 		}
 
 		// A new address makes the reconcile write the status.
@@ -530,18 +548,25 @@ func TestPausesFailuresAndFailedReleasesKeepWhatTheControllerRemembers(t *testin
 			require.Error(t, err)
 			disarm()
 		},
-		"a release that fails at Hetzner": func(t *testing.T, h *harness, _ func(string) func()) {
+	}
+
+	for _, step := range failedReleaseSteps {
+		paths["a release that fails "+step] = func(t *testing.T, h *harness, fail func(string) func()) {
 			t.Helper()
 
 			setClass(t, h, "example.com/other")
-			h.balancers.releaseErr = errors.New("failed to delete the load balancer: boom")
+			disarm := fail(step)
 			_, err := h.run(t, "web")
-			require.ErrorContains(t, err, "boom")
+			require.Error(t, err)
 			require.Contains(t, h.balancers.Calls(), "release")
-			h.balancers.releaseErr = nil
+			disarm()
 			setClass(t, h, ownClass)
-		},
+		}
 	}
+
+	// That release got through its Hetzner calls, so the service left the
+	// gauges (M-P2).
+	leavesTheGauges := "a release that fails " + failedReleaseSteps[1]
 
 	for name, path := range paths {
 		h, fail := failingHarness(t, objects(threeNodes(), objs(lbService("web", managedDomains("a.example.com")))))
@@ -562,9 +587,15 @@ func TestPausesFailuresAndFailedReleasesKeepWhatTheControllerRemembers(t *testin
 		require.Equal(t, 1, countEvents(h, reasonCertificatePending), name)
 		require.Equal(t, 1, countEvents(h, reasonCertificateFailed), name)
 
-		before := gauges(t, registry)
+		want := gauges(t, registry)
+		if name == leavesTheGauges {
+			for gauge := range want {
+				want[gauge] = 0
+			}
+		}
+
 		path(t, h, fail)
-		assert.Equal(t, before, gauges(t, registry), "%s: the gauges changed", name)
+		assert.Equal(t, want, gauges(t, registry), "%s: the gauges", name)
 
 		h.balancers.result.CertificateFailed = ""
 		run()
