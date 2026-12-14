@@ -30,7 +30,7 @@ Brief description of what this PR does and why.
 ## Checklist
 
 - [ ] Commit messages follow semantic format (`type(scope): description`)
-- [ ] Every commit is signed off and discloses AI assistance per [Sign-off and AI Disclosure](https://github.com/aenix-io/go-robotlb/blob/main/CONTRIBUTING.md#sign-off-and-ai-disclosure)
+- [ ] Every commit is signed off per [Sign-off](https://github.com/aenix-io/go-robotlb/blob/main/CONTRIBUTING.md#sign-off)
 - [ ] No secrets or credentials in code
 - [ ] Breaking changes documented (if any)
 
