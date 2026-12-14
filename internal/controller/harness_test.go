@@ -289,13 +289,14 @@ func (h *harness) restart(metrics *controller.ServiceMetrics) {
 	previous := h.reconcile
 	h.memo = &memo.Memo{}
 	h.reconcile = &controller.ServiceReconciler{
-		Client:    previous.Client,
-		Balancers: previous.Balancers,
-		Recorder:  previous.Recorder,
-		Config:    previous.Config,
-		Memo:      h.memo,
-		Metrics:   metrics,
-		Now:       previous.Now,
+		Client:         previous.Client,
+		Balancers:      previous.Balancers,
+		Recorder:       previous.Recorder,
+		Config:         previous.Config,
+		Memo:           h.memo,
+		Metrics:        metrics,
+		Now:            previous.Now,
+		HetznerTimeout: previous.HetznerTimeout,
 	}
 }
 
