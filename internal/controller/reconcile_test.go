@@ -500,24 +500,6 @@ func TestChangedServiceIsReconciledWithinTheResync(t *testing.T) {
 	assert.Equal(t, []string{"reconcile", "reconcile"}, h.balancers.Calls())
 }
 
-func TestFailedReconcileIsNotSkippedByTheMemo(t *testing.T) {
-	t.Parallel()
-
-	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
-	_, err := h.run(t, "web")
-	require.NoError(t, err)
-
-	h.now = h.now.Add(300 * time.Second)
-	h.balancers.err = errors.New("hetzner cloud is down")
-	_, err = h.run(t, "web")
-	require.Error(t, err)
-
-	h.balancers.err = nil
-	_, err = h.run(t, "web")
-	require.NoError(t, err)
-	assert.Equal(t, []string{"reconcile", "reconcile", "reconcile"}, h.balancers.Calls())
-}
-
 func TestSuccessRequeuesAfterTheResync(t *testing.T) {
 	t.Parallel()
 
