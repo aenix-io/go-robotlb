@@ -47,6 +47,15 @@ jobs:
           CONTRACT_STRICT: '1'
         run: ./hack/check-contract.sh
 
+      - name: A release has its notes
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          if [[ "${version}" != *-* && ! -f "docs/releases/${version}.md" ]]; then
+            echo "::error::a release needs its notes in docs/releases/${version}.md"
+            exit 1
+          fi
+
   build:
     name: Build (${{ matrix.arch }})
     needs: contract
@@ -325,6 +334,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
       - name: Download the chart archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -346,6 +360,10 @@ jobs:
             fi
           done
           {
+            if [[ -f "docs/releases/${version}.md" ]]; then
+              cat "docs/releases/${version}.md"
+              echo ""
+            fi
             echo "## Install"
             echo ""
             echo "The controller reads the Hetzner Cloud API token from a Secret listed in \`existingSecrets\`."

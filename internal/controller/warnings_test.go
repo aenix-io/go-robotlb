@@ -93,6 +93,35 @@ func countEvents(h *harness, reason string) int {
 	return count
 }
 
+func TestCompletedReleaseLetsALastingWarningBeRaisedAgainWithinItsInterval(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range lastingConditions() {
+		h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+		c.hold(t, h, true)
+
+		_, err := h.run(t, "web")
+		require.NoError(t, err, name)
+		require.Equal(t, 1, countEvents(h, c.reason), name)
+
+		svc := h.service(t, "web")
+		svc.Spec.LoadBalancerClass = new("example.com/other")
+		require.NoError(t, h.client.Update(t.Context(), svc))
+
+		_, err = h.run(t, "web")
+		require.NoError(t, err, name)
+		require.Contains(t, h.balancers.Calls(), "release", name)
+
+		svc = h.service(t, "web")
+		svc.Spec.LoadBalancerClass = new(ownClass)
+		require.NoError(t, h.client.Update(t.Context(), svc))
+
+		_, err = h.run(t, "web")
+		require.NoError(t, err, name)
+		assert.Equal(t, 2, countEvents(h, c.reason), "%s: the released service kept its Warning", name)
+	}
+}
+
 func TestWarningsRepeatOncePerResyncWhileTheConditionLasts(t *testing.T) {
 	t.Parallel()
 
@@ -220,6 +249,53 @@ func TestPendingCertificateRaisesOneNormalEventPerDomains(t *testing.T) {
 	h.balancers.result.CertificatePending = true
 	requeues(t, h, 1)
 	requireEvents(t, h, reasonCertificatePending, 3)
+}
+
+func TestFailedReconcilesNeitherAnnounceAPendingCertificateNorLetItBeAnnouncedTwice(t *testing.T) {
+	t.Parallel()
+
+	for _, step := range failedSteps {
+		h, arm := failingHarness(t, objects(threeNodes(), objs(lbService("web", managedDomains("a.example.com")))))
+		h.balancers.result.CertificatePending = true
+
+		fail := func() {
+			t.Helper()
+
+			disarm := arm(step)
+			_, err := h.run(t, "web")
+			require.Error(t, err, step)
+			disarm()
+		}
+
+		fail()
+		assert.Zero(t, countEvents(h, reasonCertificatePending), step)
+
+		requeues(t, h, 1)
+		assert.Equal(t, 1, countEvents(h, reasonCertificatePending), step)
+
+		fail()
+		requeues(t, h, 1)
+		assert.Equal(t, 1, countEvents(h, reasonCertificatePending), step)
+	}
+}
+
+func TestPendingCertificateIsAnnouncedAgainOnceItsDomainsChangedBack(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", managedDomains("a.example.com")))))
+	h.balancers.result.CertificatePending = true
+	h.balancers.result.CertificateFailed = `creating certificate "web.shop-0a1b2c3d" was refused: rate_limit_exceeded`
+	requeues(t, h, 1)
+	requireEvents(t, h, reasonCertificatePending, 0)
+
+	h.balancers.result.CertificateFailed = ""
+	setManagedDomains(t, h, "b.example.com")
+	requeues(t, h, 1)
+	assert.Contains(t, requireEvents(t, h, reasonCertificatePending, 1)[0].Note, "b.example.com")
+
+	setManagedDomains(t, h, "a.example.com")
+	requeues(t, h, 1)
+	assert.Contains(t, requireEvents(t, h, reasonCertificatePending, 2)[1].Note, "a.example.com")
 }
 
 func TestCertificatesInUseRaiseAWarningNamingThemAndTheirUsers(t *testing.T) {

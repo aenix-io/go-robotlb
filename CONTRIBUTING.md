@@ -41,7 +41,7 @@ Before pushing, run the checks for the files you changed. Each command, or the w
 
 | Changed files | Check | Command |
 | --- | --- | --- |
-| `*.go`, `go.mod`, `go.sum`, `.golangci.yaml`, `docs/dev/contract.md`, `charts/robotlb/tests/*_test.yaml` | unit tests with the race detector, the contract check and golangci-lint | `make ci-go` |
+| `*.go`, `go.mod`, `go.sum`, `.golangci.yaml`, `docs/dev/contract.md`, `docs/configuration.md`, `docs/annotations.md`, `charts/robotlb/tests/*_test.yaml` | unit tests with the race detector, the configuration reference against the flags, the annotation reference against the annotation keys, the contract check and golangci-lint | `make ci-go` |
 | `*.go`, `go.mod`, `go.sum` | `go.mod` and `go.sum` are tidy | `go mod tidy -diff` |
 | `docs/dev/contract.md`, `*_test.go`, `charts/robotlb/tests/*_test.yaml` | the contract check | `make check-contract` |
 | `*.go`, `go.mod`, `go.sum` | every test, the envtest suites included, against a control plane `setup-envtest` downloads | `make test-envtest` |
@@ -80,10 +80,9 @@ Optional longer explanation.
 Signed-off-by: Your Name <your@email.com>
 ```
 
-### Sign-off and AI Disclosure
+### Sign-off
 
 - **Sign off every commit** with `git commit --signoff`, which adds the `Signed-off-by` line. The sign-off certifies the [Developer Certificate of Origin](https://developercertificate.org/): you have the right to submit the change under the project license. Maintainers do not merge commits without it.
-- **Disclose AI assistance** with exactly one trailer line, `Assisted-by: LLM`, in the commit message. Do not name a model or vendor in any trailer or byline: no `Co-Authored-By: <model> <noreply@...>`, no `Generated-by`, no "Generated with <tool>" line in commit messages or PR bodies, and no links to assistant sessions or transcripts.
 
 ### Types
 

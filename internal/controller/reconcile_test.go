@@ -715,6 +715,27 @@ func TestReleasedServiceStartsTheMissingTargetsBackOffOver(t *testing.T) {
 	assert.Equal(t, []time.Duration{30 * time.Second}, requeues(t, h, 1), "the released service kept its backoff")
 }
 
+func TestReleasedServiceStartsTheCertificateWaitOver(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", managedDomains("a.example.com")))))
+	h.balancers.result.CertificatePending = true
+	require.Equal(t, []time.Duration{30 * time.Second, time.Minute}, requeues(t, h, 2))
+
+	svc := h.service(t, "web")
+	svc.Spec.LoadBalancerClass = new("example.com/other")
+	require.NoError(t, h.client.Update(t.Context(), svc))
+
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	require.Contains(t, h.balancers.Calls(), "release")
+
+	svc = h.service(t, "web")
+	svc.Spec.LoadBalancerClass = new(ownClass)
+	require.NoError(t, h.client.Update(t.Context(), svc))
+	assert.Equal(t, []time.Duration{30 * time.Second}, requeues(t, h, 1), "the released service kept its certificate wait")
+}
+
 func TestReleaseThatFailsAtHetznerStartsNoWaitOver(t *testing.T) {
 	t.Parallel()
 
@@ -808,6 +829,7 @@ func TestRateLimitedReconcileRequeuesAfterTheSpreadPauseWithoutAnError(t *testin
 	result, err := h.run(t, "web")
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{RequeueAfter: ratelimit.Spread(time.Minute, "shop/web")}, result)
+	requireEvents(t, h, controller.ReasonSyncFailed, 1)
 }
 
 func TestRateLimitedReconcileDropsTheMemoSoThatARevertIsApplied(t *testing.T) {
@@ -834,6 +856,33 @@ func TestRateLimitedReconcileDropsTheMemoSoThatARevertIsApplied(t *testing.T) {
 	_, err = h.run(t, "web")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"reconcile", "reconcile", "reconcile"}, h.balancers.Calls(), "the revert was skipped")
+}
+
+func TestFailedReconcileDropsTheMemoSoThatARevertIsApplied(t *testing.T) {
+	t.Parallel()
+
+	for _, step := range failedSteps {
+		h, fail := failingHarness(t, objects(threeNodes(), objs(lbService("web"))))
+		_, err := h.run(t, "web")
+		require.NoError(t, err, step)
+
+		svc := h.service(t, "web")
+		svc.Annotations = map[string]string{annotations.Algorithm: "least-connections"}
+		require.NoError(t, h.client.Update(t.Context(), svc))
+
+		disarm := fail(step)
+		_, err = h.run(t, "web")
+		require.Error(t, err, step)
+		disarm()
+
+		svc = h.service(t, "web")
+		svc.Annotations = nil
+		require.NoError(t, h.client.Update(t.Context(), svc))
+
+		_, err = h.run(t, "web")
+		require.NoError(t, err, step)
+		assert.Equal(t, []string{"reconcile", "reconcile", "reconcile"}, h.balancers.Calls(), "%s: the revert was skipped", step)
+	}
 }
 
 func TestPortsEventNoteIsCutToAtMost1024BytesOfValidUTF8(t *testing.T) {
