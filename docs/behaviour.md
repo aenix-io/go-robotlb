@@ -141,7 +141,7 @@ The controller raises events on the Service through the core `v1` Events API, fr
 
 | Reason | Type | When |
 | --- | --- | --- |
-| `SyncLoadBalancerFailed` | Warning | A reconcile or a release failed. The note says why, with a hint when the fix is in the Service, for example for a balancer that belongs to another Service. A write that lost its optimistic lock is retried after a second without this event. |
+| `SyncLoadBalancerFailed` | Warning | A reconcile or a release failed. The note says why, with a hint when the fix is in the Service, for example for a balancer that belongs to another Service. A reconcile or release whose write lost its optimistic lock, or whose status write got a conflict, is retried after a second without this event. |
 | `LoadBalancerPortsNotExposed` | Warning | Some ports have no balancer service; raised when the controller writes the status, and the note lists the ports with the reason. |
 | `LoadBalancerTargetsDropped` | Warning | The balancer type holds fewer targets than the Service has target addresses, counting the balancer's server and label selector targets; the note says how many addresses were left out. |
 | `LoadBalancerTargetsMissing` | Warning | Hetzner Cloud refused some targets; the note gives their number, and the controller log says why. |

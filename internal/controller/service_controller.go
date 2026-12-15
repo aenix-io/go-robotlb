@@ -177,17 +177,18 @@ func (r *ServiceReconciler) serves(svc *corev1.Service) bool {
 }
 
 // failed turns the error of a reconcile into its outcome: a quick retry
-// when a write lost its optimistic lock, a requeue after the pause when the
-// rate limit is reached, and otherwise the error, which the workqueue backs
-// off on. Every outcome but the quick retry raises one event and drops the
-// memo record, since the balancer may have taken part of the change.
+// after a conflict, a requeue after the pause when the rate limit is
+// reached, and otherwise the error, which the workqueue backs off on.
+// Every outcome drops the memo record, since the balancer may have taken
+// part of the change, and every one but the quick retry raises one event.
 func (r *ServiceReconciler) failed(ctx context.Context, svc *corev1.Service, err error) (ctrl.Result, error) {
+	r.Memo.Forget(svc.UID)
+
 	if apierrors.IsConflict(err) {
 		return ctrl.Result{RequeueAfter: conflictRetry}, nil
 	}
 
 	r.warn(svc, ReasonSyncFailed, r.note(svc, err))
-	r.Memo.Forget(svc.UID)
 
 	if pause, limited := hetzner.RetryAfter(err); limited {
 		log.FromContext(ctx).Info("Hetzner Cloud rate limit reached", "pause", pause)

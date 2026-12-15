@@ -16,7 +16,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -498,24 +500,6 @@ func TestChangedServiceIsReconciledWithinTheResync(t *testing.T) {
 	assert.Equal(t, []string{"reconcile", "reconcile"}, h.balancers.Calls())
 }
 
-func TestFailedReconcileIsNotSkippedByTheMemo(t *testing.T) {
-	t.Parallel()
-
-	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
-	_, err := h.run(t, "web")
-	require.NoError(t, err)
-
-	h.now = h.now.Add(300 * time.Second)
-	h.balancers.err = errors.New("hetzner cloud is down")
-	_, err = h.run(t, "web")
-	require.Error(t, err)
-
-	h.balancers.err = nil
-	_, err = h.run(t, "web")
-	require.NoError(t, err)
-	assert.Equal(t, []string{"reconcile", "reconcile", "reconcile"}, h.balancers.Calls())
-}
-
 func TestSuccessRequeuesAfterTheResync(t *testing.T) {
 	t.Parallel()
 
@@ -883,6 +867,47 @@ func TestFailedReconcileDropsTheMemoSoThatARevertIsApplied(t *testing.T) {
 		require.NoError(t, err, step)
 		assert.Equal(t, []string{"reconcile", "reconcile", "reconcile"}, h.balancers.Calls(), "%s: the revert was skipped", step)
 	}
+}
+
+func TestReconcileWhoseStatusWriteGetsAConflictDropsTheMemoSoThatARevertIsApplied(t *testing.T) {
+	t.Parallel()
+
+	var conflict bool
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withInterceptor(interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, cl client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
+			if conflict {
+				return apierrors.NewConflict(schema.GroupResource{Resource: "services"}, obj.GetName(), nil)
+			}
+
+			return cl.SubResource(sub).Patch(ctx, obj, p, opts...)
+		},
+	}))
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	svc := h.service(t, "web")
+	svc.Annotations = map[string]string{annotations.Algorithm: "least-connections"}
+	require.NoError(t, h.client.Update(t.Context(), svc))
+
+	// The balancer took the change, and the status write of the address
+	// that changed with it gets a conflict.
+	h.balancers.result.Balancer.IPv4 = "198.51.100.8"
+	conflict = true
+
+	result, err := h.run(t, "web")
+	require.NoError(t, err)
+	require.Equal(t, ctrl.Result{RequeueAfter: time.Second}, result, "the conflict was not retried")
+	require.Equal(t, balancer.IPv4, h.service(t, "web").Status.LoadBalancer.Ingress[0].IP, "the status write got no conflict")
+
+	conflict = false
+	svc = h.service(t, "web")
+	svc.Annotations = nil
+	require.NoError(t, h.client.Update(t.Context(), svc))
+
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"reconcile", "reconcile", "reconcile"}, h.balancers.Calls(), "the revert was skipped")
 }
 
 func TestPortsEventNoteIsCutToAtMost1024BytesOfValidUTF8(t *testing.T) {
