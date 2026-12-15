@@ -64,6 +64,23 @@ test('parseTitle: an unmapped scope falls back by type, then to uncategorized', 
   assert.equal(parseTitle('feat(weird): x').area, 'area/uncategorized');
 });
 
+test('parseTitle: logging, memo and targets map to area/controller, fakehcloud to area/testing', () => {
+  assert.equal(parseTitle('fix(logging): x').area, 'area/controller');
+  assert.equal(parseTitle('refactor(memo): x').area, 'area/controller');
+  assert.equal(parseTitle('feat(targets): x').area, 'area/controller');
+  assert.equal(parseTitle('fix(fakehcloud): x').area, 'area/testing');
+});
+
+test('parseTitle: hack maps to area/testing, renovate to area/dependencies', () => {
+  assert.equal(parseTitle('fix(hack): x').area, 'area/testing');
+  assert.equal(parseTitle('chore(renovate): x').area, 'area/dependencies');
+});
+
+test('parseTitle: build has no kind and falls back to area/ci', () => {
+  assert.deepEqual(parseTitle('build(make): x'), { kind: null, area: 'area/ci' });
+  assert.equal(parseTitle('build(renovate): x').area, 'area/dependencies');
+});
+
 test('shouldCountForSize: go.sum and images do not count', () => {
   assert.equal(shouldCountForSize('go.sum'), false);
   assert.equal(shouldCountForSize('docs/diagram.svg'), false);

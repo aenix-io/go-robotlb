@@ -18,8 +18,8 @@
 // Conventional Commit type → kind/* label.
 // Some types intentionally map to NO kind (`null`) because the matching
 // area covers them: `test` → area/testing (testing is an area, not a kind),
-// `ci` → area/ci. Leaving kind null means addLabels won't fight an
-// already-applied manual kind/* label.
+// `ci` and `build` → area/ci. Leaving kind null means addLabels won't
+// fight an already-applied manual kind/* label.
 const TYPE_TO_KIND = Object.freeze({
   fix: 'kind/bug',
   feat: 'kind/feature',
@@ -28,6 +28,7 @@ const TYPE_TO_KIND = Object.freeze({
   chore: 'kind/cleanup',
   refactor: 'kind/cleanup',
   ci: null,
+  build: null,
   perf: 'kind/cleanup',
 });
 
@@ -37,6 +38,9 @@ const TYPE_TO_KIND = Object.freeze({
 // fallback declared there.
 const SCOPE_TO_AREA = Object.freeze({
   controller: 'area/controller',
+  logging: 'area/controller',
+  memo: 'area/controller',
+  targets: 'area/controller',
   hetzner: 'area/hetzner',
   naming: 'area/hetzner',
   ratelimit: 'area/hetzner',
@@ -55,11 +59,14 @@ const SCOPE_TO_AREA = Object.freeze({
   workflow: 'area/ci',
   docs: 'area/docs',
   e2e: 'area/testing',
+  fakehcloud: 'area/testing',
+  hack: 'area/testing',
   envtest: 'area/testing',
   test: 'area/testing',
   testing: 'area/testing',
   deps: 'area/dependencies',
   dependencies: 'area/dependencies',
+  renovate: 'area/dependencies',
 });
 
 // type → area fallback for cases where the scope is missing or
@@ -68,6 +75,7 @@ const SCOPE_TO_AREA = Object.freeze({
 // SCOPE_TO_AREA didn't match -- explicit scope still wins.
 const TYPE_FALLBACK_AREA = Object.freeze({
   ci: 'area/ci',
+  build: 'area/ci',
   test: 'area/testing',
   docs: 'area/docs',
 });
