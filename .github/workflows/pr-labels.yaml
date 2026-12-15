@@ -3,9 +3,8 @@ name: PR Labels
 # Auto-applies kind/*, area/*, and size/* labels to PRs based on the
 # Conventional Commit title and the changed files. Logic lives in
 # .github/scripts/pr-labels.js (unit-tested via node --test); this
-# workflow is the thin wiring layer that fetches PR data and calls
-# github.rest.issues.addLabels. It never removes labels a human applied
-# (addLabels is additive).
+# workflow is the thin wiring layer that fetches PR data, removes the
+# stale labels labelsToRemove picks and adds the derived ones.
 #
 # Trigger: pull_request, not pull_request_target. GitHub blocks
 # pull_request_target on public repositories unless an Actions event
@@ -47,7 +46,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
-            const { deriveLabels } = require('./.github/scripts/pr-labels.js');
+            const { deriveLabels, labelsToRemove } = require('./.github/scripts/pr-labels.js');
 
             // The `pr_number` workflow_dispatch input is typed
             // `number` in the schema (GitHub coerces and rejects
@@ -92,13 +91,37 @@ jobs:
             core.info(`PR #${prNumber}: title="${title}"`);
             core.info(`Derived labels: ${labels.join(', ')}`);
 
-            // addLabels is additive; never removes human-applied labels.
             // Skip if no labels derived (edge case: deriveLabels always
             // returns at least area/uncategorized + size/*, so empty is
             // a defensive guard).
             if (labels.length === 0) {
               core.info('No labels derived; nothing to apply.');
               return;
+            }
+
+            // Read the labels from the API, not the event payload: a run
+            // for an earlier event may have added one after this event fired.
+            const current = await github.paginate(github.rest.issues.listLabelsOnIssue, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              per_page: 100,
+            });
+            const stale = labelsToRemove(current.map((label) => label.name), labels);
+            core.info(`Stale labels: ${stale.join(', ') || 'none'}`);
+
+            for (const name of stale) {
+              try {
+                await github.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: prNumber,
+                  name,
+                });
+              } catch (error) {
+                // 404: the label is already gone from the PR.
+                if (error.status !== 404) throw error;
+              }
             }
 
             await github.rest.issues.addLabels({

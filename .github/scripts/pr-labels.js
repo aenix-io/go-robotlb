@@ -8,8 +8,7 @@
 //
 // Design intent:
 //   - kind/area/size labels are auto-applied on PR open/synchronize.
-//   - Never removes labels a human applied — only adds the derived set.
-//     The workflow uses github.rest.issues.addLabels, which is additive.
+//   - The workflow removes only the stale labels labelsToRemove picks.
 //   - Conventional Commits title format is the single source of truth for
 //     kind + area. Diff stats are the source of truth for size.
 
@@ -213,12 +212,26 @@ function deriveLabels(title, files) {
   return [...new Set(labels)];
 }
 
+/**
+ * Pick the stale labels among those the PR carries.
+ * @param {string[]} current label names on the PR
+ * @param {string[]} derived output of deriveLabels
+ * @returns {string[]} Every size/* other than the derived one, and
+ *   area/uncategorized once the derived area is a real one; no other label.
+ */
+function labelsToRemove(current, derived) {
+  const keep = new Set(derived);
+  return current.filter((name) => !keep.has(name)
+    && (name.startsWith('size/') || name === 'area/uncategorized'));
+}
+
 module.exports = {
   parseTitle,
   shouldCountForSize,
   countLines,
   sizeLabel,
   deriveLabels,
+  labelsToRemove,
   // Exposed for direct test assertion on the contents of the constants.
   TYPE_TO_KIND,
   SCOPE_TO_AREA,
