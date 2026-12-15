@@ -14,6 +14,7 @@ const {
   countLines,
   sizeLabel,
   deriveLabels,
+  labelsToRemove,
 } = require('./pr-labels.js');
 
 test('parseTitle: feat with controller scope', () => {
@@ -64,6 +65,23 @@ test('parseTitle: an unmapped scope falls back by type, then to uncategorized', 
   assert.equal(parseTitle('feat(weird): x').area, 'area/uncategorized');
 });
 
+test('parseTitle: logging, memo and targets map to area/controller, fakehcloud to area/testing', () => {
+  assert.equal(parseTitle('fix(logging): x').area, 'area/controller');
+  assert.equal(parseTitle('refactor(memo): x').area, 'area/controller');
+  assert.equal(parseTitle('feat(targets): x').area, 'area/controller');
+  assert.equal(parseTitle('fix(fakehcloud): x').area, 'area/testing');
+});
+
+test('parseTitle: hack maps to area/testing, renovate to area/dependencies', () => {
+  assert.equal(parseTitle('fix(hack): x').area, 'area/testing');
+  assert.equal(parseTitle('chore(renovate): x').area, 'area/dependencies');
+});
+
+test('parseTitle: build has no kind and falls back to area/ci', () => {
+  assert.deepEqual(parseTitle('build(make): x'), { kind: null, area: 'area/ci' });
+  assert.equal(parseTitle('build(renovate): x').area, 'area/dependencies');
+});
+
 test('shouldCountForSize: go.sum and images do not count', () => {
   assert.equal(shouldCountForSize('go.sum'), false);
   assert.equal(shouldCountForSize('docs/diagram.svg'), false);
@@ -98,6 +116,38 @@ test('deriveLabels: kind, area and size in that order', () => {
   assert.deepEqual(
     deriveLabels('feat(hetzner): adopt unlabelled balancers', files),
     ['kind/feature', 'area/hetzner', 'size/M'],
+  );
+});
+
+test('labelsToRemove: a size label other than the derived one is removed', () => {
+  assert.deepEqual(
+    labelsToRemove(['size/M', 'size/L', 'size/XL'], ['kind/bug', 'area/controller', 'size/XL']),
+    ['size/M', 'size/L'],
+  );
+});
+
+test('labelsToRemove: the derived size label stays', () => {
+  assert.deepEqual(labelsToRemove(['size/XL'], ['kind/bug', 'area/controller', 'size/XL']), []);
+});
+
+test('labelsToRemove: area/uncategorized is removed once the title maps to a real area', () => {
+  assert.deepEqual(
+    labelsToRemove(['area/uncategorized', 'area/controller'], ['kind/feature', 'area/controller', 'size/L']),
+    ['area/uncategorized'],
+  );
+});
+
+test('labelsToRemove: area/uncategorized stays while the title maps to no area', () => {
+  assert.deepEqual(labelsToRemove(['area/uncategorized'], ['area/uncategorized', 'size/S']), []);
+});
+
+test('labelsToRemove: a manual area, kind or unrelated label is never removed', () => {
+  assert.deepEqual(
+    labelsToRemove(
+      ['area/docs', 'kind/regression', 'do-not-merge/hold', 'lgtm'],
+      ['kind/bug', 'area/hetzner', 'size/XS'],
+    ),
+    [],
   );
 });
 

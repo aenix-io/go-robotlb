@@ -108,4 +108,4 @@ Run CI-equivalent checks locally before each push, not just before PR creation. 
 
 ## GitHub Labels
 
-The authoritative source is `.github/labels.yml`, synced by `.github/workflows/labels.yaml`. PRs are labelled automatically by `.github/workflows/pr-labels.yaml`: `kind/*` and `area/*` from the Conventional Commit title, `size/*` from the changed line count. The mapping lives in `.github/scripts/pr-labels.js` (unit-tested with `node --test` in `pr.yaml`); update it together with `.github/labels.yml` when the taxonomy changes. The labeller is additive and never removes a label.
+The authoritative source is `.github/labels.yml`, synced by `.github/workflows/labels.yaml`. PRs are labelled automatically by `.github/workflows/pr-labels.yaml`: `kind/*` and `area/*` from the Conventional Commit title, `size/*` from the changed line count. The mapping lives in `.github/scripts/pr-labels.js` (unit-tested with `node --test` in `pr.yaml`); update it together with `.github/labels.yml` when the taxonomy changes. The labeller removes a `size/*` label other than the derived one and `area/uncategorized` once the title maps to a real area, and never removes any other label.

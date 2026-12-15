@@ -159,7 +159,7 @@
 
 - name: area/controller
   color: 'bfd4f2'
-  description: Service reconciler, watches, finalizer, status and events (internal/controller)
+  description: Service reconciler, watches, finalizer, status, events (internal/controller, logging, memo, targets)
 
 - name: area/hetzner
   color: 'bfd4f2'
@@ -184,7 +184,7 @@
 
 - name: area/testing
   color: 'bfd4f2'
-  description: Issues or PRs related to test infrastructure (test/, envtest, e2e, contract checks)
+  description: Issues or PRs related to test infrastructure (test/, cmd/fakehcloud, envtest, e2e, contract checks)
   aliases: ['test']
 
 - name: area/dependencies

@@ -8,8 +8,7 @@
 //
 // Design intent:
 //   - kind/area/size labels are auto-applied on PR open/synchronize.
-//   - Never removes labels a human applied — only adds the derived set.
-//     The workflow uses github.rest.issues.addLabels, which is additive.
+//   - The workflow removes only the stale labels labelsToRemove picks.
 //   - Conventional Commits title format is the single source of truth for
 //     kind + area. Diff stats are the source of truth for size.
 
@@ -18,8 +17,8 @@
 // Conventional Commit type → kind/* label.
 // Some types intentionally map to NO kind (`null`) because the matching
 // area covers them: `test` → area/testing (testing is an area, not a kind),
-// `ci` → area/ci. Leaving kind null means addLabels won't fight an
-// already-applied manual kind/* label.
+// `ci` and `build` → area/ci. Leaving kind null means addLabels won't
+// fight an already-applied manual kind/* label.
 const TYPE_TO_KIND = Object.freeze({
   fix: 'kind/bug',
   feat: 'kind/feature',
@@ -28,6 +27,7 @@ const TYPE_TO_KIND = Object.freeze({
   chore: 'kind/cleanup',
   refactor: 'kind/cleanup',
   ci: null,
+  build: null,
   perf: 'kind/cleanup',
 });
 
@@ -37,6 +37,9 @@ const TYPE_TO_KIND = Object.freeze({
 // fallback declared there.
 const SCOPE_TO_AREA = Object.freeze({
   controller: 'area/controller',
+  logging: 'area/controller',
+  memo: 'area/controller',
+  targets: 'area/controller',
   hetzner: 'area/hetzner',
   naming: 'area/hetzner',
   ratelimit: 'area/hetzner',
@@ -55,11 +58,14 @@ const SCOPE_TO_AREA = Object.freeze({
   workflow: 'area/ci',
   docs: 'area/docs',
   e2e: 'area/testing',
+  fakehcloud: 'area/testing',
+  hack: 'area/testing',
   envtest: 'area/testing',
   test: 'area/testing',
   testing: 'area/testing',
   deps: 'area/dependencies',
   dependencies: 'area/dependencies',
+  renovate: 'area/dependencies',
 });
 
 // type → area fallback for cases where the scope is missing or
@@ -68,6 +74,7 @@ const SCOPE_TO_AREA = Object.freeze({
 // SCOPE_TO_AREA didn't match -- explicit scope still wins.
 const TYPE_FALLBACK_AREA = Object.freeze({
   ci: 'area/ci',
+  build: 'area/ci',
   test: 'area/testing',
   docs: 'area/docs',
 });
@@ -205,12 +212,26 @@ function deriveLabels(title, files) {
   return [...new Set(labels)];
 }
 
+/**
+ * Pick the stale labels among those the PR carries.
+ * @param {string[]} current label names on the PR
+ * @param {string[]} derived output of deriveLabels
+ * @returns {string[]} Every size/* other than the derived one, and
+ *   area/uncategorized once the derived area is a real one; no other label.
+ */
+function labelsToRemove(current, derived) {
+  const keep = new Set(derived);
+  return current.filter((name) => !keep.has(name)
+    && (name.startsWith('size/') || name === 'area/uncategorized'));
+}
+
 module.exports = {
   parseTitle,
   shouldCountForSize,
   countLines,
   sizeLabel,
   deriveLabels,
+  labelsToRemove,
   // Exposed for direct test assertion on the contents of the constants.
   TYPE_TO_KIND,
   SCOPE_TO_AREA,
