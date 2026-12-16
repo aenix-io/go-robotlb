@@ -37,7 +37,7 @@ Run `make help` to see all available targets.
 
 ## End-to-end tests
 
-`make test-e2e` reuses the kind cluster named by `E2E_CLUSTER` (`robotlb-e2e` by default). By default, runs using the same cluster are serialized by `/tmp/go-robotlb-<cluster>.lock`; a waiting run names the lock's owner PID. If that PID is not running, the run refuses the stale lock and names its path so you can remove it. Changing `E2E_CLUSTER` does not isolate a run: the image tags and host port 30080 remain shared. `make e2e-down` deletes the cluster.
+`make test-e2e` reuses the kind cluster named by `E2E_CLUSTER` (`robotlb-e2e` by default). By default, runs using the same cluster are serialized by `/tmp/go-robotlb-<cluster>.lock`; a waiting run names the lock's owner PID. If that PID is not running or now belongs to another process, the run refuses the stale lock and prints the recovery command `rm -r /tmp/go-robotlb-<cluster>.lock`. A lock without an owner PID waits and prints the same command for recovery after an interrupted run. Changing `E2E_CLUSTER` does not isolate a run: the image tags and host port 30080 remain shared. `make e2e-down` takes the same lock before deleting the cluster.
 
 ## Local CI Checks
 

@@ -95,7 +95,7 @@ e2e-run: e2e-cluster
 		go test -tags e2e -count=1 -timeout 30m -v ./test/e2e/
 
 e2e-down: ## Delete the kind cluster of the end-to-end tests
-	$(BIN_DIR)/kind delete cluster --name $(E2E_CLUSTER) --kubeconfig $(E2E_KUBECONFIG)
+	./hack/e2e-lock.sh "$(E2E_LOCK)" $(BIN_DIR)/kind delete cluster --name $(E2E_CLUSTER) --kubeconfig $(E2E_KUBECONFIG)
 
 ##@ Contract
 
