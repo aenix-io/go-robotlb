@@ -254,11 +254,7 @@ func Parse(svc *corev1.Service, cfg *config.Config) (*Settings, error) {
 
 	settings.IPMode = parse(r, IPMode, ipMode, config.ParseIPMode)
 
-	timing := hetzner.HealthCheck{
-		Interval: parse(r, CheckInterval, cfg.DefaultLBInterval, seconds(hetzner.MinHealthCheckInterval, hetzner.MaxHealthCheckInterval)),
-		Timeout:  parse(r, Timeout, cfg.DefaultLBTimeout, seconds(hetzner.MinHealthCheckTimeout, hetzner.MaxHealthCheckTimeout)),
-		Retries:  parse(r, Retries, cfg.DefaultLBRetries, integer(hetzner.MinHealthCheckRetries, hetzner.MaxHealthCheckRetries)),
-	}
+	timing := parseHealthCheckTiming(r, cfg)
 
 	settings.Listeners, settings.PortErrors = ports(svc, timing, httpCheckPort(svc, cfg), settings.ProxyProtocol)
 	settings.HealthCheck = parseHealthCheck(r)
@@ -270,6 +266,19 @@ func Parse(svc *corev1.Service, cfg *config.Config) (*Settings, error) {
 	}
 
 	return settings, nil
+}
+
+func parseHealthCheckTiming(r *reader, cfg *config.Config) hetzner.HealthCheck {
+	timing := hetzner.HealthCheck{
+		Interval: parse(r, CheckInterval, cfg.DefaultLBInterval, seconds(hetzner.MinHealthCheckInterval, hetzner.MaxHealthCheckInterval)),
+		Timeout:  parse(r, Timeout, cfg.DefaultLBTimeout, seconds(hetzner.MinHealthCheckTimeout, hetzner.MaxHealthCheckTimeout)),
+		Retries:  parse(r, Retries, cfg.DefaultLBRetries, integer(hetzner.MinHealthCheckRetries, hetzner.MaxHealthCheckRetries)),
+	}
+
+	r.need(CheckInterval, timing.Interval >= timing.Timeout, Timeout, "must be at least the timeout of "+wholeSeconds(timing.Timeout))
+	r.need(Timeout, timing.Interval >= timing.Timeout, CheckInterval, "must be at most the interval of "+wholeSeconds(timing.Interval))
+
+	return timing
 }
 
 // checkRedirect rejects a redirect to HTTPS on a service without a
@@ -663,6 +672,10 @@ func atMost[T string | []string](limit int, unit string, parseValue func(string)
 
 		return parsed, err
 	}
+}
+
+func wholeSeconds(duration time.Duration) string {
+	return strconv.FormatInt(int64(duration/time.Second), 10) + " seconds"
 }
 
 func seconds(low, high time.Duration) func(string) (time.Duration, error) {
