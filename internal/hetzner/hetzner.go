@@ -317,8 +317,8 @@ type Client struct {
 	mu         sync.Mutex
 	maxTargets map[string]int
 
-	// adoption holds one token, taken across looking a balancer up and
-	// adopting it, so that two services never both adopt one balancer.
+	// adoption holds one token, taken across looking a balancer up by name
+	// and adopting it, so that two services never both adopt one balancer.
 	adoption chan struct{}
 }
 

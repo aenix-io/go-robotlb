@@ -35,17 +35,11 @@ func (c *Client) obtain(ctx context.Context, spec *Spec, found *found) (*hcloud.
 
 // find returns the balancer labelled with the service UID, else adopts an
 // unlabelled one under the legacy name or the name; ok is false when there
-// is neither. It holds the adoption token throughout, so a service that
-// reconciles at the same time reads the label an adoption wrote.
+// is neither. The lookup by name and the adoption hold the adoption token,
+// so a service that reconciles at the same time reads the label an
+// adoption wrote. The label lookup needs no token: it matches only the
+// service's own UID, which no other service writes.
 func (c *Client) find(ctx context.Context, spec *Spec) (*hcloud.LoadBalancer, bool, error) {
-	select {
-	case c.adoption <- struct{}{}:
-	case <-ctx.Done():
-		return nil, false, errors.Wrap(ctx.Err(), "failed to wait for another service's balancer lookup")
-	}
-
-	defer func() { <-c.adoption }()
-
 	labelled, err := c.owned(ctx, spec.ServiceUID)
 	if err != nil {
 		return nil, false, err
@@ -58,6 +52,14 @@ func (c *Client) find(ctx context.Context, spec *Spec) (*hcloud.LoadBalancer, bo
 	default:
 		return nil, false, errors.Errorf("%d load balancers are labelled %s=%s", len(labelled), OwnerLabel, spec.ServiceUID)
 	}
+
+	select {
+	case c.adoption <- struct{}{}:
+	case <-ctx.Done():
+		return nil, false, errors.Wrap(ctx.Err(), "failed to wait for another service's balancer lookup")
+	}
+
+	defer func() { <-c.adoption }()
 
 	names := []string{spec.Name}
 	if spec.LegacyName != "" {
