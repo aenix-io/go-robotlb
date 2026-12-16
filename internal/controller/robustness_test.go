@@ -21,6 +21,7 @@ import (
 	"github.com/aenix-io/go-robotlb/internal/annotations"
 	"github.com/aenix-io/go-robotlb/internal/controller"
 	"github.com/aenix-io/go-robotlb/internal/hetzner"
+	"github.com/aenix-io/go-robotlb/internal/memo"
 )
 
 func TestReconcileAndReleaseRunUnderAFiveMinuteDeadline(t *testing.T) {
@@ -175,6 +176,111 @@ func gauges(t *testing.T, registry *prometheus.Registry) map[string]float64 {
 	}
 
 	return values
+}
+
+func TestServiceWithoutFinalizerForgetsStateByName(t *testing.T) {
+	t.Parallel()
+
+	removals := map[string]func(*testing.T, *harness, *corev1.Service){
+		"deleted": func(t *testing.T, h *harness, svc *corev1.Service) {
+			t.Helper()
+			require.NoError(t, h.client.Delete(t.Context(), svc))
+		},
+		"no longer served": func(t *testing.T, h *harness, svc *corev1.Service) {
+			t.Helper()
+			svc.Spec.Type = corev1.ServiceTypeClusterIP
+			svc.Spec.LoadBalancerClass = nil
+			require.NoError(t, h.client.Update(t.Context(), svc))
+		},
+		"deleting with another finalizer": func(t *testing.T, h *harness, svc *corev1.Service) {
+			t.Helper()
+			svc.Finalizers = []string{otherFin}
+			require.NoError(t, h.client.Update(t.Context(), svc))
+			require.NoError(t, h.client.Delete(t.Context(), svc))
+		},
+	}
+
+	for name, remove := range removals {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+			registry := prometheus.NewRegistry()
+			h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+			h.balancers.result.TargetsRefused = 2
+			h.balancers.result.TargetsDropped = 3
+			_, err := h.run(t, "web")
+			require.NoError(t, err)
+
+			svc := h.service(t, "web")
+			spec := h.balancers.LastSpec(t)
+			fingerprint := memo.Fingerprint(svc, spec.Targets, spec.Services)
+			_, unchanged := h.memo.Unchanged(svc.UID, fingerprint, h.now)
+			require.True(t, unchanged, "the successful reconcile left no memo record")
+			require.Equal(t, 1, h.reconcile.HistoryCount())
+			require.Equal(t, 1.0, gauges(t, registry)["robotlb_balancers_managed"])
+
+			svc.Finalizers = nil
+			require.NoError(t, h.client.Update(t.Context(), svc))
+			remove(t, h, svc)
+
+			calls := len(h.balancers.Calls())
+			_, err = h.run(t, "web")
+			require.NoError(t, err)
+			assert.Len(t, h.balancers.Calls(), calls, "the forgotten service made a Hetzner request")
+			_, unchanged = h.memo.Unchanged(svc.UID, fingerprint, h.now)
+			assert.False(t, unchanged, "the memo record survived")
+			assert.Zero(t, h.reconcile.HistoryCount(), "the history survived")
+			assert.Equal(t, map[string]float64{
+				"robotlb_balancers_managed":        0,
+				"robotlb_services_targets_missing": 0,
+				"robotlb_targets_dropped":          0,
+				"robotlb_certificates_pending":     0,
+				"robotlb_certificates_failed":      0,
+			}, gauges(t, registry))
+		})
+	}
+}
+
+func TestRecreatedServiceReplacesStateOfPreviousUID(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))))
+	registry := prometheus.NewRegistry()
+	h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+	h.balancers.result.TargetsRefused = 2
+	h.balancers.result.TargetsDropped = 3
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	previous := h.service(t, "web")
+	spec := h.balancers.LastSpec(t)
+	previousFingerprint := memo.Fingerprint(previous, spec.Targets, spec.Services)
+	previous.Finalizers = nil
+	require.NoError(t, h.client.Update(t.Context(), previous))
+	require.NoError(t, h.client.Delete(t.Context(), previous))
+
+	recreated := lbService("web")
+	recreated.UID = "uid-recreated"
+	recreated.ResourceVersion = ""
+	require.NoError(t, h.client.Create(t.Context(), recreated))
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+
+	_, unchanged := h.memo.Unchanged(previous.UID, previousFingerprint, h.now)
+	assert.False(t, unchanged, "the previous UID kept its memo record")
+	current := h.service(t, "web")
+	spec = h.balancers.LastSpec(t)
+	_, unchanged = h.memo.Unchanged(current.UID, memo.Fingerprint(current, spec.Targets, spec.Services), h.now)
+	assert.True(t, unchanged, "the new UID has no memo record")
+	assert.Equal(t, 1, h.reconcile.HistoryCount(), "the previous UID kept its history")
+	assert.Equal(t, map[string]float64{
+		"robotlb_balancers_managed":        1,
+		"robotlb_services_targets_missing": 1,
+		"robotlb_targets_dropped":          3,
+		"robotlb_certificates_pending":     0,
+		"robotlb_certificates_failed":      0,
+	}, gauges(t, registry))
 }
 
 func TestServiceGaugesFollowTheReconciledServices(t *testing.T) {
@@ -477,6 +583,68 @@ func TestRestartCountsAPendingRetryAfterAFailureAsPendingUntilAFailureIsFoundAga
 	h.balancers.result.CertificateFailed = "dns_zone_not_found"
 	requeues(t, h, 1)
 	assert.Equal(t, [2]float64{0, 1}, certificates(), "a failure found again counts as failed")
+}
+
+func TestPausedServiceGaugesAfterRestartFollowPublishedAddress(t *testing.T) {
+	t.Parallel()
+
+	services := map[string]struct {
+		svc     *corev1.Service
+		managed float64
+	}{
+		"published address": {
+			svc:     lbService("web", paused("true"), withFinalizers(controller.Finalizer), withIngress(balancer.IPv4)),
+			managed: 1,
+		},
+		"no published address": {
+			svc:     lbService("web", paused("true"), withFinalizers(controller.Finalizer)),
+			managed: 0,
+		},
+		"published address without finalizer": {
+			svc:     lbService("web", paused("true"), withIngress(balancer.IPv4)),
+			managed: 0,
+		},
+	}
+
+	for name, test := range services {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := reconciledHarness(t, objects(threeNodes(), objs(test.svc)))
+			registry := prometheus.NewRegistry()
+			h.restart(controller.NewServiceMetrics(registry))
+
+			_, err := h.run(t, "web")
+			require.NoError(t, err)
+			assert.Empty(t, h.balancers.Calls())
+			assert.Equal(t, map[string]float64{
+				"robotlb_balancers_managed":        test.managed,
+				"robotlb_services_targets_missing": 0,
+				"robotlb_targets_dropped":          0,
+				"robotlb_certificates_pending":     0,
+				"robotlb_certificates_failed":      0,
+			}, gauges(t, registry))
+
+			if test.managed == 0 {
+				return
+			}
+
+			_, err = h.run(t, "web")
+			require.NoError(t, err)
+			assert.Equal(t, 1.0, gauges(t, registry)["robotlb_balancers_managed"], "the second paused reconcile counted the Service again")
+
+			require.NoError(t, h.client.Delete(t.Context(), h.service(t, "web")))
+			_, err = h.run(t, "web")
+			require.NoError(t, err)
+			assert.Equal(t, map[string]float64{
+				"robotlb_balancers_managed":        0,
+				"robotlb_services_targets_missing": 0,
+				"robotlb_targets_dropped":          0,
+				"robotlb_certificates_pending":     0,
+				"robotlb_certificates_failed":      0,
+			}, gauges(t, registry), "the released paused Service still counts")
+		})
+	}
 }
 
 func TestReconcileThatReadsThePauseLeavesTheGaugesAsTheyWere(t *testing.T) {
