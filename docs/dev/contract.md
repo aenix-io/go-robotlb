@@ -121,11 +121,11 @@ Tests: `TestExistingBalancerIsNeverRenamedOrMoved`, `TestBalancerLabelledWithThe
 
 ### N-O5
 
-Two services never share one balancer, also when they are reconciled at the same time: looking a service's balancer up and adopting one run for one service at a time, so a service reads the label that another one's adoption wrote, and a service waiting for its turn gives up when its reconcile's context ends. This holds within one controller process; with leader election off, more than one replica is unsupported.
+Two services never share one balancer, also when they are reconciled at the same time: a service looks the balancer up by name and adopts it while holding the adoption token, which one service holds at a time, so it reads the label that another one's adoption wrote, and a service waiting for the token gives up when its reconcile's context ends. A service whose balancer already carries its label never waits for the token. This holds within one controller process; with leader election off, more than one replica is unsupported.
 
 Status: covered
 
-Tests: `TestTwoServicesNeverShareABalancer`, `TestBalancerUnderTheNameLabelledForAnotherServiceIsForeignAndNamesItsOwner`, `TestTwoServicesReconciledAtOnceNeverBothTakeOneUnlabelledBalancer`, `TestServiceWaitingForAnotherServicesLookupGivesUpWithItsContext`
+Tests: `TestTwoServicesNeverShareABalancer`, `TestBalancerUnderTheNameLabelledForAnotherServiceIsForeignAndNamesItsOwner`, `TestTwoServicesReconciledAtOnceNeverBothTakeOneUnlabelledBalancer`, `TestServiceWaitingForAnotherServicesLookupGivesUpWithItsContext`, `TestServiceWithALabelledBalancerNeverWaitsForAnotherServicesNameLookup`
 
 ## C. Targets
 
