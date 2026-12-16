@@ -79,7 +79,7 @@
       "customType": "regex",
       "description": "Update digest-pinned tool images in GitHub Actions workflows; the tag and the digest move together",
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\n\\s+[A-Z_]+_IMAGE=\"[^\"]+:(?<currentValue>[^\"@]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""
+        "# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\n\\s+[A-Z0-9_]+_IMAGE=\"[^\"]+:(?<currentValue>[^\"@]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""
       ],
       "managerFilePatterns": [
         "/^\\.github/workflows/.*\\.ya?ml$/"
@@ -89,8 +89,8 @@
       "customType": "regex",
       "description": "Update versioned tools in workflows and the Makefile: the SOMETHING_VERSION=\"...\" and SOMETHING_VERSION ?= ... forms and an action's version: input",
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\n\\s*[A-Z_]+VERSION=\"(?<currentValue>.*?)\"",
-        "# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\n[A-Z_]+VERSION \\?= (?<currentValue>\\S+)",
+        "# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\n\\s*[A-Z0-9_]+VERSION=\"(?<currentValue>.*?)\"",
+        "# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\n[A-Z0-9_]+VERSION \\?= (?<currentValue>\\S+)",
         "# renovate: datasource=(?<datasource>.*?) depName=(?<depName>.*?)\\n\\s+version: '?(?<currentValue>[^'\\s]+)'?"
       ],
       "managerFilePatterns": [

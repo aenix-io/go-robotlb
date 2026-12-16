@@ -59,7 +59,7 @@ Before pushing, run the checks for the files you changed. Each command, or the w
 | `.github/workflows/**` | actionlint | `actionlint` |
 | `.github/workflows/**`, `.github/zizmor.yml` | zizmor in the regular persona, with online audits disabled | `make lint-zizmor` |
 | `.github/workflows/**` | every job that runs steps carries `timeout-minutes` | the "Every workflow job carries a timeout" step of `.github/workflows/pr.yaml` |
-| `.github/scripts/**`, `.github/workflows/**`, `.github/labels.yml`, `renovate.json` | the PR labeller tests, and that Renovate tracks every pinned toolchain version in the workflows | `node --test .github/scripts/*.test.js` |
+| `.github/scripts/**`, `.github/workflows/**`, `.github/labels.yml`, `renovate.json` | the PR labeller tests, and that Renovate tracks every pinned toolchain version in the workflows except `ENVTEST_K8S_VERSION`, which follows the `k8s.io/*` modules in `go.mod` instead of a release feed | `node --test .github/scripts/*.test.js` |
 | `**/*.md`, `.markdownlint-cli2.yaml` | markdownlint | `make lint-md` |
 | `Containerfile`, `.containerignore`, `*.go`, `go.mod`, `go.sum` | the image builds for the local architecture; CI builds amd64 and arm64 | `make container` |
 | `Containerfile.fakehcloud`, `cmd/fakehcloud/**`, `test/fakehcloud/**`, `.containerignore`, `go.mod`, `go.sum` | the image of the fake Hetzner Cloud API builds for the local architecture | `make container-fakehcloud` |
