@@ -247,24 +247,6 @@ func TestFailedStatusClearDeletesNothingAndTheRetryClearsIt(t *testing.T) {
 	assert.Equal(t, []string{otherFin}, h.service(t, "web").Finalizers)
 }
 
-func TestReleaseStatusConflictsKeepQuickRetry(t *testing.T) {
-	t.Parallel()
-
-	conflict := true
-	svc := lbService("web", withFinalizers(otherFin, controller.Finalizer), withIngress(balancer.IPv4), withoutClass)
-	h := newHarness(t, objects(threeNodes(), objs(svc)), withArgs("--handle-unclassed=false"), withStatusConflicts(&conflict))
-	h.balancers.addresses = ours
-
-	for range 2 {
-		result, err := h.run(t, "web")
-		require.NoError(t, err)
-		assert.Equal(t, ctrl.Result{RequeueAfter: time.Second}, result)
-	}
-
-	assert.Empty(t, h.balancers.releases)
-	requireEvents(t, h, controller.ReasonSyncFailed, 0)
-}
-
 func TestReleaseThatFindsNoBalancerLeavesTheStatusAsItIs(t *testing.T) {
 	t.Parallel()
 
@@ -367,9 +349,11 @@ func TestFinalizerIsAddedBeforeTheFirstHetznerCall(t *testing.T) {
 func TestFinalizerWritesUseTheOptimisticLock(t *testing.T) {
 	t.Parallel()
 
-	for _, svc := range []*corev1.Service{
-		lbService("add", withFinalizers(otherFin)),
-		lbService("remove", deleting, withFinalizers(otherFin, controller.Finalizer)),
+	// Adding the finalizer comes before any Hetzner request and keeps the
+	// quick retry; removing it follows a release and backs off.
+	for svc, second := range map[*corev1.Service]time.Duration{
+		lbService("add", withFinalizers(otherFin)):                                    time.Second,
+		lbService("remove", deleting, withFinalizers(otherFin, controller.Finalizer)): 2 * time.Second,
 	} {
 		h := newHarness(t, objects(threeNodes(), objs(svc)), withInterceptor(interceptor.Funcs{
 			Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, patch client.Patch, _ ...client.PatchOption) error {
@@ -390,7 +374,7 @@ func TestFinalizerWritesUseTheOptimisticLock(t *testing.T) {
 
 		result, err = h.run(t, svc.Name)
 		require.NoError(t, err, svc.Name)
-		assert.Equal(t, time.Second, result.RequeueAfter, "%s: another write conflict keeps the quick retry", svc.Name)
+		assert.Equal(t, second, result.RequeueAfter, "%s: the second conflict", svc.Name)
 	}
 }
 

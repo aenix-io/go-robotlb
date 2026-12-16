@@ -371,7 +371,7 @@ func (r *ServiceReconciler) release(ctx context.Context, svc *corev1.Service) er
 
 	err = r.patchFinalizers(ctx, svc, func() { controllerutil.RemoveFinalizer(svc, Finalizer) })
 	if err != nil {
-		return err
+		return errors.Mark(err, errReleaseFinalizer)
 	}
 
 	// The history goes only now: a retry of the patch must not warn again.
@@ -401,7 +401,7 @@ func (r *ServiceReconciler) clearIngress(ctx context.Context, svc *corev1.Servic
 
 	err := r.Client.Status().Patch(ctx, svc, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 
-	return errors.Wrap(err, "failed to clear the service status")
+	return errors.Mark(errors.Wrap(err, "failed to clear the service status"), errStatusWrite)
 }
 
 // patchFinalizers applies change to the finalizers of svc under an
