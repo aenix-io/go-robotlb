@@ -20,15 +20,16 @@ import (
 )
 
 // controlled serves a new fake with its control endpoints and returns the
-// server URL and an hcloud client for its API.
-func controlled(t *testing.T) (string, *hcloud.Client) {
+// server and an hcloud client for its API.
+func controlled(t *testing.T) (*httptest.Server, *hcloud.Client) {
 	t.Helper()
 
 	server := httptest.NewServer(fakehcloud.New().Handler())
 	t.Cleanup(server.Close)
 
-	return server.URL, hcloud.NewClient(
+	return server, hcloud.NewClient(
 		hcloud.WithEndpoint(server.URL),
+		hcloud.WithHTTPClient(server.Client()),
 		hcloud.WithRetryOpts(hcloud.RetryOpts{MaxRetries: 0}),
 		hcloud.WithPollOpts(hcloud.PollOpts{BackoffFunc: hcloud.ConstantBackoff(0)}),
 	)
@@ -36,7 +37,7 @@ func controlled(t *testing.T) (string, *hcloud.Client) {
 
 // call sends body as JSON to the control endpoint and decodes the answer
 // into out when out is not nil. It returns the status.
-func call(t *testing.T, method, url string, body, out any) int {
+func call(t *testing.T, server *httptest.Server, method, url string, body, out any) int {
 	t.Helper()
 
 	var payload io.Reader
@@ -50,7 +51,7 @@ func call(t *testing.T, method, url string, body, out any) int {
 	req, err := http.NewRequestWithContext(t.Context(), method, url, payload)
 	require.NoError(t, err)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := server.Client().Do(req)
 	require.NoError(t, err)
 
 	defer func() { require.NoError(t, resp.Body.Close()) }()
@@ -63,13 +64,13 @@ func call(t *testing.T, method, url string, body, out any) int {
 }
 
 // raw sends body as it is and returns the status and the answer.
-func raw(t *testing.T, method, url, body string) (int, []byte) {
+func raw(t *testing.T, server *httptest.Server, method, url, body string) (int, []byte) {
 	t.Helper()
 
 	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
 	require.NoError(t, err)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := server.Client().Do(req)
 	require.NoError(t, err)
 
 	defer func() { require.NoError(t, resp.Body.Close()) }()
@@ -83,13 +84,13 @@ func raw(t *testing.T, method, url, body string) (int, []byte) {
 func TestControlSeedsABalancerTheAPIThenReturns(t *testing.T) {
 	t.Parallel()
 
-	url, api := controlled(t)
+	server, api := controlled(t)
 
 	var seeded struct {
 		ID int64 `json:"id"`
 	}
 
-	status := call(t, http.MethodPost, url+"/_fake/balancers",
+	status := call(t, server, http.MethodPost, server.URL+"/_fake/balancers",
 		map[string]any{"name": "web", "labels": map[string]string{"robotlb/service-uid": "uid-1"}}, &seeded)
 	require.Equal(t, http.StatusCreated, status)
 
@@ -100,7 +101,7 @@ func TestControlSeedsABalancerTheAPIThenReturns(t *testing.T) {
 	assert.Equal(t, "uid-1", balancer.Labels["robotlb/service-uid"])
 
 	var listed []map[string]any
-	require.Equal(t, http.StatusOK, call(t, http.MethodGet, url+"/_fake/balancers", nil, &listed))
+	require.Equal(t, http.StatusOK, call(t, server, http.MethodGet, server.URL+"/_fake/balancers", nil, &listed))
 	require.Len(t, listed, 1)
 	assert.Equal(t, "web", listed[0]["name"])
 }
@@ -108,13 +109,13 @@ func TestControlSeedsABalancerTheAPIThenReturns(t *testing.T) {
 func TestControlSeedsNetworksAndBalancerTypes(t *testing.T) {
 	t.Parallel()
 
-	url, api := controlled(t)
+	server, api := controlled(t)
 
 	var seeded struct {
 		ID int64 `json:"id"`
 	}
-	require.Equal(t, http.StatusCreated, call(t, http.MethodPost, url+"/_fake/networks", map[string]any{"name": "private"}, &seeded))
-	require.Equal(t, http.StatusNoContent, call(t, http.MethodPost, url+"/_fake/types", map[string]any{"name": "lb-tiny", "maxTargets": 3}, nil))
+	require.Equal(t, http.StatusCreated, call(t, server, http.MethodPost, server.URL+"/_fake/networks", map[string]any{"name": "private"}, &seeded))
+	require.Equal(t, http.StatusNoContent, call(t, server, http.MethodPost, server.URL+"/_fake/types", map[string]any{"name": "lb-tiny", "maxTargets": 3}, nil))
 
 	network, _, err := api.Network.GetByName(t.Context(), "private")
 	require.NoError(t, err)
@@ -132,9 +133,9 @@ func TestControlSeedsNetworksAndBalancerTypes(t *testing.T) {
 func TestControlScriptsAFaultForTheRequestsItMatches(t *testing.T) {
 	t.Parallel()
 
-	url, api := controlled(t)
+	server, api := controlled(t)
 
-	require.Equal(t, http.StatusNoContent, call(t, http.MethodPost, url+"/_fake/faults", map[string]any{
+	require.Equal(t, http.StatusNoContent, call(t, server, http.MethodPost, server.URL+"/_fake/faults", map[string]any{
 		"method":     http.MethodGet,
 		"pathSuffix": "/load_balancer_types",
 		"times":      1,
@@ -157,13 +158,13 @@ func TestControlScriptsAFaultForTheRequestsItMatches(t *testing.T) {
 func TestControlScriptsAFaultByBodyAndWithARawAnswer(t *testing.T) {
 	t.Parallel()
 
-	url, api := controlled(t)
+	server, api := controlled(t)
 
 	var seeded struct {
 		ID int64 `json:"id"`
 	}
-	require.Equal(t, http.StatusCreated, call(t, http.MethodPost, url+"/_fake/balancers", map[string]any{"name": "web"}, &seeded))
-	require.Equal(t, http.StatusNoContent, call(t, http.MethodPost, url+"/_fake/faults", map[string]any{
+	require.Equal(t, http.StatusCreated, call(t, server, http.MethodPost, server.URL+"/_fake/balancers", map[string]any{"name": "web"}, &seeded))
+	require.Equal(t, http.StatusNoContent, call(t, server, http.MethodPost, server.URL+"/_fake/faults", map[string]any{
 		"method":       http.MethodPost,
 		"pathSuffix":   "/actions/add_target",
 		"bodyContains": "198.51.100.1",
@@ -183,34 +184,34 @@ func TestControlScriptsAFaultByBodyAndWithARawAnswer(t *testing.T) {
 func TestControlJournalListsTheAPIRequestsAndCanBeCleared(t *testing.T) {
 	t.Parallel()
 
-	url, api := controlled(t)
+	server, api := controlled(t)
 
 	_, _, err := api.LoadBalancerType.GetByName(t.Context(), "lb11")
 	require.NoError(t, err)
 
 	var journal []fakehcloud.Request
-	require.Equal(t, http.StatusOK, call(t, http.MethodGet, url+"/_fake/journal", nil, &journal))
+	require.Equal(t, http.StatusOK, call(t, server, http.MethodGet, server.URL+"/_fake/journal", nil, &journal))
 	require.Len(t, journal, 1, "control requests stay out of the journal")
 	assert.Equal(t, http.MethodGet, journal[0].Method)
 	assert.Equal(t, "/load_balancer_types", journal[0].Path)
 	assert.Equal(t, "lb11", journal[0].Query.Get("name"))
 	assert.Contains(t, journal[0].UserAgent, "hcloud-go")
 
-	require.Equal(t, http.StatusNoContent, call(t, http.MethodDelete, url+"/_fake/journal", nil, nil))
-	require.Equal(t, http.StatusOK, call(t, http.MethodGet, url+"/_fake/journal", nil, &journal))
+	require.Equal(t, http.StatusNoContent, call(t, server, http.MethodDelete, server.URL+"/_fake/journal", nil, nil))
+	require.Equal(t, http.StatusOK, call(t, server, http.MethodGet, server.URL+"/_fake/journal", nil, &journal))
 	assert.Empty(t, journal)
 }
 
 func TestControlKeepsActionsRunningForTheGivenNumberOfPolls(t *testing.T) {
 	t.Parallel()
 
-	url, api := controlled(t)
+	server, api := controlled(t)
 
 	var seeded struct {
 		ID int64 `json:"id"`
 	}
-	require.Equal(t, http.StatusCreated, call(t, http.MethodPost, url+"/_fake/balancers", map[string]any{"name": "web"}, &seeded))
-	require.Equal(t, http.StatusNoContent, call(t, http.MethodPost, url+"/_fake/actions", map[string]any{"runningPolls": 1}, nil))
+	require.Equal(t, http.StatusCreated, call(t, server, http.MethodPost, server.URL+"/_fake/balancers", map[string]any{"name": "web"}, &seeded))
+	require.Equal(t, http.StatusNoContent, call(t, server, http.MethodPost, server.URL+"/_fake/actions", map[string]any{"runningPolls": 1}, nil))
 
 	action, _, err := api.LoadBalancer.ChangeAlgorithm(t.Context(), &hcloud.LoadBalancer{ID: seeded.ID},
 		hcloud.LoadBalancerChangeAlgorithmOpts{Type: hcloud.LoadBalancerAlgorithmTypeLeastConnections})
@@ -221,16 +222,16 @@ func TestControlKeepsActionsRunningForTheGivenNumberOfPolls(t *testing.T) {
 func TestControlAnswersHealthAndRefusesWhatItDoesNotKnow(t *testing.T) {
 	t.Parallel()
 
-	url, _ := controlled(t)
+	server, _ := controlled(t)
 
-	assert.Equal(t, http.StatusOK, call(t, http.MethodGet, url+"/_fake/health", nil, nil))
-	assert.Equal(t, http.StatusNotFound, call(t, http.MethodGet, url+"/_fake/nothing", nil, nil))
-	assert.Equal(t, http.StatusMethodNotAllowed, call(t, http.MethodPut, url+"/_fake/journal", nil, nil))
+	assert.Equal(t, http.StatusOK, call(t, server, http.MethodGet, server.URL+"/_fake/health", nil, nil))
+	assert.Equal(t, http.StatusNotFound, call(t, server, http.MethodGet, server.URL+"/_fake/nothing", nil, nil))
+	assert.Equal(t, http.StatusMethodNotAllowed, call(t, server, http.MethodPut, server.URL+"/_fake/journal", nil, nil))
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url+"/_fake/balancers", bytes.NewReader([]byte("{")))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/_fake/balancers", bytes.NewReader([]byte("{")))
 	require.NoError(t, err)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := server.Client().Do(req)
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
@@ -241,7 +242,7 @@ func TestControlAnswersHealthAndRefusesWhatItDoesNotKnow(t *testing.T) {
 func TestControlTakesAFaultOnlyWithAnErrorStatus(t *testing.T) {
 	t.Parallel()
 
-	url, api := controlled(t)
+	server, api := controlled(t)
 
 	for _, spec := range []map[string]any{
 		{"pathSuffix": "/load_balancer_types"},
@@ -256,13 +257,13 @@ func TestControlTakesAFaultOnlyWithAnErrorStatus(t *testing.T) {
 			} `json:"error"`
 		}
 
-		assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+"/_fake/faults", spec, &refused), "%v", spec)
+		assert.Equal(t, http.StatusBadRequest, call(t, server, http.MethodPost, server.URL+"/_fake/faults", spec, &refused), "%v", spec)
 		assert.Equal(t, "invalid_input", refused.Error.Code, "refused for its values, not as JSON that does not parse: %v", spec)
 	}
 
 	for _, status := range []int{http.StatusBadRequest, 599} {
 		spec := map[string]any{"pathSuffix": "/networks", "status": status, "times": 1}
-		assert.Equal(t, http.StatusNoContent, call(t, http.MethodPost, url+"/_fake/faults", spec, nil), "%v", spec)
+		assert.Equal(t, http.StatusNoContent, call(t, server, http.MethodPost, server.URL+"/_fake/faults", spec, nil), "%v", spec)
 	}
 
 	_, _, err := api.LoadBalancerType.GetByName(t.Context(), "lb11")
@@ -272,7 +273,7 @@ func TestControlTakesAFaultOnlyWithAnErrorStatus(t *testing.T) {
 func TestControlRefusesKeysItDoesNotKnow(t *testing.T) {
 	t.Parallel()
 
-	url, api := controlled(t)
+	server, api := controlled(t)
 
 	for path, body := range map[string]map[string]any{
 		"/_fake/faults":    {"PathSuffix": "/load_balancer_types", "status": http.StatusLocked},
@@ -287,7 +288,7 @@ func TestControlRefusesKeysItDoesNotKnow(t *testing.T) {
 			} `json:"error"`
 		}
 
-		assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+path, body, &refused), "%s %v", path, body)
+		assert.Equal(t, http.StatusBadRequest, call(t, server, http.MethodPost, server.URL+path, body, &refused), "%s %v", path, body)
 		assert.Equal(t, "json_error", refused.Error.Code, "refused for the key, not for a value: %s %v", path, body)
 	}
 
@@ -295,7 +296,7 @@ func TestControlRefusesKeysItDoesNotKnow(t *testing.T) {
 	require.NoError(t, err, "no fault was added")
 
 	var listed []map[string]any
-	require.Equal(t, http.StatusOK, call(t, http.MethodGet, url+"/_fake/balancers", nil, &listed))
+	require.Equal(t, http.StatusOK, call(t, server, http.MethodGet, server.URL+"/_fake/balancers", nil, &listed))
 	assert.Empty(t, listed)
 
 	network, _, err := api.Network.GetByName(t.Context(), "private")
@@ -310,7 +311,7 @@ func TestControlRefusesKeysItDoesNotKnow(t *testing.T) {
 func TestControlRefusesABalancerTypeThatExists(t *testing.T) {
 	t.Parallel()
 
-	url, api := controlled(t)
+	server, api := controlled(t)
 
 	var refused struct {
 		Error struct {
@@ -318,7 +319,7 @@ func TestControlRefusesABalancerTypeThatExists(t *testing.T) {
 		} `json:"error"`
 	}
 
-	assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+"/_fake/types", map[string]any{"name": "lb11", "maxTargets": 3}, &refused))
+	assert.Equal(t, http.StatusBadRequest, call(t, server, http.MethodPost, server.URL+"/_fake/types", map[string]any{"name": "lb11", "maxTargets": 3}, &refused))
 	assert.Equal(t, "invalid_input", refused.Error.Code)
 
 	all, err := api.LoadBalancerType.All(t.Context())
@@ -339,22 +340,22 @@ func TestControlRefusesABalancerTypeThatExists(t *testing.T) {
 func TestJournalAndAPIErrorsStayWholeJSONAfterARequestThatIsNotUTF8(t *testing.T) {
 	t.Parallel()
 
-	url, _ := controlled(t)
+	server, _ := controlled(t)
 
 	var seeded struct {
 		ID int64 `json:"id"`
 	}
-	require.Equal(t, http.StatusCreated, call(t, http.MethodPost, url+"/_fake/balancers", map[string]any{"name": "web"}, &seeded))
+	require.Equal(t, http.StatusCreated, call(t, server, http.MethodPost, server.URL+"/_fake/balancers", map[string]any{"name": "web"}, &seeded))
 
-	status, answer := raw(t, http.MethodPost, fmt.Sprintf("%s/load_balancers/%d/actions/%%FF", url, seeded.ID), "")
+	status, answer := raw(t, server, http.MethodPost, fmt.Sprintf("%s/load_balancers/%d/actions/%%FF", server.URL, seeded.ID), "")
 	assert.Equal(t, http.StatusNotFound, status)
 	assert.True(t, jsontext.Value(answer).IsValid(), "%q", answer)
 
-	status, _ = raw(t, http.MethodPost, url+"/load_balancers", "\xff")
+	status, _ = raw(t, server, http.MethodPost, server.URL+"/load_balancers", "\xff")
 	assert.Equal(t, http.StatusBadRequest, status)
 
 	var journal []fakehcloud.Request
-	require.Equal(t, http.StatusOK, call(t, http.MethodGet, url+"/_fake/journal", nil, &journal))
+	require.Equal(t, http.StatusOK, call(t, server, http.MethodGet, server.URL+"/_fake/journal", nil, &journal))
 	require.Len(t, journal, 2)
 	assert.Equal(t, fmt.Sprintf("/load_balancers/%d/actions/\uFFFD", seeded.ID), journal[0].Path)
 	assert.Equal(t, "\uFFFD", journal[1].Body)
@@ -363,20 +364,20 @@ func TestJournalAndAPIErrorsStayWholeJSONAfterARequestThatIsNotUTF8(t *testing.T
 func TestControlWritesEmptyListsAndMapsAsTheAPIDoes(t *testing.T) {
 	t.Parallel()
 
-	url, _ := controlled(t)
+	server, _ := controlled(t)
 
 	var seeded struct {
 		ID int64 `json:"id"`
 	}
-	require.Equal(t, http.StatusCreated, call(t, http.MethodPost, url+"/_fake/balancers", map[string]any{"name": "web"}, &seeded))
-	require.Equal(t, http.StatusCreated, call(t, http.MethodPost, url+"/_fake/networks", map[string]any{"name": "private"}, nil))
+	require.Equal(t, http.StatusCreated, call(t, server, http.MethodPost, server.URL+"/_fake/balancers", map[string]any{"name": "web"}, &seeded))
+	require.Equal(t, http.StatusCreated, call(t, server, http.MethodPost, server.URL+"/_fake/networks", map[string]any{"name": "private"}, nil))
 
-	_, balancer := raw(t, http.MethodGet, fmt.Sprintf("%s/load_balancers/%d", url, seeded.ID), "")
+	_, balancer := raw(t, server, http.MethodGet, fmt.Sprintf("%s/load_balancers/%d", server.URL, seeded.ID), "")
 	for _, field := range []string{`"targets":[]`, `"services":[]`, `"private_net":[]`} {
 		assert.Contains(t, string(balancer), field)
 	}
 
-	_, networks := raw(t, http.MethodGet, url+"/networks?name=private", "")
+	_, networks := raw(t, server, http.MethodGet, server.URL+"/networks?name=private", "")
 	for _, field := range []string{`"labels":{}`, `"routes":[]`, `"servers":[]`} {
 		assert.Contains(t, string(networks), field)
 	}
@@ -403,12 +404,12 @@ func TestFaultSpecKeepsTheFaultItReturned(t *testing.T) {
 func TestControlRefusesASeedThatReplacesABalancerOrNamesNoType(t *testing.T) {
 	t.Parallel()
 
-	url, api := controlled(t)
+	server, api := controlled(t)
 
 	var seeded struct {
 		ID int64 `json:"id"`
 	}
-	require.Equal(t, http.StatusCreated, call(t, http.MethodPost, url+"/_fake/balancers", map[string]any{"name": "first"}, &seeded))
+	require.Equal(t, http.StatusCreated, call(t, server, http.MethodPost, server.URL+"/_fake/balancers", map[string]any{"name": "first"}, &seeded))
 
 	for _, refused := range []struct {
 		path string
@@ -424,7 +425,7 @@ func TestControlRefusesASeedThatReplacesABalancerOrNamesNoType(t *testing.T) {
 			} `json:"error"`
 		}
 
-		assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+refused.path, refused.body, &answer), "%v", refused)
+		assert.Equal(t, http.StatusBadRequest, call(t, server, http.MethodPost, server.URL+refused.path, refused.body, &answer), "%v", refused)
 		assert.Equal(t, "invalid_input", answer.Error.Code, "%v", refused)
 	}
 
@@ -440,7 +441,7 @@ func TestControlRefusesASeedThatReplacesABalancerOrNamesNoType(t *testing.T) {
 func TestControlRefusesANetworkWithoutAName(t *testing.T) {
 	t.Parallel()
 
-	url, api := controlled(t)
+	server, api := controlled(t)
 
 	var refused struct {
 		Error struct {
@@ -448,7 +449,7 @@ func TestControlRefusesANetworkWithoutAName(t *testing.T) {
 		} `json:"error"`
 	}
 
-	assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+"/_fake/networks", map[string]any{"name": ""}, &refused))
+	assert.Equal(t, http.StatusBadRequest, call(t, server, http.MethodPost, server.URL+"/_fake/networks", map[string]any{"name": ""}, &refused))
 	assert.Equal(t, "invalid_input", refused.Error.Code)
 
 	networks, err := api.Network.All(t.Context())
@@ -459,12 +460,12 @@ func TestControlRefusesANetworkWithoutAName(t *testing.T) {
 func TestControlSeedsAPrimaryIPWithItsLocationAssigneeAutoDeleteAndBlock(t *testing.T) {
 	t.Parallel()
 
-	url, api := controlled(t)
+	server, api := controlled(t)
 
 	var seeded struct {
 		ID int64 `json:"id"`
 	}
-	require.Equal(t, http.StatusCreated, call(t, http.MethodPost, url+"/_fake/primary_ips", map[string]any{
+	require.Equal(t, http.StatusCreated, call(t, server, http.MethodPost, server.URL+"/_fake/primary_ips", map[string]any{
 		"name": "edge-v4", "type": "ipv4", "location": map[string]any{"name": "fsn1"},
 		"assignee_id": 42, "assignee_type": "load_balancer", "auto_delete": true, "blocked": true,
 	}, &seeded))
@@ -478,19 +479,19 @@ func TestControlSeedsAPrimaryIPWithItsLocationAssigneeAutoDeleteAndBlock(t *test
 	assert.True(t, primary.AutoDelete)
 	assert.True(t, primary.Blocked)
 
-	assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+"/_fake/primary_ips", map[string]any{"id": seeded.ID}, nil),
+	assert.Equal(t, http.StatusBadRequest, call(t, server, http.MethodPost, server.URL+"/_fake/primary_ips", map[string]any{"id": seeded.ID}, nil),
 		"a seed under a taken ID")
 }
 
 func TestControlSeedsAnUploadedCertificateAndListsTheCertificates(t *testing.T) {
 	t.Parallel()
 
-	url, api := controlled(t)
+	server, api := controlled(t)
 
 	var seeded struct {
 		ID int64 `json:"id"`
 	}
-	require.Equal(t, http.StatusCreated, call(t, http.MethodPost, url+"/_fake/certificates", map[string]any{
+	require.Equal(t, http.StatusCreated, call(t, server, http.MethodPost, server.URL+"/_fake/certificates", map[string]any{
 		"name": "web-cert", "type": "uploaded", "domain_names": []string{"web.example.com"},
 	}, &seeded))
 
@@ -501,31 +502,31 @@ func TestControlSeedsAnUploadedCertificateAndListsTheCertificates(t *testing.T) 
 	assert.Equal(t, hcloud.CertificateTypeUploaded, certificate.Type)
 
 	var listed []map[string]any
-	require.Equal(t, http.StatusOK, call(t, http.MethodGet, url+"/_fake/certificates", nil, &listed))
+	require.Equal(t, http.StatusOK, call(t, server, http.MethodGet, server.URL+"/_fake/certificates", nil, &listed))
 	require.Len(t, listed, 1)
 	assert.Equal(t, "web-cert", listed[0]["name"])
 	assert.Contains(t, listed[0], "used_by")
 
-	assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+"/_fake/certificates", map[string]any{"id": seeded.ID}, nil),
+	assert.Equal(t, http.StatusBadRequest, call(t, server, http.MethodPost, server.URL+"/_fake/certificates", map[string]any{"id": seeded.ID}, nil),
 		"a seed under a taken ID")
 }
 
 func TestControlSetsTheIssuanceOfAManagedCertificateWithItsReason(t *testing.T) {
 	t.Parallel()
 
-	url, api := controlled(t)
+	server, api := controlled(t)
 
 	var seeded struct {
 		ID int64 `json:"id"`
 	}
-	require.Equal(t, http.StatusCreated, call(t, http.MethodPost, url+"/_fake/certificates", map[string]any{
+	require.Equal(t, http.StatusCreated, call(t, server, http.MethodPost, server.URL+"/_fake/certificates", map[string]any{
 		"name": "web.shop-cert", "type": "managed", "domain_names": []string{"web.example.com"},
 		"status": map[string]any{"issuance": "pending"},
 	}, &seeded))
 
-	issuance := fmt.Sprintf("%s/_fake/certificates/%d/issuance", url, seeded.ID)
+	issuance := fmt.Sprintf("%s/_fake/certificates/%d/issuance", server.URL, seeded.ID)
 
-	require.Equal(t, http.StatusNoContent, call(t, http.MethodPost, issuance, map[string]any{"status": "failed", "reason": "no DNS record"}, nil))
+	require.Equal(t, http.StatusNoContent, call(t, server, http.MethodPost, issuance, map[string]any{"status": "failed", "reason": "no DNS record"}, nil))
 
 	certificate, _, err := api.Certificate.GetByID(t.Context(), seeded.ID)
 	require.NoError(t, err)
@@ -534,7 +535,7 @@ func TestControlSetsTheIssuanceOfAManagedCertificateWithItsReason(t *testing.T) 
 	require.NotNil(t, certificate.Status.Error)
 	assert.Equal(t, "no DNS record", certificate.Status.Error.Message)
 
-	require.Equal(t, http.StatusNoContent, call(t, http.MethodPost, issuance, map[string]any{"status": "completed", "reason": "stale"}, nil))
+	require.Equal(t, http.StatusNoContent, call(t, server, http.MethodPost, issuance, map[string]any{"status": "completed", "reason": "stale"}, nil))
 
 	certificate, _, err = api.Certificate.GetByID(t.Context(), seeded.ID)
 	require.NoError(t, err)
@@ -545,13 +546,13 @@ func TestControlSetsTheIssuanceOfAManagedCertificateWithItsReason(t *testing.T) 
 		"unknown status": {"status": "almost"},
 		"unknown key":    {"status": "pending", "why": "typo"},
 	} {
-		assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, issuance, body, nil), name)
+		assert.Equal(t, http.StatusBadRequest, call(t, server, http.MethodPost, issuance, body, nil), name)
 	}
 
-	assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+"/_fake/certificates/999/issuance",
+	assert.Equal(t, http.StatusBadRequest, call(t, server, http.MethodPost, server.URL+"/_fake/certificates/999/issuance",
 		map[string]any{"status": "completed"}, nil), "a certificate that does not exist")
 	var refused schema.ErrorResponse
-	assert.Equal(t, http.StatusBadRequest, call(t, http.MethodPost, url+"/_fake/certificates/web/issuance",
+	assert.Equal(t, http.StatusBadRequest, call(t, server, http.MethodPost, server.URL+"/_fake/certificates/web/issuance",
 		map[string]any{"status": "completed"}, &refused), "an ID that is not a number")
 	assert.Contains(t, refused.Error.Message, `"web"`, "the refusal names the ID it could not read")
 }
