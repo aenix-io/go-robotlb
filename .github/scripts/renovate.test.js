@@ -56,15 +56,14 @@ function versionPinsInLines(file, lines) {
     if (trimmed.startsWith('#')) {
       continue;
     }
-    const versionInput = /(?:^|[^A-Za-z0-9_-])version\s*:\s*/.exec(trimmed);
-    if (versionInput) {
+    for (const versionInput of trimmed.matchAll(/(?:^|[^A-Za-z0-9_$])([a-z][a-z0-9]*(?:[-_][a-z0-9]+)*[-_]version|version)\s*:\s*/g)) {
       const start = versionInput.index + versionInput[0].length;
       const remainder = trimmed.slice(start);
       const span = literalSpan(trimmed, start);
       const literal = span ? trimmed.slice(span[0], span[1]) : remainder;
       if (remainder.trim() && !literal.includes('$')) {
         found.push({
-          file, line, previousLine, number: index + 1, kind: 'version input', name: 'version',
+          file, line, previousLine, number: index + 1, kind: 'version input', name: versionInput[1],
           valueStart: span ? span[0] + contentOffset : null,
           valueEnd: span ? span[1] + contentOffset : null,
         });
@@ -126,14 +125,13 @@ function trackedPin(pin) {
   const lineOffset = pin.previousLine.length + 1;
   return (config.customManagers || []).some((manager) =>
     manager.managerFilePatterns.some((pattern) => filePattern(pattern).test(pin.file)) &&
-    manager.matchStrings.some((source) => {
-      const match = new RegExp(source, 'd').exec(input);
-      if (match === null || !match.indices?.groups?.currentValue) {
+    manager.matchStrings.some((source) => [...input.matchAll(new RegExp(source, 'dg'))].some((match) => {
+      if (!match.indices?.groups?.currentValue) {
         return false;
       }
       const [start, end] = match.indices.groups.currentValue;
       return start - lineOffset >= pin.valueStart && end - lineOffset <= pin.valueEnd;
-    }));
+    })));
 }
 
 for (const [key, datasource] of [['python-version', 'python-version'], ['go-version', 'golang-version']]) {
@@ -195,17 +193,71 @@ test('scanner finds version and image pins by variable name', () => {
     'echo "${KIND_VERSION}"',
     'custom KIND_VERSION "${KIND_VERSION}"',
     '# FOO_VERSION="v1.0.0"',
+    'echo "$version: done"',
+    "  foo.version: '1.0'",
   ];
   const pins = versionPinsInLines('.github/workflows/synthetic.yaml', lines);
   const names = pins.map((pin) => pin.name);
-  assert.deepEqual(names, ['K8S_VERSION', 'KIND_VERSION', 'SHELLCHECK_IMAGE', 'KIND_VERSION', 'K8S_VERSION', 'K8S_VERSION', 'KIND_VERSION', 'K8S_VERSION', 'version']);
+  assert.deepEqual(names, ['K8S_VERSION', 'KIND_VERSION', 'SHELLCHECK_IMAGE', 'KIND_VERSION', 'K8S_VERSION', 'K8S_VERSION', 'KIND_VERSION', 'K8S_VERSION', 'version', 'version']);
   assert.ok(!trackedPin(pins.find((pin) => pin.name === 'K8S_VERSION' && pin.valueStart === null)));
+});
+
+test('named version inputs are tracked or fail closed', () => {
+  const file = '.github/workflows/pr.yaml';
+  const pins = versionPinsInLines(file, [
+    "  go-version: '1.27.5'",
+    "  python-version: '3.15.3'",
+    '  # renovate: datasource=github-releases depName=nodejs/node',
+    "  node-version: '20.0.0'",
+    "  node-version: '20.0.0'",
+    '  kubectl-version: v1.30.0',
+    '  # renovate: datasource=github-releases depName=kubernetes/kubernetes',
+    '  kubectl-version: v1.30.0',
+    "with: { python-version: '3.15.3', version: '0.9.0' }",
+    "  go-version: '1.26.0'",
+    "  go-version: '1.27.5'",
+    "  python-version: '3.14.0'",
+    "  python-version: '3.15.3'",
+    '  kubectl_version: v1.30.0',
+    '  # renovate: datasource=github-releases depName=kubernetes/kubernetes',
+    '  kubectl_version: v1.30.0',
+    '  node-version: ${{ inputs.node-version }}',
+  ]);
+  assert.deepEqual(pins.map((pin) => pin.name), ['go-version', 'python-version', 'node-version', 'node-version', 'kubectl-version', 'kubectl-version', 'python-version', 'version', 'go-version', 'go-version', 'python-version', 'python-version', 'kubectl_version', 'kubectl_version']);
+  assert.ok(trackedPin(pins[0]));
+  assert.ok(trackedPin(pins[1]));
+  assert.ok(trackedPin(pins[2]));
+  assert.ok(!trackedPin(pins[3]));
+  assert.ok(!trackedPin(pins[4]));
+  assert.ok(trackedPin(pins[5]));
+  assert.ok(trackedPin(pins[6]));
+  assert.ok(!trackedPin(pins[7]));
+  assert.ok(trackedPin(pins[8]));
+  assert.ok(trackedPin(pins[9]));
+  assert.ok(trackedPin(pins[10]));
+  assert.ok(trackedPin(pins[11]));
+  assert.ok(!trackedPin(pins[12]));
+  assert.ok(trackedPin(pins[13]));
+});
+
+test('suffixed version keys never borrow Go or Python managers', () => {
+  const pins = versionPinsInLines('.github/workflows/pr.yaml', [
+    "  hugo-version: '0.120.0'",
+    "  django-version: '5.1.0'",
+    "  cpython-version: '3.12.0'",
+  ]);
+  assert.deepEqual(pins.map((pin) => pin.name), ['hugo-version', 'django-version', 'cpython-version']);
+  assert.ok(!trackedPin(pins[0]));
+  assert.ok(!trackedPin(pins[1]));
+  assert.ok(!trackedPin(pins[2]));
 });
 
 test('trackedPin matches only the named pin on its own line', () => {
   const file = '.github/workflows/pr.yaml';
-  const setupUv = versionPinsInLines(file, ["python-version: '3.15.3'", "version: '0.9.0'"])[0];
-  assert.ok(!trackedPin(setupUv));
+  const setupUvPins = versionPinsInLines(file, ["python-version: '3.15.3'", "version: '0.9.0'"]);
+  assert.equal(setupUvPins.length, 2);
+  assert.ok(trackedPin(setupUvPins.find((pin) => pin.name === 'python-version')));
+  assert.ok(!trackedPin(setupUvPins.find((pin) => pin.name === 'version')));
   const singleQuoted = versionPinsInLines(file, ['# renovate: datasource=github-releases depName=golangci/golangci-lint', "  version: 'v2.15.0'"])[0];
   assert.ok(trackedPin(singleQuoted));
   const doubleQuoted = versionPinsInLines(file, ['# renovate: datasource=github-releases depName=golangci/golangci-lint', '  version: "v2.15.0"'])[0];
