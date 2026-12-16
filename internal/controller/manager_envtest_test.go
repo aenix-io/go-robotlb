@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -20,10 +22,19 @@ import (
 	"github.com/aenix-io/go-robotlb/test/fakehcloud"
 )
 
-// Run registers its controller under a name a process takes once, so one
-// test covers everything Run itself sets up.
+// Run registers its controller name in process-global state, so each
+// invocation runs in a fresh process.
 func TestRunAnswersProbesAndNamesItsBuildVersionToHetzner(t *testing.T) {
 	t.Parallel()
+
+	if os.Getenv(runTestHelperEnv) != "1" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), runTestHelperEnv+"=1")
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(output))
+
+		return
+	}
 
 	env := &envtest.Environment{}
 	restConfig, err := env.Start()
