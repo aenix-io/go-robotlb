@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -163,6 +165,280 @@ func TestReleaseRetriedAfterAFailedFinalizerPatchCountsTheServiceOnce(t *testing
 	assert.Equal(t, 1.0, gauges(t, registry)["robotlb_balancers_managed"])
 }
 
+// statusConflicts reads robotlb_services_status_conflicts and fails the test
+// when the registry does not export it.
+func statusConflicts(t *testing.T, registry *prometheus.Registry) float64 {
+	t.Helper()
+
+	values := gauges(t, registry)
+	require.Contains(t, values, "robotlb_services_status_conflicts")
+
+	return values["robotlb_services_status_conflicts"]
+}
+
+func TestSoleStatusConflictsCountInTheGaugeUntilASuccess(t *testing.T) {
+	t.Parallel()
+
+	conflict := true
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withStatusConflicts(&conflict))
+	registry := prometheus.NewRegistry()
+	h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+
+	for range 2 {
+		_, err := h.run(t, "web")
+		require.NoError(t, err)
+	}
+
+	assert.Equal(t, 1.0, statusConflicts(t, registry), "a service with repeated conflicts counts once")
+
+	conflict = false
+	h.balancers.err = errors.New("hetzner cloud is down")
+	_, err := h.run(t, "web")
+	require.Error(t, err)
+	assert.Equal(t, 1.0, statusConflicts(t, registry), "an unrelated failure cleared the gauge")
+
+	h.balancers.err = nil
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	assert.Zero(t, statusConflicts(t, registry), "a successful reconcile left the service counted")
+}
+
+func TestPausedServiceKeepsItsStatusConflictCounted(t *testing.T) {
+	t.Parallel()
+
+	conflict := false
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withStatusConflicts(&conflict))
+	registry := prometheus.NewRegistry()
+	h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+
+	// A running Service with a finalizer and a published address, so the
+	// paused reconcile below gets past the checks of the paused gauge.
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	require.NotEmpty(t, h.service(t, "web").Status.LoadBalancer.Ingress)
+
+	svc := h.service(t, "web")
+	svc.Annotations = map[string]string{annotations.Algorithm: "least-connections"}
+	require.NoError(t, h.client.Update(t.Context(), svc))
+	h.balancers.result.Balancer.IPv4 = "198.51.100.8"
+	conflict = true
+
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	require.Equal(t, 1.0, statusConflicts(t, registry))
+
+	svc = h.service(t, "web")
+	svc.Annotations[annotations.Paused] = "true"
+	require.NoError(t, h.client.Update(t.Context(), svc))
+
+	calls := len(h.balancers.Calls())
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	require.Len(t, h.balancers.Calls(), calls, "the paused service was reconciled")
+	assert.Equal(t, 1.0, statusConflicts(t, registry), "the pause cleared the gauge")
+}
+
+// Only a successful reconcile and forgetting the service clear the status
+// conflict gauge; every other way out of a reconcile leaves it counted.
+func TestCountedServiceStaysCountedOnEveryOtherExit(t *testing.T) {
+	t.Parallel()
+
+	pause := func(t *testing.T, h *harness, _ *bool) {
+		t.Helper()
+
+		svc := h.service(t, "web")
+		svc.Annotations[annotations.Paused] = "true"
+		require.NoError(t, h.client.Update(t.Context(), svc))
+
+		calls := len(h.balancers.Calls())
+		_, err := h.run(t, "web")
+		require.NoError(t, err)
+		require.Len(t, h.balancers.Calls(), calls, "the paused service was reconciled")
+	}
+
+	for name, test := range map[string]struct {
+		restart bool
+		exit    func(t *testing.T, h *harness, conflict *bool)
+	}{
+		"rate-limited reconcile": {exit: func(t *testing.T, h *harness, conflict *bool) {
+			t.Helper()
+
+			*conflict = false
+			h.balancers.err = hetzner.NewRateLimitedError(time.Minute)
+			result, err := h.run(t, "web")
+			require.NoError(t, err)
+			require.Positive(t, result.RequeueAfter, "the rate-limit pause was not taken")
+		}},
+		"unrelated failure": {exit: func(t *testing.T, h *harness, conflict *bool) {
+			t.Helper()
+
+			*conflict = false
+			h.balancers.err = errors.New("hetzner cloud is down")
+			_, err := h.run(t, "web")
+			require.Error(t, err)
+		}},
+		"conflict on another write": {exit: func(t *testing.T, h *harness, _ *bool) {
+			t.Helper()
+
+			// A release whose status clear gets a conflict takes the quick
+			// retry and never reaches its Hetzner deletes.
+			svc := h.service(t, "web")
+			svc.Spec.Type = corev1.ServiceTypeClusterIP
+			svc.Spec.LoadBalancerClass = nil
+			require.NoError(t, h.client.Update(t.Context(), svc))
+			h.balancers.addresses = []string{balancer.IPv4}
+
+			result, err := h.run(t, "web")
+			require.NoError(t, err)
+			require.Equal(t, time.Second, result.RequeueAfter, "the status clear got no conflict")
+			require.Empty(t, h.balancers.releases, "the release went through")
+		}},
+		"pause of a known service":                 {exit: pause},
+		"pause of a service unknown after restart": {restart: true, exit: pause},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			conflict := false
+			h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withStatusConflicts(&conflict))
+			registry := prometheus.NewRegistry()
+			h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+
+			_, err := h.run(t, "web")
+			require.NoError(t, err)
+			require.NotEmpty(t, h.service(t, "web").Status.LoadBalancer.Ingress)
+
+			if test.restart {
+				registry = prometheus.NewRegistry()
+				h.restart(controller.NewServiceMetrics(registry))
+			}
+
+			svc := h.service(t, "web")
+			svc.Annotations = map[string]string{annotations.Algorithm: "least-connections"}
+			require.NoError(t, h.client.Update(t.Context(), svc))
+			h.balancers.result.Balancer.IPv4 = "198.51.100.8"
+			conflict = true
+
+			_, err = h.run(t, "web")
+			require.NoError(t, err)
+			require.Equal(t, 1.0, statusConflicts(t, registry), "the sole status conflict was not counted")
+
+			test.exit(t, h, &conflict)
+			assert.Equal(t, 1.0, statusConflicts(t, registry), "this exit cleared the gauge")
+		})
+	}
+}
+
+func TestOtherWriteConflictsAreNotCounted(t *testing.T) {
+	t.Parallel()
+
+	conflict := func(name string) error {
+		return apierrors.NewConflict(schema.GroupResource{Resource: "services"}, name, nil)
+	}
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"), lbService("api"))), withInterceptor(interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if obj.GetName() == "api" {
+				return conflict(obj.GetName())
+			}
+
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if obj.GetName() == "web" {
+				return conflict(obj.GetName())
+			}
+
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		},
+	}))
+	registry := prometheus.NewRegistry()
+	h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	require.Equal(t, 1.0, statusConflicts(t, registry), "the sole status conflict of web was not counted")
+
+	result, err := h.run(t, "api")
+	require.NoError(t, err)
+	require.Equal(t, time.Second, result.RequeueAfter, "the finalizer patch of api got no conflict")
+	assert.Equal(t, 1.0, statusConflicts(t, registry), "the finalizer conflict of api was counted")
+}
+
+func TestStatusConflictInARateLimitedOrJoinedFailureIsNotCounted(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		failure    error
+		returnsErr bool
+	}{
+		"rate limited":   {failure: hetzner.NewRateLimitedError(time.Minute)},
+		"joined failure": {failure: errors.New("hetzner cloud is down"), returnsErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			conflict := true
+			h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"), lbService("api"))), withStatusConflicts(&conflict))
+			registry := prometheus.NewRegistry()
+			h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+
+			_, err := h.run(t, "web")
+			require.NoError(t, err)
+			require.Equal(t, 1.0, statusConflicts(t, registry), "the sole conflict of web was not counted")
+
+			h.balancers.err = test.failure
+			result, err := h.run(t, "api")
+			if test.returnsErr {
+				require.Error(t, err, "the joined failure was not returned")
+			} else {
+				require.NoError(t, err)
+				require.Positive(t, result.RequeueAfter, "the rate-limit pause was not taken")
+			}
+
+			event := requireEvents(t, h, controller.ReasonSyncFailed, 1)[0]
+			require.Contains(t, event.Note, "failed to write the service status", "the status write got no conflict")
+			assert.Equal(t, 1.0, statusConflicts(t, registry), "the conflict of api was counted")
+		})
+	}
+}
+
+func TestReleaseAndNameCleanupClearTheStatusConflictGauge(t *testing.T) {
+	t.Parallel()
+
+	removals := map[string]func(*testing.T, *harness, *corev1.Service){
+		"completed release": func(t *testing.T, h *harness, svc *corev1.Service) {
+			t.Helper()
+			require.NoError(t, h.client.Delete(t.Context(), svc))
+		},
+		"forgotten by name": func(t *testing.T, h *harness, svc *corev1.Service) {
+			t.Helper()
+			svc.Finalizers = nil
+			require.NoError(t, h.client.Update(t.Context(), svc))
+			require.NoError(t, h.client.Delete(t.Context(), svc))
+		},
+	}
+
+	for name, remove := range removals {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			conflict := true
+			h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withStatusConflicts(&conflict))
+			registry := prometheus.NewRegistry()
+			h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+
+			_, err := h.run(t, "web")
+			require.NoError(t, err)
+			require.Equal(t, 1.0, statusConflicts(t, registry))
+
+			remove(t, h, h.service(t, "web"))
+			_, err = h.run(t, "web")
+			require.NoError(t, err)
+			assert.Zero(t, statusConflicts(t, registry))
+		})
+	}
+}
+
 // gauges reads the service gauges of registry.
 func gauges(t *testing.T, registry *prometheus.Registry) map[string]float64 {
 	t.Helper()
@@ -309,11 +585,12 @@ func TestServiceWithoutFinalizerForgetsStateByName(t *testing.T) {
 			assert.Zero(t, h.reconcile.HistoryCount(), "the history survived")
 			assert.Zero(t, h.reconcile.NameCount(), "the name index survived")
 			assert.Equal(t, map[string]float64{
-				"robotlb_balancers_managed":        0,
-				"robotlb_services_targets_missing": 0,
-				"robotlb_targets_dropped":          0,
-				"robotlb_certificates_pending":     0,
-				"robotlb_certificates_failed":      0,
+				"robotlb_balancers_managed":         0,
+				"robotlb_services_targets_missing":  0,
+				"robotlb_targets_dropped":           0,
+				"robotlb_certificates_pending":      0,
+				"robotlb_certificates_failed":       0,
+				"robotlb_services_status_conflicts": 0,
 			}, gauges(t, registry))
 		})
 	}
@@ -353,11 +630,12 @@ func TestRecreatedServiceReplacesStateOfPreviousUID(t *testing.T) {
 	assert.Equal(t, 1, h.reconcile.HistoryCount(), "the previous UID kept its history")
 	assert.Equal(t, 1, h.reconcile.NameCount(), "the new UID is not indexed by name")
 	assert.Equal(t, map[string]float64{
-		"robotlb_balancers_managed":        1,
-		"robotlb_services_targets_missing": 1,
-		"robotlb_targets_dropped":          3,
-		"robotlb_certificates_pending":     0,
-		"robotlb_certificates_failed":      0,
+		"robotlb_balancers_managed":         1,
+		"robotlb_services_targets_missing":  1,
+		"robotlb_targets_dropped":           3,
+		"robotlb_certificates_pending":      0,
+		"robotlb_certificates_failed":       0,
+		"robotlb_services_status_conflicts": 0,
 	}, gauges(t, registry))
 }
 
@@ -385,11 +663,12 @@ func TestServiceGaugesFollowTheReconciledServices(t *testing.T) {
 	require.Error(t, err)
 
 	assert.Equal(t, map[string]float64{
-		"robotlb_balancers_managed":        2,
-		"robotlb_services_targets_missing": 1,
-		"robotlb_targets_dropped":          4,
-		"robotlb_certificates_pending":     1,
-		"robotlb_certificates_failed":      1,
+		"robotlb_balancers_managed":         2,
+		"robotlb_services_targets_missing":  1,
+		"robotlb_targets_dropped":           4,
+		"robotlb_certificates_pending":      1,
+		"robotlb_certificates_failed":       1,
+		"robotlb_services_status_conflicts": 0,
 	}, gauges(t, registry))
 
 	// The same service reconciled again replaces what it counted.
@@ -399,11 +678,12 @@ func TestServiceGaugesFollowTheReconciledServices(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, map[string]float64{
-		"robotlb_balancers_managed":        2,
-		"robotlb_services_targets_missing": 0,
-		"robotlb_targets_dropped":          1,
-		"robotlb_certificates_pending":     0,
-		"robotlb_certificates_failed":      1,
+		"robotlb_balancers_managed":         2,
+		"robotlb_services_targets_missing":  0,
+		"robotlb_targets_dropped":           1,
+		"robotlb_certificates_pending":      0,
+		"robotlb_certificates_failed":       1,
+		"robotlb_services_status_conflicts": 0,
 	}, gauges(t, registry))
 
 	// A reconcile the memo skips leaves the gauges as they were.
@@ -420,11 +700,12 @@ func TestServiceGaugesFollowTheReconciledServices(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, map[string]float64{
-		"robotlb_balancers_managed":        1,
-		"robotlb_services_targets_missing": 0,
-		"robotlb_targets_dropped":          0,
-		"robotlb_certificates_pending":     0,
-		"robotlb_certificates_failed":      0,
+		"robotlb_balancers_managed":         1,
+		"robotlb_services_targets_missing":  0,
+		"robotlb_targets_dropped":           0,
+		"robotlb_certificates_pending":      0,
+		"robotlb_certificates_failed":       0,
+		"robotlb_services_status_conflicts": 0,
 	}, gauges(t, registry), "a released service still counts")
 }
 
@@ -696,11 +977,12 @@ func TestPausedServiceGaugesAfterRestartFollowPublishedAddress(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, h.balancers.Calls())
 			assert.Equal(t, map[string]float64{
-				"robotlb_balancers_managed":        test.managed,
-				"robotlb_services_targets_missing": 0,
-				"robotlb_targets_dropped":          0,
-				"robotlb_certificates_pending":     0,
-				"robotlb_certificates_failed":      0,
+				"robotlb_balancers_managed":         test.managed,
+				"robotlb_services_targets_missing":  0,
+				"robotlb_targets_dropped":           0,
+				"robotlb_certificates_pending":      0,
+				"robotlb_certificates_failed":       0,
+				"robotlb_services_status_conflicts": 0,
 			}, gauges(t, registry))
 
 			if test.managed == 0 {
@@ -715,11 +997,12 @@ func TestPausedServiceGaugesAfterRestartFollowPublishedAddress(t *testing.T) {
 			_, err = h.run(t, "web")
 			require.NoError(t, err)
 			assert.Equal(t, map[string]float64{
-				"robotlb_balancers_managed":        0,
-				"robotlb_services_targets_missing": 0,
-				"robotlb_targets_dropped":          0,
-				"robotlb_certificates_pending":     0,
-				"robotlb_certificates_failed":      0,
+				"robotlb_balancers_managed":         0,
+				"robotlb_services_targets_missing":  0,
+				"robotlb_targets_dropped":           0,
+				"robotlb_certificates_pending":      0,
+				"robotlb_certificates_failed":       0,
+				"robotlb_services_status_conflicts": 0,
 			}, gauges(t, registry), "the released paused Service still counts")
 		})
 	}
