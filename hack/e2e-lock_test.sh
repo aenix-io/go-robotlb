@@ -185,8 +185,21 @@ printf 'delete:start\n' >> "${STATE}/events"
 printf 'delete:end\n' >> "${STATE}/events"
 EOF
   chmod +x "${state}/kind"
+  # Teardown also removes the cluster's kubeconfig and images; the scratch
+  # E2E_KUBECONFIG below and this stand-in keep the case away from the
+  # developer's real ones.
+  mkdir -p "${state}/dockerbin"
+  cat > "${state}/dockerbin/docker" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1 $2" == "image rm" ]]; then
+  printf 'rm:%s\n' "$3" >> "${STATE}/events"
+fi
+EOF
+  chmod +x "${state}/dockerbin/docker"
   rm -f "${state}/first.started" "${state}/delete.started" "${state}/release-first"
   : > "${state}/events"
+  : > "${state}/kubeconfig"
   run_target first &
   first_pid=$!
   if ! wait_for "${state}/first.started"; then
@@ -196,9 +209,9 @@ EOF
     wait "${first_pid}" || true
     return
   fi
-  HOME="${home}" STATE="${state}" \
-    make --no-print-directory --directory "${repo_dir}" e2e-down BIN_DIR="${state}" E2E_CLUSTER=robotlb-e2e E2E_LOCK="${lock}" \
-    > "${state}/down.output" 2>&1 &
+  HOME="${home}" STATE="${state}" PATH="${state}/dockerbin:${PATH}" \
+    make --no-print-directory --directory "${repo_dir}" e2e-down BIN_DIR="${state}" E2E_CLUSTER=robotlb-e2e E2E_TAG=robotlb-e2e \
+    E2E_KUBECONFIG="${state}/kubeconfig" E2E_LOCK="${lock}" > "${state}/down.output" 2>&1 &
   down_pid=$!
   for _ in {1..25}; do
     [[ -e "${state}/delete.started" ]] && break
@@ -217,8 +230,12 @@ EOF
     echo "FAIL - e2e-down waits for the run: teardown failed"
     fail=1
   fi
-  if [[ "$(cat "${state}/events")" != $'first:start\nfirst:end\ndelete:start\ndelete:end' ]]; then
+  if [[ "$(cat "${state}/events")" != $'first:start\nfirst:end\ndelete:start\ndelete:end\nrm:robotlb:robotlb-e2e\nrm:fakehcloud:robotlb-e2e' ]]; then
     echo "FAIL - e2e-down waits for the run: unexpected events: $(cat "${state}/events")"
+    fail=1
+  fi
+  if [[ -e "${state}/kubeconfig" ]]; then
+    echo "FAIL - e2e-down waits for the run: teardown did not remove the scratch kubeconfig"
     fail=1
   fi
 }

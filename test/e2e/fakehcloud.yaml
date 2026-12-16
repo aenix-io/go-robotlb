@@ -26,6 +26,7 @@ spec:
     spec:
       containers:
         - name: fakehcloud
+          # make test-e2e replaces the tag with E2E_TAG before it applies this.
           image: fakehcloud:e2e
           imagePullPolicy: Never
           ports:

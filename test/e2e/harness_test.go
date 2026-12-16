@@ -52,6 +52,7 @@ const (
 var (
 	kubeconfig  string
 	kubeContext string
+	imageTag    string
 	kube        *kubernetes.Clientset
 	fake        control
 	// web is the HTTP client of every request to the fake; a hung
@@ -63,9 +64,10 @@ func TestMain(m *testing.M) {
 	kubeconfig = os.Getenv("E2E_KUBECONFIG")
 	kubeContext = os.Getenv("E2E_CONTEXT")
 	fake = control{url: os.Getenv("E2E_FAKE_URL")}
+	imageTag = os.Getenv("E2E_IMAGE_TAG")
 
-	if kubeconfig == "" || kubeContext == "" || fake.url == "" {
-		slog.Error("E2E_KUBECONFIG, E2E_CONTEXT and E2E_FAKE_URL name the kind cluster and the fake; make test-e2e sets them")
+	if kubeconfig == "" || kubeContext == "" || fake.url == "" || imageTag == "" {
+		slog.Error("E2E_KUBECONFIG, E2E_CONTEXT, E2E_FAKE_URL and E2E_IMAGE_TAG name the kind cluster, the fake and the controller image; make test-e2e sets them")
 		os.Exit(1)
 	}
 
@@ -295,7 +297,6 @@ func install(t *testing.T, sets ...string) {
 
 	values := append([]string{
 		"image.repository=robotlb",
-		"image.tag=e2e",
 		"image.pullPolicy=Never",
 		"existingSecrets[0]=" + tokenSecret,
 		"envs.ROBOTLB_HCLOUD_ENDPOINT=" + endpoint,
@@ -311,8 +312,10 @@ func install(t *testing.T, sets ...string) {
 		}
 	})
 
+	// The tag follows the cluster name, and --set would read a name made of
+	// digits as a number, which the chart's schema rejects.
 	helm(t, "install", release, chart, "--namespace", releaseNamespace, "--wait", "--timeout", "3m",
-		"--set", strings.Join(values, ","))
+		"--set", strings.Join(values, ","), "--set-string", "image.tag="+imageTag)
 }
 
 // logState logs what a failed test needs: the controller's logs and the
