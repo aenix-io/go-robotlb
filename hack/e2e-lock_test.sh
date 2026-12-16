@@ -24,14 +24,17 @@ if [[ "${RUN_NAME}" == "first" ]]; then
   done
 fi
 printf '%s:end\n' "${RUN_NAME}" >> "${STATE}/events"
+if [[ "${RUN_NAME}" == "deadline-success" ]]; then
+  exit 0
+fi
 exit "${SUBMAKE_STATUS:-0}"
 EOF
 chmod +x "${state}/submake"
 
 run_target() {
   local name="$1"
-  HOME="${home}" RUN_NAME="${name}" STATE="${state}" E2E_LOCK="${3:-${lock}}" SUBMAKE_STATUS="${2:-0}" \
-    make --no-print-directory --directory "${repo_dir}" test-e2e MAKE="${state}/submake" \
+  HOME="${home}" RUN_NAME="${name}" STATE="${state}" SUBMAKE_STATUS="${2:-0}" \
+    make --no-print-directory --directory "${repo_dir}" test-e2e MAKE="${state}/submake" E2E_LOCK="${3:-${lock}}" \
     > "${state}/${name}.output" 2>&1
 }
 
@@ -44,9 +47,9 @@ terminate_tree() {
 }
 
 run_target_with_deadline() {
-  local name="$1" status="${2:-0}" lock_path="${3:-${lock}}" pid watchdog
+  local name="$1" requested="${2:-0}" lock_path="${3:-${lock}}" pid watchdog returned=0
   rm -f "${state}/${name}.timed-out"
-  run_target "${name}" "${status}" "${lock_path}" &
+  run_target "${name}" "${requested}" "${lock_path}" &
   pid=$!
   (
     sleep 5
@@ -54,13 +57,13 @@ run_target_with_deadline() {
     terminate_tree "${pid}"
   ) &
   watchdog=$!
-  wait "${pid}" 2>/dev/null || status=$?
+  wait "${pid}" 2>/dev/null || returned=$?
   terminate_tree "${watchdog}"
   wait "${watchdog}" 2>/dev/null || true
   if [[ -e "${state}/${name}.timed-out" ]]; then
     return 124
   fi
-  return "${status}"
+  return "${returned}"
 }
 
 wait_for() {
@@ -178,6 +181,15 @@ check_failed_run_releases_the_lock() {
   fi
 }
 
+check_deadline_returns_success_not_requested_status() {
+  local status=0
+  run_target_with_deadline deadline-success 23 || status=$?
+  if [[ "${status}" -ne 0 ]]; then
+    echo "FAIL - a successful deadline run returns success: got requested status ${status}"
+    fail=1
+  fi
+}
+
 check_stale_lock_refuses_to_run() {
   : > "${state}/events"
   bash -c 'exit 0' &
@@ -244,7 +256,7 @@ set -euo pipefail
 output="$(/bin/cat "$@")"
 if [[ "${RACE_MODE}" == "cat" && "${1:-}" == "${LOCK_DIR}/pid" && ! -e "${STATE}/cat-read" ]]; then
   : > "${STATE}/cat-read"
-  while [[ -d "${LOCK_DIR}" ]]; do
+  while [[ -d "${LOCK_DIR}" ]] || kill -0 "${HOLDER_PID}" 2>/dev/null; do
     sleep 0.02
   done
 fi
@@ -278,9 +290,10 @@ EOF
     fail=1
     : > "${state}/release-holder"
     wait "${holder_pid}" || true
+    rm -f "${state}/bin/cat" "${state}/bin/mkdir"
     return
   fi
-  PATH="${state}/bin:${PATH}" STATE="${state}" LOCK_DIR="${lock}" RACE_MODE="${mode}" \
+  PATH="${state}/bin:${PATH}" STATE="${state}" LOCK_DIR="${lock}" RACE_MODE="${mode}" HOLDER_PID="${holder_pid}" \
     "${script_dir}/e2e-lock.sh" "${lock}" "${state}/command" waiter \
     > "${state}/waiter.output" 2>&1 &
   waiter_pid=$!
@@ -290,6 +303,7 @@ EOF
     : > "${state}/release-holder"
     wait "${holder_pid}" || true
     wait "${waiter_pid}" || true
+    rm -f "${state}/bin/cat" "${state}/bin/mkdir"
     return
   fi
   : > "${state}/release-holder"
@@ -303,6 +317,7 @@ EOF
     echo "FAIL - ${mode} release race: unexpected events: $(cat "${state}/events")"
     fail=1
   fi
+  rm -f "${state}/bin/cat" "${state}/bin/mkdir"
 }
 
 check_stale_check_ignores_a_normal_release() {
@@ -359,6 +374,7 @@ case "${1:-all}" in
     check_concurrent_runs_are_serialized
     check_signalled_run_keeps_lock_until_command_exits
     check_failed_run_releases_the_lock
+    check_deadline_returns_success_not_requested_status
     check_stale_lock_refuses_to_run
     check_missing_lock_parent_fails
     check_stale_check_ignores_a_normal_release
@@ -366,11 +382,11 @@ case "${1:-all}" in
     check_non_directory_lock_fails
     check_lock_without_owner_announces_path
     ;;
-  check_concurrent_runs_are_serialized | check_signalled_run_keeps_lock_until_command_exits | check_failed_run_releases_the_lock | check_stale_lock_refuses_to_run | check_missing_lock_parent_fails | check_stale_check_ignores_a_normal_release | check_mkdir_error_check_ignores_a_normal_release | check_non_directory_lock_fails | check_lock_without_owner_announces_path)
+  check_concurrent_runs_are_serialized | check_signalled_run_keeps_lock_until_command_exits | check_failed_run_releases_the_lock | check_deadline_returns_success_not_requested_status | check_stale_lock_refuses_to_run | check_missing_lock_parent_fails | check_stale_check_ignores_a_normal_release | check_mkdir_error_check_ignores_a_normal_release | check_non_directory_lock_fails | check_lock_without_owner_announces_path)
     "$1"
     ;;
   *)
-    echo "usage: $0 [all|check_concurrent_runs_are_serialized|check_signalled_run_keeps_lock_until_command_exits|check_failed_run_releases_the_lock|check_stale_lock_refuses_to_run|check_missing_lock_parent_fails|check_stale_check_ignores_a_normal_release|check_mkdir_error_check_ignores_a_normal_release|check_non_directory_lock_fails|check_lock_without_owner_announces_path]" >&2
+    echo "usage: $0 [all|check_concurrent_runs_are_serialized|check_signalled_run_keeps_lock_until_command_exits|check_failed_run_releases_the_lock|check_deadline_returns_success_not_requested_status|check_stale_lock_refuses_to_run|check_missing_lock_parent_fails|check_stale_check_ignores_a_normal_release|check_mkdir_error_check_ignores_a_normal_release|check_non_directory_lock_fails|check_lock_without_owner_announces_path]" >&2
     exit 2
     ;;
 esac
