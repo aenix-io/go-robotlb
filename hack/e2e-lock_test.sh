@@ -156,6 +156,54 @@ exercise_concurrent_run() {
   fi
 }
 
+check_e2e_down_waits_for_the_run() {
+  local first_pid down_pid
+  cat > "${state}/kind" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'delete:start\n' >> "${STATE}/events"
+: > "${STATE}/delete.started"
+printf 'delete:end\n' >> "${STATE}/events"
+EOF
+  chmod +x "${state}/kind"
+  rm -f "${state}/first.started" "${state}/delete.started" "${state}/release-first"
+  : > "${state}/events"
+  run_target first &
+  first_pid=$!
+  if ! wait_for "${state}/first.started"; then
+    echo "FAIL - e2e-down waits for the run: the first run did not start"
+    fail=1
+    : > "${state}/release-first"
+    wait "${first_pid}" || true
+    return
+  fi
+  HOME="${home}" STATE="${state}" \
+    make --no-print-directory --directory "${repo_dir}" e2e-down BIN_DIR="${state}" E2E_CLUSTER=robotlb-e2e E2E_LOCK="${lock}" \
+    > "${state}/down.output" 2>&1 &
+  down_pid=$!
+  for _ in {1..25}; do
+    [[ -e "${state}/delete.started" ]] && break
+    sleep 0.02
+  done
+  if [[ -e "${state}/delete.started" ]]; then
+    echo "FAIL - e2e-down waits for the run: deletion started while the run was active"
+    fail=1
+  fi
+  : > "${state}/release-first"
+  if ! wait "${first_pid}"; then
+    echo "FAIL - e2e-down waits for the run: the first run failed"
+    fail=1
+  fi
+  if ! wait "${down_pid}"; then
+    echo "FAIL - e2e-down waits for the run: teardown failed"
+    fail=1
+  fi
+  if [[ "$(cat "${state}/events")" != $'first:start\nfirst:end\ndelete:start\ndelete:end' ]]; then
+    echo "FAIL - e2e-down waits for the run: unexpected events: $(cat "${state}/events")"
+    fail=1
+  fi
+}
+
 check_concurrent_runs_are_serialized() {
   exercise_concurrent_run "" "concurrent runs are serialized"
 }
@@ -371,6 +419,7 @@ check_lock_without_owner_announces_path() {
 
 case "${1:-all}" in
   all)
+    check_e2e_down_waits_for_the_run
     check_concurrent_runs_are_serialized
     check_signalled_run_keeps_lock_until_command_exits
     check_failed_run_releases_the_lock
@@ -382,11 +431,11 @@ case "${1:-all}" in
     check_non_directory_lock_fails
     check_lock_without_owner_announces_path
     ;;
-  check_concurrent_runs_are_serialized | check_signalled_run_keeps_lock_until_command_exits | check_failed_run_releases_the_lock | check_deadline_returns_success_not_requested_status | check_stale_lock_refuses_to_run | check_missing_lock_parent_fails | check_stale_check_ignores_a_normal_release | check_mkdir_error_check_ignores_a_normal_release | check_non_directory_lock_fails | check_lock_without_owner_announces_path)
+  check_e2e_down_waits_for_the_run | check_concurrent_runs_are_serialized | check_signalled_run_keeps_lock_until_command_exits | check_failed_run_releases_the_lock | check_deadline_returns_success_not_requested_status | check_stale_lock_refuses_to_run | check_missing_lock_parent_fails | check_stale_check_ignores_a_normal_release | check_mkdir_error_check_ignores_a_normal_release | check_non_directory_lock_fails | check_lock_without_owner_announces_path)
     "$1"
     ;;
   *)
-    echo "usage: $0 [all|check_concurrent_runs_are_serialized|check_signalled_run_keeps_lock_until_command_exits|check_failed_run_releases_the_lock|check_deadline_returns_success_not_requested_status|check_stale_lock_refuses_to_run|check_missing_lock_parent_fails|check_stale_check_ignores_a_normal_release|check_mkdir_error_check_ignores_a_normal_release|check_non_directory_lock_fails|check_lock_without_owner_announces_path]" >&2
+    echo "usage: $0 [all|check_e2e_down_waits_for_the_run|check_concurrent_runs_are_serialized|check_signalled_run_keeps_lock_until_command_exits|check_failed_run_releases_the_lock|check_deadline_returns_success_not_requested_status|check_stale_lock_refuses_to_run|check_missing_lock_parent_fails|check_stale_check_ignores_a_normal_release|check_mkdir_error_check_ignores_a_normal_release|check_non_directory_lock_fails|check_lock_without_owner_announces_path]" >&2
     exit 2
     ;;
 esac
