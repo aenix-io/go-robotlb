@@ -27,7 +27,7 @@ E2E_KUBECTL    := kubectl --kubeconfig $(E2E_KUBECONFIG) --context $(E2E_CONTEXT
 # The fake's NodePort, published on the host by test/e2e/kind.yaml.
 E2E_FAKE_URL ?= http://127.0.0.1:30080
 
-.PHONY: all build test test-race test-coverage test-envtest test-scripts lint lint-fix lint-md \
+.PHONY: all build test test-race test-coverage test-envtest test-scripts lint lint-fix lint-md lint-zizmor \
         check-contract container container-fakehcloud ci-go helm-lint helm-test helm-schema helm-docs ci-helm check-deps help \
         e2e-cluster test-e2e e2e-run e2e-down
 
@@ -118,6 +118,9 @@ lint-fix: ## Run golangci-lint with auto-fix
 lint-md: ## Lint all Markdown files
 	markdownlint-cli2 '**/*.md'
 
+lint-zizmor: ## Audit GitHub Actions workflows with zizmor
+	zizmor --persona=regular --collect=default --strict-collection --no-online-audits --color=never --config=.github/zizmor.yml -- .github/workflows
+
 ##@ Helm
 
 # The chart version is stamped at release, so ct does not look for an
@@ -158,6 +161,7 @@ check-deps: ## Check all required tools are installed
 	@which golangci-lint > /dev/null 2>&1 && echo "OK: golangci-lint" || echo "MISSING: golangci-lint  https://golangci-lint.run/usage/install/"
 	@which podman > /dev/null 2>&1 && echo "OK: podman" || echo "MISSING: podman        https://podman.io/getting-started/installation"
 	@which markdownlint-cli2 > /dev/null 2>&1 && echo "OK: markdownlint-cli2" || echo "MISSING: markdownlint-cli2  npm install -g markdownlint-cli2"
+	@which zizmor > /dev/null 2>&1 && echo "OK: zizmor" || echo "MISSING: zizmor        pipx install zizmor"
 	@which helm > /dev/null 2>&1 && echo "OK: helm" || echo "MISSING: helm          https://helm.sh/docs/intro/install/"
 	@helm plugin list 2>/dev/null | grep -q unittest && echo "OK: helm-unittest" || echo "MISSING: helm-unittest  helm plugin install https://github.com/helm-unittest/helm-unittest.git --verify=false"
 	@which ct > /dev/null 2>&1 && echo "OK: ct" || echo "MISSING: ct            https://github.com/helm/chart-testing#installation"
