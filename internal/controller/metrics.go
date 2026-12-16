@@ -15,10 +15,13 @@ import (
 // ServiceMetrics are the service gauges of this controller process, updated
 // by reconciles and cleared by release or name-based cleanup.
 type ServiceMetrics struct {
-	balancers, missing, dropped, pending, failed prometheus.Gauge
+	balancers, missing, dropped, pending, failed, conflicts prometheus.Gauge
 
 	mu       sync.Mutex
 	services map[types.UID]serviceState
+	// conflicting is kept apart from services so that a service waiting on a
+	// status write conflict does not count as having a balancer.
+	conflicting map[types.UID]struct{}
 }
 
 // serviceState is what a service adds to the gauges besides its balancer.
@@ -27,8 +30,8 @@ type serviceState struct {
 	dropped                  int
 }
 
-// gaugeScope ends the help of each service gauge with when a service
-// counts in it.
+// gaugeScope ends the help of each service gauge that a successful
+// reconcile sets with when a service counts in it.
 const gaugeScope = " A successful reconcile in this process sets what a service adds here. An owned paused Service with a published address that this process does not know yet counts only as having a balancer. A release that gets through its Hetzner Cloud calls or a deleted or no longer served Service forgotten by name removes it."
 
 // NewServiceMetrics registers the service gauges in registry, or takes the
@@ -36,12 +39,14 @@ const gaugeScope = " A successful reconcile in this process sets what a service 
 // own services to them.
 func NewServiceMetrics(registry prometheus.Registerer) *ServiceMetrics {
 	return &ServiceMetrics{
-		balancers: gauge(registry, "robotlb_balancers_managed", "Services that have a load balancer."+gaugeScope),
-		missing:   gauge(registry, "robotlb_services_targets_missing", "Services whose load balancer refused some of their targets."+gaugeScope),
-		dropped:   gauge(registry, "robotlb_targets_dropped", "Wanted IP targets the limit of the balancer type left out, summed over the services."+gaugeScope),
-		pending:   gauge(registry, "robotlb_certificates_pending", "Services whose managed certificate is not issued yet and that do not count as failed."+gaugeScope),
-		failed:    gauge(registry, "robotlb_certificates_failed", "Services whose managed certificate a successful reconcile found failed or refused, until it is issued or the domains change; a restart, a change of leader, a completed release or name-based cleanup forgets the failure."+gaugeScope),
-		services:  map[types.UID]serviceState{},
+		balancers:   gauge(registry, "robotlb_balancers_managed", "Services that have a load balancer."+gaugeScope),
+		missing:     gauge(registry, "robotlb_services_targets_missing", "Services whose load balancer refused some of their targets."+gaugeScope),
+		dropped:     gauge(registry, "robotlb_targets_dropped", "Wanted IP targets the limit of the balancer type left out, summed over the services."+gaugeScope),
+		pending:     gauge(registry, "robotlb_certificates_pending", "Services whose managed certificate is not issued yet and that do not count as failed."+gaugeScope),
+		failed:      gauge(registry, "robotlb_certificates_failed", "Services whose managed certificate a successful reconcile found failed or refused, until it is issued or the domains change; a restart, a change of leader, a completed release or name-based cleanup forgets the failure."+gaugeScope),
+		conflicts:   gauge(registry, "robotlb_services_status_conflicts", "Services that had a reconcile fail only on a status write conflict since their last successful reconcile; an unrelated failure or a pause leaves them counted. A release that gets through its Hetzner Cloud calls, name-based cleanup, a restart or a change of leader forgets them."),
+		services:    map[types.UID]serviceState{},
+		conflicting: map[types.UID]struct{}{},
 	}
 }
 
@@ -70,6 +75,8 @@ func (m *ServiceMetrics) observe(uid types.UID, result *hetzner.Result, failed b
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	m.resolve(uid)
 
 	old, known := m.services[uid]
 	if !known {
@@ -113,6 +120,8 @@ func (m *ServiceMetrics) forget(uid types.UID) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	m.resolve(uid)
+
 	old, known := m.services[uid]
 	if !known {
 		return
@@ -121,6 +130,35 @@ func (m *ServiceMetrics) forget(uid types.UID) {
 	delete(m.services, uid)
 	m.balancers.Dec()
 	m.add(old, -1)
+}
+
+// conflict counts the service with uid as waiting on a status write
+// conflict.
+func (m *ServiceMetrics) conflict(uid types.UID) {
+	if m == nil {
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if _, counted := m.conflicting[uid]; counted {
+		return
+	}
+
+	m.conflicting[uid] = struct{}{}
+	m.conflicts.Inc()
+}
+
+// resolve stops counting the service with uid as waiting on a status write
+// conflict; the caller holds mu.
+func (m *ServiceMetrics) resolve(uid types.UID) {
+	if _, counted := m.conflicting[uid]; !counted {
+		return
+	}
+
+	delete(m.conflicting, uid)
+	m.conflicts.Dec()
 }
 
 func (m *ServiceMetrics) add(state serviceState, sign float64) {

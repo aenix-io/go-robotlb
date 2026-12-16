@@ -78,6 +78,9 @@ It also counts the Services it serves as the last successful reconcile of this r
 | `robotlb_targets_dropped` | gauge | Targets the limit of the balancer type left out, over all Services |
 | `robotlb_certificates_pending` | gauge | Services whose managed certificate waits to be issued and that do not count as failed |
 | `robotlb_certificates_failed` | gauge | Services whose managed certificate a successful reconcile found failed or refused, until it is issued or the managed domains change; a retry after the failure still counts here, unless the controller restarted, changed leader, completed a release of the Service or forgot it by name since |
+| `robotlb_services_status_conflicts` | gauge | Services that had a reconcile fail only on a status write conflict since their last successful reconcile, until a release gets through its Hetzner Cloud calls or the Service is forgotten by name; an unrelated failure or a pause leaves them counted, and a 409 together with a rate limit or another failure does not count |
+
+Unlike the gauges above, `robotlb_services_status_conflicts` is set by a failed reconcile. A status write conflict raises no event, so this gauge is how a lasting one shows up, for example from an admission webhook that answers 409. A single conflict clears within seconds, so alert on one that stays, for example `robotlb_services_status_conflicts > 0` for 15 minutes. A Service paused while a conflict is pending keeps the alert firing until it is unpaused and reconciled successfully, released or forgotten by name.
 
 ## Security defaults
 

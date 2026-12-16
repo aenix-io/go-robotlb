@@ -221,6 +221,7 @@ func (r *ServiceReconciler) failed(ctx context.Context, svc *corev1.Service, err
 		wait := backoff(seen.conflictRetries, conflictRetry, lastRetry)
 		seen.conflictRetries++
 		r.mu.Unlock()
+		r.Metrics.conflict(svc.UID)
 
 		return ctrl.Result{RequeueAfter: wait}, nil
 	}
