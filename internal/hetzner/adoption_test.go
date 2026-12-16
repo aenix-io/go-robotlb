@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -153,8 +154,9 @@ func named(name string) func(*hetzner.Spec) {
 
 // tokenHeld returns a client whose adoption token uid-a holds until the
 // test ends, in its lookup of the name first.shop; observe sees every
-// other request before fake serves it.
-func tokenHeld(t *testing.T, fake *fakehcloud.Server, observe func(*http.Request)) *hetzner.Client {
+// other request before fake serves it. It returns an error when that
+// reconcile ends before the lookup.
+func tokenHeld(t *testing.T, fake *fakehcloud.Server, observe func(*http.Request)) (*hetzner.Client, error) {
 	t.Helper()
 
 	held := make(chan struct{})
@@ -183,11 +185,22 @@ func tokenHeld(t *testing.T, fake *fakehcloud.Server, observe func(*http.Request
 		hetzner.WithRequestTimeout(time.Hour),
 	)
 
-	go func() { _, _ = client.Reconcile(t.Context(), newSpec("uid-a", named("first.shop"))) }()
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.Reconcile(t.Context(), newSpec("uid-a", named("first.shop")))
+		done <- err
+	}()
 
-	<-held
+	select {
+	case <-held:
+		return client, nil
+	case err := <-done:
+		if err == nil {
+			err = errors.New("reconcile of uid-a ended without looking up first.shop")
+		}
 
-	return client
+		return nil, err
+	}
 }
 
 func TestServiceWithALabelledBalancerNeverWaitsForAnotherServicesNameLookup(t *testing.T) {
@@ -195,7 +208,8 @@ func TestServiceWithALabelledBalancerNeverWaitsForAnotherServicesNameLookup(t *t
 
 	fake := fakehcloud.New()
 	id := fake.AddBalancer(owned("uid-b", targetsOf("198.51.100.1", "198.51.100.2")...))
-	client := tokenHeld(t, fake, func(*http.Request) {})
+	client, earlyErr := tokenHeld(t, fake, func(*http.Request) {})
+	require.NoError(t, earlyErr)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -211,7 +225,7 @@ func TestServiceWaitingForAnotherServicesLookupGivesUpWithItsContext(t *testing.
 
 	var labelLookups, nameLookups atomic.Int32
 
-	client := tokenHeld(t, fakehcloud.New(), func(request *http.Request) {
+	client, earlyErr := tokenHeld(t, fakehcloud.New(), func(request *http.Request) {
 		if request.Method != http.MethodGet || request.URL.Path != "/load_balancers" {
 			return
 		}
@@ -223,6 +237,7 @@ func TestServiceWaitingForAnotherServicesLookupGivesUpWithItsContext(t *testing.
 			nameLookups.Add(1)
 		}
 	})
+	require.NoError(t, earlyErr)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
@@ -246,4 +261,44 @@ func TestServiceWaitingForAnotherServicesLookupGivesUpWithItsContext(t *testing.
 	assert.ErrorContains(t, err, "failed to wait for another service's balancer lookup")
 	assert.Equal(t, int32(1), labelLookups.Load(), "the waiting service reads labels before waiting for the name lookup")
 	assert.Zero(t, nameLookups.Load(), "the waiting service never looks a balancer up by name")
+}
+
+func TestTokenHeldReturnsAnErrorWhenItsReconcileEndsBeforeTheLookup(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		seed func(*fakehcloud.Server)
+		want string
+	}{
+		"a failure": {
+			seed: func(fake *fakehcloud.Server) {
+				fake.Fail(fakehcloud.Fault{Status: http.StatusInternalServerError, Code: "internal_error"})
+			},
+			want: "internal_error",
+		},
+		"a success": {
+			seed: func(fake *fakehcloud.Server) { fake.AddBalancer(owned("uid-a", targetsOf("198.51.100.1")...)) },
+			want: "ended without looking up first.shop",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := fakehcloud.New()
+			tc.seed(fake)
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := tokenHeld(t, fake, func(*http.Request) {})
+				done <- err
+			}()
+
+			select {
+			case err := <-done:
+				require.ErrorContains(t, err, tc.want)
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "tokenHeld did not return when its reconcile ended")
+			}
+		})
+	}
 }
