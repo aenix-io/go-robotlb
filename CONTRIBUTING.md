@@ -35,6 +35,10 @@ make lint        # run linter
 
 Run `make help` to see all available targets.
 
+## End-to-end tests
+
+`make test-e2e` reuses the kind cluster named by `E2E_CLUSTER` (`robotlb-e2e` by default). By default, runs using the same cluster are serialized by `/tmp/go-robotlb-<cluster>.lock`; a waiting run names the lock's owner PID. If that PID is not running, the run refuses the stale lock and names its path so you can remove it. Changing `E2E_CLUSTER` does not isolate a run: the image tags and host port 30080 remain shared. `make e2e-down` deletes the cluster.
+
 ## Local CI Checks
 
 Before pushing, run the checks for the files you changed. Each command, or the workflow step it names, runs exactly the check on its row.
@@ -45,7 +49,7 @@ Before pushing, run the checks for the files you changed. Each command, or the w
 | `*.go`, `go.mod`, `go.sum` | `go.mod` and `go.sum` are tidy | `go mod tidy -diff` |
 | `docs/dev/contract.md`, `*_test.go`, `charts/robotlb/tests/*_test.yaml` | the contract check | `make check-contract` |
 | `*.go`, `go.mod`, `go.sum` | every test, the envtest suites included, against a control plane `setup-envtest` downloads | `make test-envtest` |
-| `*.go`, `go.mod`, `go.sum`, `charts/robotlb/**`, `test/e2e/**`, `hack/check-kubeconfig.sh`, `Makefile`, `Containerfile`, `Containerfile.fakehcloud`, `.containerignore` | the chart on a kind cluster against the fake Hetzner Cloud API, with both images built from the tree; needs docker, kubectl and helm | `make test-e2e` |
+| `*.go`, `go.mod`, `go.sum`, `charts/robotlb/**`, `test/e2e/**`, `hack/check-kubeconfig.sh`, `hack/e2e-lock.sh`, `Makefile`, `Containerfile`, `Containerfile.fakehcloud`, `.containerignore` | the chart on a kind cluster against the fake Hetzner Cloud API, with both images built from the tree; needs docker, kubectl and helm | `make test-e2e` |
 | `hack/*.sh`, `charts/robotlb/**`, `Makefile` | the `*_test.sh` next to each script | `make test-scripts` |
 | `hack/*.sh` | shellcheck | `shellcheck hack/*.sh` |
 | `charts/robotlb/**` | the helm-unittest suites | `make helm-test` |

@@ -1,0 +1,381 @@
+#!/usr/bin/env bash
+# e2e-lock_test.sh — tests for the lock around make test-e2e.
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_dir="$(cd "${script_dir}/.." && pwd)"
+scratch="$(mktemp -d)"
+home="${scratch}/home"
+state="${scratch}/state"
+lock="${scratch}/e2e.lock"
+mkdir -p "${home}" "${state}"
+trap 'rm -rf "${scratch}"' EXIT
+
+fail=0
+
+cat > "${state}/submake" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s:start\n' "${RUN_NAME}" >> "${STATE}/events"
+: > "${STATE}/${RUN_NAME}.started"
+if [[ "${RUN_NAME}" == "first" ]]; then
+  while [[ ! -e "${STATE}/release-first" ]]; do
+    sleep 0.02
+  done
+fi
+printf '%s:end\n' "${RUN_NAME}" >> "${STATE}/events"
+exit "${SUBMAKE_STATUS:-0}"
+EOF
+chmod +x "${state}/submake"
+
+run_target() {
+  local name="$1"
+  HOME="${home}" RUN_NAME="${name}" STATE="${state}" E2E_LOCK="${3:-${lock}}" SUBMAKE_STATUS="${2:-0}" \
+    make --no-print-directory --directory "${repo_dir}" test-e2e MAKE="${state}/submake" \
+    > "${state}/${name}.output" 2>&1
+}
+
+terminate_tree() {
+  local parent="$1" child
+  for child in $(pgrep -P "${parent}" 2>/dev/null || true); do
+    terminate_tree "${child}"
+  done
+  kill -TERM "${parent}" 2>/dev/null || true
+}
+
+run_target_with_deadline() {
+  local name="$1" status="${2:-0}" lock_path="${3:-${lock}}" pid watchdog
+  rm -f "${state}/${name}.timed-out"
+  run_target "${name}" "${status}" "${lock_path}" &
+  pid=$!
+  (
+    sleep 5
+    : > "${state}/${name}.timed-out"
+    terminate_tree "${pid}"
+  ) &
+  watchdog=$!
+  wait "${pid}" 2>/dev/null || status=$?
+  terminate_tree "${watchdog}"
+  wait "${watchdog}" 2>/dev/null || true
+  if [[ -e "${state}/${name}.timed-out" ]]; then
+    return 124
+  fi
+  return "${status}"
+}
+
+wait_for() {
+  local path="$1"
+  for _ in {1..250}; do
+    [[ -e "${path}" ]] && return 0
+    sleep 0.02
+  done
+  return 1
+}
+
+exercise_concurrent_run() {
+  local signal="$1" label="$2" owner="" expected_wait first_pid second_pid
+  rm -f "${state}/first.started" "${state}/second.started" "${state}/release-first"
+  : > "${state}/events"
+  run_target first &
+  first_pid=$!
+  if ! wait_for "${state}/first.started"; then
+    echo "FAIL - ${label}: the first run did not start"
+    fail=1
+    : > "${state}/release-first"
+    wait "${first_pid}" || true
+    return
+  fi
+  if [[ -r "${lock}/pid" ]]; then
+    owner="$(cat "${lock}/pid")"
+    if ! kill -0 "${owner}" 2>/dev/null; then
+      echo "FAIL - ${label}: the owner PID is not alive during the run"
+      fail=1
+    fi
+  else
+    echo "FAIL - ${label}: the lock has no owner PID"
+    fail=1
+  fi
+  expected_wait="waiting for PID ${owner}, holder of ${lock}"
+
+  run_target second &
+  second_pid=$!
+  for _ in {1..250}; do
+    [[ -e "${state}/second.started" ]] && break
+    if [[ -n "${owner}" ]] && grep --quiet --fixed-strings "${expected_wait}" "${state}/second.output" 2>/dev/null; then
+      break
+    fi
+    sleep 0.02
+  done
+  if [[ -e "${state}/second.started" ]]; then
+    echo "FAIL - ${label}: the second run entered while the first was active"
+    fail=1
+  fi
+  if [[ -n "${owner}" ]] && ! grep --quiet --fixed-strings "${expected_wait}" "${state}/second.output"; then
+    echo "FAIL - ${label}: the waiting run did not name the owner and lock"
+    fail=1
+  fi
+
+  if [[ -n "${signal}" && -n "${owner}" ]]; then
+    kill "-${signal}" "${owner}" 2>/dev/null || true
+    for _ in {1..25}; do
+      [[ -e "${state}/second.started" || ! -d "${lock}" ]] && break
+      sleep 0.02
+    done
+    if [[ -e "${state}/second.started" || ! -d "${lock}" ]]; then
+      echo "FAIL - ${label}: the signal released the lock before the command exited"
+      fail=1
+    fi
+  fi
+
+  : > "${state}/release-first"
+  if [[ -n "${signal}" ]]; then
+    if wait "${first_pid}"; then
+      echo "FAIL - ${label}: the signalled run passed"
+      fail=1
+    fi
+  elif ! wait "${first_pid}"; then
+    echo "FAIL - ${label}: the first run failed"
+    fail=1
+  fi
+  if ! wait "${second_pid}"; then
+    echo "FAIL - ${label}: the second run failed"
+    fail=1
+  fi
+  if [[ "$(cat "${state}/events")" != $'first:start\nfirst:end\nsecond:start\nsecond:end' ]]; then
+    echo "FAIL - ${label}: unexpected events: $(cat "${state}/events")"
+    fail=1
+  fi
+  if [[ -d "${lock}" ]]; then
+    echo "FAIL - ${label}: the lock remains after both runs"
+    fail=1
+    rm -f "${lock}/pid"
+    rmdir "${lock}"
+  fi
+}
+
+check_concurrent_runs_are_serialized() {
+  exercise_concurrent_run "" "concurrent runs are serialized"
+}
+
+check_signalled_run_keeps_lock_until_command_exits() {
+  exercise_concurrent_run TERM "SIGTERM keeps the lock until the command exits"
+  exercise_concurrent_run HUP "SIGHUP keeps the lock until the command exits"
+}
+
+check_failed_run_releases_the_lock() {
+  : > "${state}/events"
+  if run_target broken 23; then
+    echo "FAIL - a failed run releases the lock: the failing run passed"
+    fail=1
+  fi
+  if ! run_target following; then
+    echo "FAIL - a failed run releases the lock: the following run failed"
+    fail=1
+  fi
+  if [[ -e "${lock}" ]]; then
+    echo "FAIL - a failed run releases the lock: the lock remains"
+    fail=1
+  fi
+}
+
+check_stale_lock_refuses_to_run() {
+  : > "${state}/events"
+  bash -c 'exit 0' &
+  local dead_pid=$!
+  wait "${dead_pid}"
+  mkdir "${lock}"
+  printf '%s\n' "${dead_pid}" > "${lock}/pid"
+  if run_target_with_deadline stale; then
+    echo "FAIL - a stale lock refuses to run: the run passed"
+    fail=1
+  fi
+  if [[ -e "${state}/stale.started" ]]; then
+    echo "FAIL - a stale lock refuses to run: the end-to-end run started"
+    fail=1
+  fi
+  if ! grep --quiet --fixed-strings "stale e2e lock ${lock}" "${state}/stale.output"; then
+    echo "FAIL - a stale lock refuses to run: the error does not name the stale lock path"
+    fail=1
+  fi
+  if [[ -d "${lock}" ]]; then
+    rm -f "${lock}/pid"
+    rmdir "${lock}"
+  fi
+}
+
+check_missing_lock_parent_fails() {
+  local missing="${scratch}/missing/e2e.lock" status=0
+  run_target_with_deadline missing 0 "${missing}" || status=$?
+  if [[ "${status}" -eq 0 ]]; then
+    echo "FAIL - a missing lock parent fails: the run passed"
+    fail=1
+  elif [[ "${status}" -eq 124 ]]; then
+    echo "FAIL - a missing lock parent fails: the run did not finish"
+    fail=1
+  fi
+  if [[ -e "${state}/missing.started" ]]; then
+    echo "FAIL - a missing lock parent fails: the end-to-end run started"
+    fail=1
+  fi
+  if ! grep --quiet --fixed-strings "cannot create e2e lock ${missing}" "${state}/missing.output"; then
+    echo "FAIL - a missing lock parent fails: the error does not name the lock path"
+    fail=1
+  fi
+}
+
+exercise_release_race() {
+  local mode="$1" holder_pid waiter_pid holder_status=0 waiter_status=0
+  mkdir -p "${state}/bin"
+  cat > "${state}/command" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s:start\n' "$1" >> "${STATE}/events"
+if [[ "$1" == "holder" ]]; then
+  : > "${STATE}/holder.started"
+  while [[ ! -e "${STATE}/release-holder" ]]; do
+    sleep 0.02
+  done
+fi
+printf '%s:end\n' "$1" >> "${STATE}/events"
+EOF
+  cat > "${state}/bin/cat" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+output="$(/bin/cat "$@")"
+if [[ "${RACE_MODE}" == "cat" && "${1:-}" == "${LOCK_DIR}/pid" && ! -e "${STATE}/cat-read" ]]; then
+  : > "${STATE}/cat-read"
+  while [[ -d "${LOCK_DIR}" ]]; do
+    sleep 0.02
+  done
+fi
+printf '%s\n' "${output}"
+EOF
+  cat > "${state}/bin/mkdir" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+status=0
+output="$(/bin/mkdir "$@" 2>&1)" || status=$?
+if [[ "${RACE_MODE}" == "mkdir" && "${status}" -ne 0 && ! -e "${STATE}/mkdir-read" ]]; then
+  : > "${STATE}/mkdir-read"
+  while [[ -d "${LOCK_DIR}" ]]; do
+    sleep 0.02
+  done
+fi
+if [[ -n "${output}" ]]; then
+  printf '%s\n' "${output}" >&2
+fi
+exit "${status}"
+EOF
+  chmod +x "${state}/command" "${state}/bin/cat" "${state}/bin/mkdir"
+  rm -f "${state}/holder.started" "${state}/release-holder" "${state}/cat-read" "${state}/mkdir-read"
+  : > "${state}/events"
+
+  STATE="${state}" "${script_dir}/e2e-lock.sh" "${lock}" "${state}/command" holder \
+    > "${state}/holder.output" 2>&1 &
+  holder_pid=$!
+  if ! wait_for "${state}/holder.started"; then
+    echo "FAIL - ${mode} release race: the holder did not start"
+    fail=1
+    : > "${state}/release-holder"
+    wait "${holder_pid}" || true
+    return
+  fi
+  PATH="${state}/bin:${PATH}" STATE="${state}" LOCK_DIR="${lock}" RACE_MODE="${mode}" \
+    "${script_dir}/e2e-lock.sh" "${lock}" "${state}/command" waiter \
+    > "${state}/waiter.output" 2>&1 &
+  waiter_pid=$!
+  if ! wait_for "${state}/${mode}-read"; then
+    echo "FAIL - ${mode} release race: the delayed ${mode} call did not happen"
+    fail=1
+    : > "${state}/release-holder"
+    wait "${holder_pid}" || true
+    wait "${waiter_pid}" || true
+    return
+  fi
+  : > "${state}/release-holder"
+  wait "${holder_pid}" || holder_status=$?
+  wait "${waiter_pid}" || waiter_status=$?
+  if [[ "${holder_status}" -ne 0 || "${waiter_status}" -ne 0 ]]; then
+    echo "FAIL - ${mode} release race: a normal release became an error (holder ${holder_status}, waiter ${waiter_status})"
+    fail=1
+  fi
+  if [[ "$(cat "${state}/events")" != $'holder:start\nholder:end\nwaiter:start\nwaiter:end' ]]; then
+    echo "FAIL - ${mode} release race: unexpected events: $(cat "${state}/events")"
+    fail=1
+  fi
+}
+
+check_stale_check_ignores_a_normal_release() {
+  exercise_release_race cat
+}
+
+check_mkdir_error_check_ignores_a_normal_release() {
+  exercise_release_race mkdir
+}
+
+check_non_directory_lock_fails() {
+  local status=0
+  : > "${lock}"
+  run_target_with_deadline nondirectory || status=$?
+  if [[ "${status}" -eq 0 ]]; then
+    echo "FAIL - a non-directory lock fails: the run passed"
+    fail=1
+  elif [[ "${status}" -eq 124 ]]; then
+    echo "FAIL - a non-directory lock fails: the run did not finish"
+    fail=1
+  fi
+  if [[ -e "${state}/nondirectory.started" ]]; then
+    echo "FAIL - a non-directory lock fails: the end-to-end run started"
+    fail=1
+  fi
+  if ! grep --quiet --fixed-strings "cannot create e2e lock ${lock}" "${state}/nondirectory.output"; then
+    echo "FAIL - a non-directory lock fails: the error does not name the lock path"
+    fail=1
+  fi
+  rm -f "${lock}"
+}
+
+check_lock_without_owner_announces_path() {
+  local status=0
+  mkdir "${lock}"
+  run_target_with_deadline ownerless || status=$?
+  if [[ "${status}" -ne 124 ]]; then
+    echo "FAIL - a lock without an owner announces its path: expected a waiting run, got ${status}"
+    fail=1
+  fi
+  if [[ -e "${state}/ownerless.started" ]]; then
+    echo "FAIL - a lock without an owner announces its path: the end-to-end run started"
+    fail=1
+  fi
+  if ! grep --quiet --fixed-strings "waiting for ${lock} (owner unknown)" "${state}/ownerless.output"; then
+    echo "FAIL - a lock without an owner announces its path: no waiting diagnostic"
+    fail=1
+  fi
+  rmdir "${lock}"
+}
+
+case "${1:-all}" in
+  all)
+    check_concurrent_runs_are_serialized
+    check_signalled_run_keeps_lock_until_command_exits
+    check_failed_run_releases_the_lock
+    check_stale_lock_refuses_to_run
+    check_missing_lock_parent_fails
+    check_stale_check_ignores_a_normal_release
+    check_mkdir_error_check_ignores_a_normal_release
+    check_non_directory_lock_fails
+    check_lock_without_owner_announces_path
+    ;;
+  check_concurrent_runs_are_serialized | check_signalled_run_keeps_lock_until_command_exits | check_failed_run_releases_the_lock | check_stale_lock_refuses_to_run | check_missing_lock_parent_fails | check_stale_check_ignores_a_normal_release | check_mkdir_error_check_ignores_a_normal_release | check_non_directory_lock_fails | check_lock_without_owner_announces_path)
+    "$1"
+    ;;
+  *)
+    echo "usage: $0 [all|check_concurrent_runs_are_serialized|check_signalled_run_keeps_lock_until_command_exits|check_failed_run_releases_the_lock|check_stale_lock_refuses_to_run|check_missing_lock_parent_fails|check_stale_check_ignores_a_normal_release|check_mkdir_error_check_ignores_a_normal_release|check_non_directory_lock_fails|check_lock_without_owner_announces_path]" >&2
+    exit 2
+    ;;
+esac
+
+if [[ "${fail}" -eq 0 ]]; then
+  echo "ok   - e2e lock"
+fi
+exit "${fail}"
