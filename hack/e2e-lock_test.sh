@@ -38,32 +38,65 @@ run_target() {
     > "${state}/${name}.output" 2>&1
 }
 
-terminate_tree() {
+process_tree() {
   local parent="$1" child
   for child in $(pgrep -P "${parent}" 2>/dev/null || true); do
-    terminate_tree "${child}"
+    process_tree "${child}"
   done
-  kill -TERM "${parent}" 2>/dev/null || true
+  printf '%s\n' "${parent}"
+}
+
+terminate_tree() {
+  local -a pids
+  read -r -a pids <<< "$(process_tree "$1" | tr '\n' ' ')"
+  kill -TERM "${pids[@]}" 2>/dev/null || true
+}
+
+# wait_with_deadline <pid> [what]: waits for pid and returns its status, or
+# 124 past the deadline. The tree is collected before the first signal and
+# gets KILL if it outlives TERM by a second, because the lock's cleanup
+# ignores TERM. With what, a missed deadline fails the case.
+wait_with_deadline() {
+  local pid="$1" what="${2:-}" flag="${state}/deadline.$1" watchdog status=0
+  rm -f "${flag}"
+  (
+    sleep 5
+    : > "${flag}"
+    read -r -a tree <<< "$(process_tree "${pid}" | tr '\n' ' ')"
+    kill -TERM "${tree[@]}" 2>/dev/null || true
+    for _ in {1..50}; do
+      kill -0 "${tree[@]}" 2>/dev/null || exit 0
+      sleep 0.02
+    done
+    kill -KILL "${tree[@]}" 2>/dev/null || true
+  ) &
+  watchdog=$!
+  wait "${pid}" 2>/dev/null || status=$?
+  # Past the deadline the waited PID can die on TERM while a descendant
+  # ignores it; the watchdog must live on to send KILL.
+  if [[ ! -e "${flag}" ]]; then
+    terminate_tree "${watchdog}"
+  fi
+  wait "${watchdog}" 2>/dev/null || true
+  if [[ ! -e "${flag}" ]]; then
+    return "${status}"
+  fi
+  rm -f "${flag}"
+  if [[ -n "${what}" ]]; then
+    echo "FAIL - ${what} did not finish within the deadline"
+    fail=1
+  fi
+  return 124
 }
 
 run_target_with_deadline() {
-  local name="$1" requested="${2:-0}" lock_path="${3:-${lock}}" pid watchdog returned=0
-  rm -f "${state}/${name}.timed-out"
-  run_target "${name}" "${requested}" "${lock_path}" &
-  pid=$!
-  (
-    sleep 5
-    : > "${state}/${name}.timed-out"
-    terminate_tree "${pid}"
-  ) &
-  watchdog=$!
-  wait "${pid}" 2>/dev/null || returned=$?
-  terminate_tree "${watchdog}"
-  wait "${watchdog}" 2>/dev/null || true
-  if [[ -e "${state}/${name}.timed-out" ]]; then
-    return 124
-  fi
-  return "${returned}"
+  run_target "$@" &
+  wait_with_deadline $!
+}
+
+# A failed case can leave the lock behind; the next case starts without it.
+remove_lock() {
+  rm -rf "${lock}"
 }
 
 wait_for() {
@@ -97,7 +130,7 @@ exercise_concurrent_run() {
     echo "FAIL - ${label}: the first run did not start"
     fail=1
     : > "${state}/release-first"
-    wait "${first_pid}" || true
+    wait_with_deadline "${first_pid}" "${label}: the first run" || true
     return
   fi
   if [[ -r "${lock}/pid" ]]; then
@@ -151,15 +184,15 @@ exercise_concurrent_run() {
 
   : > "${state}/release-first"
   if [[ -n "${signal}" ]]; then
-    if wait "${first_pid}"; then
+    if wait_with_deadline "${first_pid}" "${label}: the first run"; then
       echo "FAIL - ${label}: the signalled run passed"
       fail=1
     fi
-  elif ! wait "${first_pid}"; then
+  elif ! wait_with_deadline "${first_pid}" "${label}: the first run"; then
     echo "FAIL - ${label}: the first run failed"
     fail=1
   fi
-  if ! wait "${second_pid}"; then
+  if ! wait_with_deadline "${second_pid}" "${label}: the second run"; then
     echo "FAIL - ${label}: the second run failed"
     fail=1
   fi
@@ -193,7 +226,7 @@ EOF
     echo "FAIL - e2e-down waits for the run: the first run did not start"
     fail=1
     : > "${state}/release-first"
-    wait "${first_pid}" || true
+    wait_with_deadline "${first_pid}" "e2e-down waits for the run: the first run" || true
     return
   fi
   HOME="${home}" STATE="${state}" \
@@ -209,11 +242,11 @@ EOF
     fail=1
   fi
   : > "${state}/release-first"
-  if ! wait "${first_pid}"; then
+  if ! wait_with_deadline "${first_pid}" "e2e-down waits for the run: the first run"; then
     echo "FAIL - e2e-down waits for the run: the first run failed"
     fail=1
   fi
-  if ! wait "${down_pid}"; then
+  if ! wait_with_deadline "${down_pid}" "e2e-down waits for the run: teardown"; then
     echo "FAIL - e2e-down waits for the run: teardown failed"
     fail=1
   fi
@@ -234,11 +267,13 @@ check_signalled_run_keeps_lock_until_command_exits() {
 
 check_failed_run_releases_the_lock() {
   : > "${state}/events"
-  if run_target broken 23; then
+  run_target broken 23 &
+  if wait_with_deadline $! "a failed run releases the lock: the failing run"; then
     echo "FAIL - a failed run releases the lock: the failing run passed"
     fail=1
   fi
-  if ! run_target following; then
+  run_target following &
+  if ! wait_with_deadline $! "a failed run releases the lock: the following run"; then
     echo "FAIL - a failed run releases the lock: the following run failed"
     fail=1
   fi
@@ -440,7 +475,7 @@ EOF
     echo "FAIL - a slow marker does not expose an ownerless lock: the holder took no lock"
     fail=1
     : > "${state}/release-holder"
-    wait "${holder_pid}" || true
+    wait_with_deadline "${holder_pid}" "a slow marker does not expose an ownerless lock: the holder" || true
     return
   fi
   STATE="${state}" "${script_dir}/e2e-lock.sh" "${lock}" "${state}/hold" waiter > "${state}/slow-waiter.output" 2>&1 &
@@ -450,8 +485,8 @@ EOF
     sleep 0.02
   done
   : > "${state}/release-holder"
-  wait "${holder_pid}" || true
-  wait "${waiter_pid}" || true
+  wait_with_deadline "${holder_pid}" "a slow marker does not expose an ownerless lock: the holder" || true
+  wait_with_deadline "${waiter_pid}" "a slow marker does not expose an ownerless lock: the waiter" || true
   if ! grep --quiet --fixed-strings "waiting for PID ${holder_pid}" "${state}/slow-waiter.output"; then
     echo "FAIL - a slow marker does not expose an ownerless lock: the waiter did not name the holder"
     fail=1
@@ -486,7 +521,7 @@ check_owner_is_named_once_known() {
   fi
   rm -f "${lock}/pid" "${lock}/start"
   rmdir "${lock}"
-  wait "${waiter_pid}" || true
+  wait_with_deadline "${waiter_pid}" "the owner is named once known: the waiter" || true
   terminate_tree "${live_pid}"
   wait "${live_pid}" 2>/dev/null || true
 }
@@ -655,7 +690,7 @@ EOF
     echo "FAIL - ${mode} release race: the holder did not start"
     fail=1
     : > "${state}/release-holder"
-    wait "${holder_pid}" || true
+    wait_with_deadline "${holder_pid}" "${mode} release race: the holder" || true
     rm -f "${state}/bin/cat" "${state}/bin/mkdir"
     return
   fi
@@ -667,14 +702,14 @@ EOF
     echo "FAIL - ${mode} release race: the delayed ${mode} call did not happen"
     fail=1
     : > "${state}/release-holder"
-    wait "${holder_pid}" || true
-    wait "${waiter_pid}" || true
+    wait_with_deadline "${holder_pid}" "${mode} release race: the holder" || true
+    wait_with_deadline "${waiter_pid}" "${mode} release race: the waiter" || true
     rm -f "${state}/bin/cat" "${state}/bin/mkdir"
     return
   fi
   : > "${state}/release-holder"
-  wait "${holder_pid}" || holder_status=$?
-  wait "${waiter_pid}" || waiter_status=$?
+  wait_with_deadline "${holder_pid}" "${mode} release race: the holder" || holder_status=$?
+  wait_with_deadline "${waiter_pid}" "${mode} release race: the waiter" || waiter_status=$?
   if [[ "${holder_status}" -ne 0 || "${waiter_status}" -ne 0 ]]; then
     echo "FAIL - ${mode} release race: a normal release became an error (holder ${holder_status}, waiter ${waiter_status})"
     fail=1
@@ -716,7 +751,7 @@ EOF
     echo "FAIL - a second interrupt during cleanup: cleanup did not start"
     fail=1
     terminate_tree "${wrapper_pid}"
-    wait "${wrapper_pid}" 2>/dev/null || true
+    wait_with_deadline "${wrapper_pid}" "a second interrupt during cleanup: the wrapper" || true
     if [[ -d "${lock}" ]]; then
       rm -f "${lock}/pid" "${lock}/start"
       rmdir "${lock}"
@@ -724,7 +759,7 @@ EOF
     return
   fi
   kill -INT "${wrapper_pid}" "$(cat "${state}/cleanup-child-pid")"
-  wait "${wrapper_pid}" || status=$?
+  wait_with_deadline "${wrapper_pid}" "a second interrupt during cleanup: the wrapper" || status=$?
   if [[ "${status}" -ne 0 ]]; then
     echo "FAIL - a second interrupt during cleanup: the wrapper exited with ${status}"
     fail=1
@@ -747,7 +782,8 @@ check_recovery_command_quotes_the_path() {
   wait "${dead_pid}"
   mkdir "${path}"
   printf '%s\n' "${dead_pid}" > "${path}/pid"
-  "${script_dir}/e2e-lock.sh" "${path}" true > "${state}/quoted.output" 2>&1 || status=$?
+  "${script_dir}/e2e-lock.sh" "${path}" true > "${state}/quoted.output" 2>&1 &
+  wait_with_deadline $! "the recovery command quotes the path: the stale lock check" || status=$?
   printf -v expected 'rm -r %q' "${path}"
   if [[ "${status}" -eq 0 ]]; then
     echo "FAIL - the recovery command quotes the path: the stale lock was not refused"
@@ -811,30 +847,31 @@ check_lock_without_owner_announces_path() {
 
 case "${1:-all}" in
   all)
-    check_e2e_down_waits_for_the_run
-    check_concurrent_runs_are_serialized
-    check_signalled_run_keeps_lock_until_command_exits
-    check_failed_run_releases_the_lock
-    check_deadline_returns_success_not_requested_status
-    check_owner_visible_through_ps_is_not_stale
-    check_reused_pid_is_stale
-    check_marker_written_between_reads_is_not_replaced
-    check_start_is_timezone_independent
-    check_marker_of_another_format_is_not_replaced
-    check_slow_marker_does_not_expose_an_ownerless_lock
-    check_owner_is_named_once_known
-    check_dead_owner_with_marker_is_stale
-    check_stale_lock_refuses_to_run
-    check_missing_lock_parent_fails
-    check_stale_check_ignores_a_normal_release
-    check_mkdir_error_check_ignores_a_normal_release
-    check_second_interrupt_during_cleanup_releases_lock
-    check_recovery_command_quotes_the_path
-    check_non_directory_lock_fails
-    check_lock_without_owner_announces_path
+    check_e2e_down_waits_for_the_run; remove_lock
+    check_concurrent_runs_are_serialized; remove_lock
+    check_signalled_run_keeps_lock_until_command_exits; remove_lock
+    check_failed_run_releases_the_lock; remove_lock
+    check_deadline_returns_success_not_requested_status; remove_lock
+    check_owner_visible_through_ps_is_not_stale; remove_lock
+    check_reused_pid_is_stale; remove_lock
+    check_marker_written_between_reads_is_not_replaced; remove_lock
+    check_start_is_timezone_independent; remove_lock
+    check_marker_of_another_format_is_not_replaced; remove_lock
+    check_slow_marker_does_not_expose_an_ownerless_lock; remove_lock
+    check_owner_is_named_once_known; remove_lock
+    check_dead_owner_with_marker_is_stale; remove_lock
+    check_stale_lock_refuses_to_run; remove_lock
+    check_missing_lock_parent_fails; remove_lock
+    check_stale_check_ignores_a_normal_release; remove_lock
+    check_mkdir_error_check_ignores_a_normal_release; remove_lock
+    check_second_interrupt_during_cleanup_releases_lock; remove_lock
+    check_recovery_command_quotes_the_path; remove_lock
+    check_non_directory_lock_fails; remove_lock
+    check_lock_without_owner_announces_path; remove_lock
     ;;
   check_e2e_down_waits_for_the_run | check_concurrent_runs_are_serialized | check_signalled_run_keeps_lock_until_command_exits | check_failed_run_releases_the_lock | check_deadline_returns_success_not_requested_status | check_owner_visible_through_ps_is_not_stale | check_reused_pid_is_stale | check_marker_written_between_reads_is_not_replaced | check_start_is_timezone_independent | check_marker_of_another_format_is_not_replaced | check_slow_marker_does_not_expose_an_ownerless_lock | check_owner_is_named_once_known | check_dead_owner_with_marker_is_stale | check_stale_lock_refuses_to_run | check_missing_lock_parent_fails | check_stale_check_ignores_a_normal_release | check_mkdir_error_check_ignores_a_normal_release | check_second_interrupt_during_cleanup_releases_lock | check_recovery_command_quotes_the_path | check_non_directory_lock_fails | check_lock_without_owner_announces_path)
     "$1"
+    remove_lock
     ;;
   *)
     echo "usage: $0 [all|check_e2e_down_waits_for_the_run|check_concurrent_runs_are_serialized|check_signalled_run_keeps_lock_until_command_exits|check_failed_run_releases_the_lock|check_deadline_returns_success_not_requested_status|check_owner_visible_through_ps_is_not_stale|check_reused_pid_is_stale|check_marker_written_between_reads_is_not_replaced|check_start_is_timezone_independent|check_marker_of_another_format_is_not_replaced|check_slow_marker_does_not_expose_an_ownerless_lock|check_owner_is_named_once_known|check_dead_owner_with_marker_is_stale|check_stale_lock_refuses_to_run|check_missing_lock_parent_fails|check_stale_check_ignores_a_normal_release|check_mkdir_error_check_ignores_a_normal_release|check_second_interrupt_during_cleanup_releases_lock|check_recovery_command_quotes_the_path|check_non_directory_lock_fails|check_lock_without_owner_announces_path]" >&2
