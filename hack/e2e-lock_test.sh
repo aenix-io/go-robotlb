@@ -75,6 +75,18 @@ wait_for() {
   return 1
 }
 
+process_start_for_test() {
+  local pid="$1" stat
+  local -a stat_fields
+  if [[ -r "/proc/${pid}/stat" ]]; then
+    stat="$(< "/proc/${pid}/stat")"
+    read -r -a stat_fields <<< "${stat##*) }"
+    printf 'proc:%s\n' "${stat_fields[19]}"
+  else
+    printf 'ps:%s\n' "$(LC_ALL=C TZ=UTC0 ps -p "${pid}" -o lstart= 2>/dev/null)"
+  fi
+}
+
 exercise_concurrent_run() {
   local signal="$1" label="$2" owner="" expected_wait first_pid second_pid
   rm -f "${state}/first.started" "${state}/second.started" "${state}/release-first"
@@ -92,6 +104,13 @@ exercise_concurrent_run() {
     owner="$(cat "${lock}/pid")"
     if ! kill -0 "${owner}" 2>/dev/null; then
       echo "FAIL - ${label}: the owner PID is not alive during the run"
+      fail=1
+    fi
+    if [[ ! -r "${lock}/start" ]]; then
+      echo "FAIL - ${label}: the lock has no owner start marker"
+      fail=1
+    elif [[ "$(cat "${lock}/start")" != "$(process_start_for_test "${owner}")" ]]; then
+      echo "FAIL - ${label}: the owner start marker does not match the process"
       fail=1
     fi
   else
@@ -151,7 +170,7 @@ exercise_concurrent_run() {
   if [[ -d "${lock}" ]]; then
     echo "FAIL - ${label}: the lock remains after both runs"
     fail=1
-    rm -f "${lock}/pid"
+    rm -f "${lock}/pid" "${lock}/start"
     rmdir "${lock}"
   fi
 }
@@ -235,6 +254,301 @@ check_deadline_returns_success_not_requested_status() {
   if [[ "${status}" -ne 0 ]]; then
     echo "FAIL - a successful deadline run returns success: got requested status ${status}"
     fail=1
+  fi
+}
+
+check_owner_visible_through_ps_is_not_stale() {
+  local dead_pid status=0 old_path
+  mkdir -p "${state}/bin"
+  cat > "${state}/bin/ps" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "${PS_START}"
+EOF
+  chmod +x "${state}/bin/ps"
+  bash -c 'exit 0' &
+  dead_pid=$!
+  wait "${dead_pid}"
+  mkdir "${lock}"
+  printf '%s\n' "${dead_pid}" > "${lock}/pid"
+  printf 'ps:recorded-owner-start\n' > "${lock}/start"
+  old_path="${PATH}"
+  export PATH="${state}/bin:${PATH}" PS_START='recorded-owner-start'
+  run_target_with_deadline eperm || status=$?
+  rm -f "${state}/bin/ps"
+  PATH="${old_path}"
+  unset PS_START
+  if [[ "${status}" -ne 124 ]]; then
+    echo "FAIL - an owner visible through ps is not stale: expected a waiting run, got ${status}"
+    fail=1
+  fi
+  if grep --quiet 'stale e2e lock' "${state}/eperm.output"; then
+    echo "FAIL - an owner visible through ps is not stale: reported a stale lock"
+    fail=1
+  fi
+  if ! grep --quiet --fixed-strings "waiting for PID ${dead_pid}" "${state}/eperm.output"; then
+    echo "FAIL - an owner visible through ps is not stale: the owner was never evaluated"
+    fail=1
+  fi
+  if [[ -d "${lock}" ]]; then
+    rm -f "${lock}/pid" "${lock}/start"
+    rmdir "${lock}"
+  fi
+}
+
+check_reused_pid_is_stale() {
+  local live_pid status=0
+  sleep 30 &
+  live_pid=$!
+  mkdir "${lock}"
+  printf '%s\n' "${live_pid}" > "${lock}/pid"
+  if [[ "$(process_start_for_test "${live_pid}")" == proc:* ]]; then
+    printf 'proc:0\n' > "${lock}/start"
+  else
+    printf 'ps:original-owner-start\n' > "${lock}/start"
+  fi
+  run_target_with_deadline reused || status=$?
+  terminate_tree "${live_pid}"
+  wait "${live_pid}" 2>/dev/null || true
+  if [[ "${status}" -eq 0 || "${status}" -eq 124 ]]; then
+    echo "FAIL - a reused PID is stale: expected refusal, got ${status}"
+    fail=1
+  fi
+  if ! grep --quiet 'was replaced' "${state}/reused.output"; then
+    echo "FAIL - a reused PID is stale: the diagnostic does not identify replacement"
+    fail=1
+  fi
+  if ! grep --quiet --fixed-strings "rm -r ${lock}" "${state}/reused.output"; then
+    echo "FAIL - a reused PID is stale: the recovery command is missing"
+    fail=1
+  fi
+  if [[ -d "${lock}" ]]; then
+    rm -f "${lock}/pid" "${lock}/start"
+    rmdir "${lock}"
+  fi
+}
+
+check_marker_written_between_reads_is_not_replaced() {
+  local live_pid other_start status=0 old_path
+  sleep 30 &
+  live_pid=$!
+  OWNER_START="$(process_start_for_test "${live_pid}")"
+  other_start="${OWNER_START%%:*}:not-the-owner"
+  mkdir -p "${state}/bin"
+  cat > "${state}/bin/cat" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+output="$(/bin/cat "$@")"
+if [[ "${1:-}" == "${LOCK_DIR}/start" && ! -e "${STATE}/start-rewritten" ]]; then
+  : > "${STATE}/start-rewritten"
+  printf '%s\n' "${OWNER_START}" > "${LOCK_DIR}/start"
+fi
+printf '%s\n' "${output}"
+EOF
+  chmod +x "${state}/bin/cat"
+  rm -f "${state}/start-rewritten"
+  mkdir "${lock}"
+  printf '%s\n' "${other_start}" > "${lock}/start"
+  printf '%s\n' "${live_pid}" > "${lock}/pid"
+  old_path="${PATH}"
+  export PATH="${state}/bin:${PATH}" LOCK_DIR="${lock}" OWNER_START
+  run_target_with_deadline between || status=$?
+  PATH="${old_path}"
+  unset LOCK_DIR OWNER_START
+  rm -f "${state}/bin/cat"
+  terminate_tree "${live_pid}"
+  wait "${live_pid}" 2>/dev/null || true
+  if [[ ! -e "${state}/start-rewritten" ]]; then
+    echo "FAIL - a marker written between reads is not replaced: the marker was never rewritten"
+    fail=1
+  fi
+  if [[ "${status}" -ne 124 ]]; then
+    echo "FAIL - a marker written between reads is not replaced: expected a waiting run, got ${status}"
+    fail=1
+  fi
+  if ! grep --quiet --fixed-strings "waiting for PID ${live_pid}" "${state}/between.output"; then
+    echo "FAIL - a marker written between reads is not replaced: the owner was never named"
+    fail=1
+  fi
+  if [[ -d "${lock}" ]]; then
+    rm -f "${lock}/pid" "${lock}/start"
+    rmdir "${lock}"
+  fi
+}
+
+check_marker_of_another_format_is_not_replaced() {
+  local live_pid status=0
+  sleep 30 &
+  live_pid=$!
+  mkdir "${lock}"
+  printf '%s\n' "${live_pid}" > "${lock}/pid"
+  printf 'foreign:value\n' > "${lock}/start"
+  run_target_with_deadline foreign || status=$?
+  terminate_tree "${live_pid}"
+  wait "${live_pid}" 2>/dev/null || true
+  if [[ "${status}" -ne 124 ]]; then
+    echo "FAIL - a marker of another format is not replaced: expected a waiting run, got ${status}"
+    fail=1
+  fi
+  if ! grep --quiet --fixed-strings "waiting for PID ${live_pid}" "${state}/foreign.output"; then
+    echo "FAIL - a marker of another format is not replaced: the owner was never evaluated"
+    fail=1
+  fi
+  if [[ -d "${lock}" ]]; then
+    rm -f "${lock}/pid" "${lock}/start"
+    rmdir "${lock}"
+  fi
+}
+
+write_holder_command() {
+  cat > "${state}/hold" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s:start\n' "$1" >> "${STATE}/events"
+if [[ "$1" == "holder" ]]; then
+  : > "${STATE}/holder.started"
+  while [[ ! -e "${STATE}/release-holder" ]]; do
+    sleep 0.02
+  done
+fi
+printf '%s:end\n' "$1" >> "${STATE}/events"
+EOF
+  chmod +x "${state}/hold"
+  rm -f "${state}/holder.started" "${state}/release-holder"
+  : > "${state}/events"
+}
+
+check_slow_marker_does_not_expose_an_ownerless_lock() {
+  local real_ps holder_pid waiter_pid
+  if [[ "$(process_start_for_test "$$")" == proc:* ]]; then
+    echo "skip - a slow marker does not expose an ownerless lock: the marker comes from /proc, ps is not called"
+    return
+  fi
+  real_ps="$(command -v ps)"
+  mkdir -p "${state}/slow"
+  cat > "${state}/slow/ps" <<'EOF'
+#!/usr/bin/env bash
+sleep 0.5
+exec "${REAL_PS}" "$@"
+EOF
+  chmod +x "${state}/slow/ps"
+  write_holder_command
+  PATH="${state}/slow:${PATH}" REAL_PS="${real_ps}" STATE="${state}" \
+    "${script_dir}/e2e-lock.sh" "${lock}" "${state}/hold" holder > "${state}/slow-holder.output" 2>&1 &
+  holder_pid=$!
+  if ! wait_for "${lock}"; then
+    echo "FAIL - a slow marker does not expose an ownerless lock: the holder took no lock"
+    fail=1
+    : > "${state}/release-holder"
+    wait "${holder_pid}" || true
+    return
+  fi
+  STATE="${state}" "${script_dir}/e2e-lock.sh" "${lock}" "${state}/hold" waiter > "${state}/slow-waiter.output" 2>&1 &
+  waiter_pid=$!
+  for _ in {1..250}; do
+    grep --quiet 'waiting for' "${state}/slow-waiter.output" 2>/dev/null && break
+    sleep 0.02
+  done
+  : > "${state}/release-holder"
+  wait "${holder_pid}" || true
+  wait "${waiter_pid}" || true
+  if ! grep --quiet --fixed-strings "waiting for PID ${holder_pid}" "${state}/slow-waiter.output"; then
+    echo "FAIL - a slow marker does not expose an ownerless lock: the waiter did not name the holder"
+    fail=1
+  fi
+  if grep --quiet 'owner unknown' "${state}/slow-waiter.output"; then
+    echo "FAIL - a slow marker does not expose an ownerless lock: a live lock was reported without an owner"
+    fail=1
+  fi
+  rm -rf "${state}/slow"
+}
+
+check_owner_is_named_once_known() {
+  local live_pid waiter_pid
+  sleep 30 &
+  live_pid=$!
+  mkdir "${lock}"
+  run_target named &
+  waiter_pid=$!
+  for _ in {1..250}; do
+    grep --quiet 'owner unknown' "${state}/named.output" 2>/dev/null && break
+    sleep 0.02
+  done
+  process_start_for_test "${live_pid}" > "${lock}/start"
+  printf '%s\n' "${live_pid}" > "${lock}/pid"
+  for _ in {1..250}; do
+    grep --quiet --fixed-strings "waiting for PID ${live_pid}" "${state}/named.output" && break
+    sleep 0.02
+  done
+  if ! grep --quiet --fixed-strings "waiting for PID ${live_pid}" "${state}/named.output"; then
+    echo "FAIL - the owner is named once known: the waiter never named PID ${live_pid}"
+    fail=1
+  fi
+  rm -f "${lock}/pid" "${lock}/start"
+  rmdir "${lock}"
+  wait "${waiter_pid}" || true
+  terminate_tree "${live_pid}"
+  wait "${live_pid}" 2>/dev/null || true
+}
+
+check_start_is_timezone_independent() {
+  local live_pid status=0 previous_tz="${TZ-}"
+  if [[ "$(process_start_for_test "$$")" == proc:* ]]; then
+    echo "skip - owner start is timezone independent: the marker comes from /proc, ps is not called"
+    return
+  fi
+  sleep 30 &
+  live_pid=$!
+  mkdir "${lock}"
+  printf '%s\n' "${live_pid}" > "${lock}/pid"
+  process_start_for_test "${live_pid}" > "${lock}/start"
+  export TZ=EST5EDT
+  run_target_with_deadline timezone || status=$?
+  if [[ -n "${previous_tz}" ]]; then
+    export TZ="${previous_tz}"
+  else
+    unset TZ
+  fi
+  terminate_tree "${live_pid}"
+  wait "${live_pid}" 2>/dev/null || true
+  if [[ "${status}" -ne 124 ]]; then
+    echo "FAIL - owner start is timezone independent: expected a waiting run, got ${status}"
+    fail=1
+  fi
+  if ! grep --quiet --fixed-strings "waiting for PID ${live_pid}" "${state}/timezone.output"; then
+    echo "FAIL - owner start is timezone independent: the owner was never evaluated"
+    fail=1
+  fi
+  if grep --quiet 'stale e2e lock' "${state}/timezone.output"; then
+    echo "FAIL - owner start is timezone independent: reported a stale lock"
+    fail=1
+  fi
+  if [[ -d "${lock}" ]]; then
+    rm -f "${lock}/pid" "${lock}/start"
+    rmdir "${lock}"
+  fi
+}
+
+check_dead_owner_with_marker_is_stale() {
+  local dead_pid status=0
+  bash -c 'exit 0' &
+  dead_pid=$!
+  wait "${dead_pid}"
+  mkdir "${lock}"
+  process_start_for_test "$$" > "${lock}/start"
+  printf '%s\n' "${dead_pid}" > "${lock}/pid"
+  run_target_with_deadline deadmarked || status=$?
+  if [[ "${status}" -eq 0 || "${status}" -eq 124 ]]; then
+    echo "FAIL - a dead owner with a marker is stale: expected refusal, got ${status}"
+    fail=1
+  fi
+  if ! grep --quiet --fixed-strings "owner PID ${dead_pid} is not running; recover with: rm -r ${lock}" "${state}/deadmarked.output"; then
+    echo "FAIL - a dead owner with a marker is stale: the diagnostic does not name the dead owner and recovery"
+    fail=1
+  fi
+  if [[ -d "${lock}" ]]; then
+    rm -f "${lock}/pid" "${lock}/start"
+    rmdir "${lock}"
   fi
 }
 
@@ -404,7 +718,7 @@ EOF
     terminate_tree "${wrapper_pid}"
     wait "${wrapper_pid}" 2>/dev/null || true
     if [[ -d "${lock}" ]]; then
-      rm -f "${lock}/pid"
+      rm -f "${lock}/pid" "${lock}/start"
       rmdir "${lock}"
     fi
     return
@@ -418,7 +732,7 @@ EOF
   if [[ -d "${lock}" ]]; then
     echo "FAIL - a second interrupt during cleanup: the lock remains"
     fail=1
-    rm -f "${lock}/pid"
+    rm -f "${lock}/pid" "${lock}/start"
     rmdir "${lock}"
   fi
   rm -f "${state}/bin/rm"
@@ -502,6 +816,14 @@ case "${1:-all}" in
     check_signalled_run_keeps_lock_until_command_exits
     check_failed_run_releases_the_lock
     check_deadline_returns_success_not_requested_status
+    check_owner_visible_through_ps_is_not_stale
+    check_reused_pid_is_stale
+    check_marker_written_between_reads_is_not_replaced
+    check_start_is_timezone_independent
+    check_marker_of_another_format_is_not_replaced
+    check_slow_marker_does_not_expose_an_ownerless_lock
+    check_owner_is_named_once_known
+    check_dead_owner_with_marker_is_stale
     check_stale_lock_refuses_to_run
     check_missing_lock_parent_fails
     check_stale_check_ignores_a_normal_release
@@ -511,11 +833,11 @@ case "${1:-all}" in
     check_non_directory_lock_fails
     check_lock_without_owner_announces_path
     ;;
-  check_e2e_down_waits_for_the_run | check_concurrent_runs_are_serialized | check_signalled_run_keeps_lock_until_command_exits | check_failed_run_releases_the_lock | check_deadline_returns_success_not_requested_status | check_stale_lock_refuses_to_run | check_missing_lock_parent_fails | check_stale_check_ignores_a_normal_release | check_mkdir_error_check_ignores_a_normal_release | check_second_interrupt_during_cleanup_releases_lock | check_recovery_command_quotes_the_path | check_non_directory_lock_fails | check_lock_without_owner_announces_path)
+  check_e2e_down_waits_for_the_run | check_concurrent_runs_are_serialized | check_signalled_run_keeps_lock_until_command_exits | check_failed_run_releases_the_lock | check_deadline_returns_success_not_requested_status | check_owner_visible_through_ps_is_not_stale | check_reused_pid_is_stale | check_marker_written_between_reads_is_not_replaced | check_start_is_timezone_independent | check_marker_of_another_format_is_not_replaced | check_slow_marker_does_not_expose_an_ownerless_lock | check_owner_is_named_once_known | check_dead_owner_with_marker_is_stale | check_stale_lock_refuses_to_run | check_missing_lock_parent_fails | check_stale_check_ignores_a_normal_release | check_mkdir_error_check_ignores_a_normal_release | check_second_interrupt_during_cleanup_releases_lock | check_recovery_command_quotes_the_path | check_non_directory_lock_fails | check_lock_without_owner_announces_path)
     "$1"
     ;;
   *)
-    echo "usage: $0 [all|check_e2e_down_waits_for_the_run|check_concurrent_runs_are_serialized|check_signalled_run_keeps_lock_until_command_exits|check_failed_run_releases_the_lock|check_deadline_returns_success_not_requested_status|check_stale_lock_refuses_to_run|check_missing_lock_parent_fails|check_stale_check_ignores_a_normal_release|check_mkdir_error_check_ignores_a_normal_release|check_second_interrupt_during_cleanup_releases_lock|check_recovery_command_quotes_the_path|check_non_directory_lock_fails|check_lock_without_owner_announces_path]" >&2
+    echo "usage: $0 [all|check_e2e_down_waits_for_the_run|check_concurrent_runs_are_serialized|check_signalled_run_keeps_lock_until_command_exits|check_failed_run_releases_the_lock|check_deadline_returns_success_not_requested_status|check_owner_visible_through_ps_is_not_stale|check_reused_pid_is_stale|check_marker_written_between_reads_is_not_replaced|check_start_is_timezone_independent|check_marker_of_another_format_is_not_replaced|check_slow_marker_does_not_expose_an_ownerless_lock|check_owner_is_named_once_known|check_dead_owner_with_marker_is_stale|check_stale_lock_refuses_to_run|check_missing_lock_parent_fails|check_stale_check_ignores_a_normal_release|check_mkdir_error_check_ignores_a_normal_release|check_second_interrupt_during_cleanup_releases_lock|check_recovery_command_quotes_the_path|check_non_directory_lock_fails|check_lock_without_owner_announces_path]" >&2
     exit 2
     ;;
 esac
