@@ -28,8 +28,8 @@ Contract items: [M-P1](dev/contract.md#m-p1), [N-P1](dev/contract.md#n-p1), [M-K
 | `--default-network` | `ROBOTLB_DEFAULT_NETWORK` | empty | Private network a balancer is attached to when the Service has no `robotlb/lb-network` annotation. With a network the targets are the nodes' private addresses. |
 | `--dynamic-node-selector` | `ROBOTLB_DYNAMIC_NODE_SELECTOR` | `true` | Choose target nodes by the Service's external traffic policy. `false` targets the admitted nodes `robotlb/node-selector` selects, or the admitted nodes when there is no annotation, whatever the policy ([M-C1](dev/contract.md#m-c1)). |
 | `--default-lb-retries` | `ROBOTLB_DEFAULT_LB_RETRIES` | `3` | Health check retries, 1 to 5. |
-| `--default-lb-timeout` | `ROBOTLB_DEFAULT_LB_TIMEOUT` | `10` | Health check timeout in seconds, 1 to 60. |
-| `--default-lb-interval` | `ROBOTLB_DEFAULT_LB_INTERVAL` | `15` | Health check interval in seconds, 3 to 60. |
+| `--default-lb-timeout` | `ROBOTLB_DEFAULT_LB_TIMEOUT` | `10` | Health check timeout in seconds, 1 to 60 and not above `--default-lb-interval`. |
+| `--default-lb-interval` | `ROBOTLB_DEFAULT_LB_INTERVAL` | `15` | Health check interval in seconds, 3 to 60 and not below `--default-lb-timeout`. |
 | `--default-lb-location` | `ROBOTLB_DEFAULT_LB_LOCATION` | empty | Hetzner Cloud location of new balancers. Empty places a new balancer by its Primary IP or its network, else in `hel1`; see [placement](behaviour.md#placement). |
 | `--default-lb-type` | `ROBOTLB_DEFAULT_LB_TYPE` | `lb11` | Hetzner Cloud balancer type. |
 | `--default-lb-algorithm` | `ROBOTLB_DEFAULT_LB_ALGORITHM` | `least-connections` | Balancer algorithm: `round-robin` or `least-connections`. |

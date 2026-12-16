@@ -137,8 +137,8 @@ func Bind(flags *pflag.FlagSet) (*viper.Viper, error) {
 	flags.String(keyDefaultNetwork, "", "private network to attach balancers to when the service names none")
 	boolFlag(flags, keyDynamicNodeSelector, true, "pick target nodes by the service's external traffic policy; false picks them by the robotlb/node-selector annotation alone")
 	flags.String(keyDefaultLBRetries, "3", "health check retries, 1 to 5")
-	flags.String(keyDefaultLBTimeout, "10", "health check timeout in seconds, 1 to 60")
-	flags.String(keyDefaultLBInterval, "15", "health check interval in seconds, 3 to 60")
+	flags.String(keyDefaultLBTimeout, "10", "health check timeout in seconds, 1 to 60, at most the interval")
+	flags.String(keyDefaultLBInterval, "15", "health check interval in seconds, 3 to 60, at least the timeout")
 	flags.String(keyDefaultLBLocation, "", "Hetzner location of new balancers; empty puts one in the location of its Primary IP, else the zone of its network, else hel1")
 	flags.String(keyDefaultLBType, "lb11", "Hetzner balancer type")
 	flags.String(keyDefaultLBAlgorithm, string(hetzner.AlgorithmLeastConnections), "balancer algorithm: round-robin or least-connections")
@@ -215,6 +215,8 @@ func Load(settings *viper.Viper) (*Config, error) {
 		MaxConcurrentReconciles:   r.integer(keyMaxConcurrentReconciles, 1, math.MaxInt32),
 	}
 
+	r.intervalAtLeastTimeout(cfg.DefaultLBInterval, cfg.DefaultLBTimeout)
+
 	if len(r.errs) > 0 {
 		return nil, errors.Join(r.errs...)
 	}
@@ -246,10 +248,28 @@ func parseLocalHealthCheck(value string) (LocalHealthCheck, error) {
 type reader struct {
 	settings *viper.Viper
 	errs     []error
+	rejected map[string]bool
 }
 
 func (r *reader) reject(key string, err error) {
+	if r.rejected == nil {
+		r.rejected = map[string]bool{}
+	}
+
+	r.rejected[key] = true
 	r.errs = append(r.errs, errors.Mark(errors.Wrapf(err, "--%s (%s)", key, envName(key)), ErrInvalid))
+}
+
+// intervalAtLeastTimeout rejects a default interval below the default
+// timeout, which Hetzner refuses in a health check, unless either of them is
+// already rejected.
+func (r *reader) intervalAtLeastTimeout(interval, timeout time.Duration) {
+	if interval >= timeout || r.rejected[keyDefaultLBInterval] || r.rejected[keyDefaultLBTimeout] {
+		return
+	}
+
+	r.reject(keyDefaultLBInterval, errors.Newf("%d is below the timeout %d of --%s (%s)",
+		interval/time.Second, timeout/time.Second, keyDefaultLBTimeout, envName(keyDefaultLBTimeout)))
 }
 
 func envName(key string) string {
