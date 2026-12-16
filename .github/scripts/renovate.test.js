@@ -1,5 +1,5 @@
-// Every pinned toolchain version in the workflows has a Renovate manager
-// that tracks it; otherwise it silently stays behind.
+// Every pinned toolchain version in the workflows and the Makefile has a
+// Renovate manager that tracks it; otherwise it silently stays behind.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -75,7 +75,19 @@ function versionPinsInLines(file, lines) {
       const name = match[1];
       const nameStart = match.index + match[0].length - name.length;
       const nameEnd = nameStart + name.length;
-      if (/\$\{[^}]*$/.test(trimmed.slice(0, nameStart))) {
+      const before = trimmed.slice(0, nameStart);
+      const rest = trimmed.slice(nameEnd);
+      // A name directly after ${ or $( is a reference unless a default or an
+      // assignment with a literal value follows it.
+      let separator;
+      if (before.endsWith('${')) {
+        separator = /^:?[-=](?=[^}\s])/.exec(rest);
+      } else if (before.endsWith('$(')) {
+        separator = /^=(?=[^)\s])/.exec(rest);
+      } else {
+        separator = /^\s*(?:\?=|=|:)\s*/.exec(rest);
+      }
+      if (!separator && /\$[({]#?$/.test(before)) {
         continue;
       }
       const valueEnd = matchIndex + 1 < matches.length ? matches[matchIndex + 1].index : trimmed.length;
@@ -83,13 +95,12 @@ function versionPinsInLines(file, lines) {
       if (!remainder.trim()) {
         continue;
       }
-      const separator = /^\s*(?:\?=|=|:)\s*/.exec(trimmed.slice(nameEnd));
       const span = separator ? literalSpan(trimmed, nameEnd + separator[0].length) : null;
       const literal = span ? trimmed.slice(span[0], span[1]) : remainder;
       if (literal.includes('$')) {
         continue;
       }
-      let kind = /^\s*:/.test(trimmed.slice(nameEnd)) ? 'env-block VERSION key' : 'run-step VERSION assignment';
+      let kind = separator?.[0].trim() === ':' ? 'env-block VERSION key' : 'run-step VERSION assignment';
       if (name.endsWith('_IMAGE')) {
         kind = 'run-step IMAGE assignment';
       }
@@ -104,17 +115,26 @@ function versionPinsInLines(file, lines) {
 }
 
 function toolVersionPins() {
-  return workflowFiles().flatMap(({ file, lines }) => versionPinsInLines(file, lines));
+  const files = workflowFiles();
+  files.push({ file: 'Makefile', lines: fs.readFileSync(path.join(root, 'Makefile'), 'utf8').split('\n') });
+  return files.flatMap(({ file, lines }) => versionPinsInLines(file, lines));
 }
 
 function trackedBy(file, line, datasource) {
+  const pin = versionPinsInLines(file, [line])[0];
+  if (!pin || pin.valueStart === null || pin.valueEnd === null) {
+    return false;
+  }
   return (config.customManagers || []).some((manager) =>
     manager.datasourceTemplate === datasource &&
     manager.managerFilePatterns.some((pattern) => filePattern(pattern).test(file)) &&
-    manager.matchStrings.some((source) => {
-      const match = new RegExp(source).exec(line);
-      return match !== null && /^\d+(\.\d+)*$/.test(match.groups.currentValue);
-    }));
+    manager.matchStrings.some((source) => [...line.matchAll(new RegExp(source, 'dg'))].some((match) => {
+      if (!match.indices?.groups?.currentValue) {
+        return false;
+      }
+      const [start, end] = match.indices.groups.currentValue;
+      return start === pin.valueStart && end === pin.valueEnd;
+    })));
 }
 
 function trackedPin(pin) {
@@ -149,6 +169,9 @@ for (const kind of ['version input', 'run-step VERSION assignment', 'run-step IM
     const pins = toolVersionPins().filter((pin) => pin.kind === kind);
     assert.ok(pins.length > 0, `the workflows contain a ${kind}`);
     for (const pin of pins) {
+      if (envVersionExemptions.has(pin.name)) {
+        continue;
+      }
       assert.ok(trackedPin(pin), `unsupported or untracked pin: ${pin.file}:${pin.number}: ${pin.line.trim()}`);
     }
   });
@@ -190,15 +213,23 @@ test('scanner finds version and image pins by variable name', () => {
     '{ version: "v1.0.0" }',
     'version: ${{ inputs.version }}',
     'go install "example.com/tool@${K8S_VERSION}"',
+    'GOBIN=$(CURDIR) go install example.com/tool@$(SETUP_ENVTEST_VERSION)',
     'echo "${KIND_VERSION}"',
     'custom KIND_VERSION "${KIND_VERSION}"',
     '# FOO_VERSION="v1.0.0"',
     'echo "$version: done"',
     "  foo.version: '1.0'",
+    'OUT=$(KIND_VERSION="v0.20.0" kind version)',
+    'kind_version="${KIND_VERSION:-v0.20.0}"',
+    'echo "${KIND_VERSION#v}"',
+    'test -n "${KIND_VERSION:?missing}"',
+    'echo "${KIND_VERSION:-}"',
+    'echo "${#KIND_VERSION}"',
+    'tag := $(KIND_VERSION:v%=%)',
   ];
   const pins = versionPinsInLines('.github/workflows/synthetic.yaml', lines);
   const names = pins.map((pin) => pin.name);
-  assert.deepEqual(names, ['K8S_VERSION', 'KIND_VERSION', 'SHELLCHECK_IMAGE', 'KIND_VERSION', 'K8S_VERSION', 'K8S_VERSION', 'KIND_VERSION', 'K8S_VERSION', 'version', 'version']);
+  assert.deepEqual(names, ['K8S_VERSION', 'KIND_VERSION', 'SHELLCHECK_IMAGE', 'KIND_VERSION', 'K8S_VERSION', 'K8S_VERSION', 'KIND_VERSION', 'K8S_VERSION', 'version', 'version', 'KIND_VERSION', 'KIND_VERSION']);
   assert.ok(!trackedPin(pins.find((pin) => pin.name === 'K8S_VERSION' && pin.valueStart === null)));
 });
 
@@ -273,4 +304,87 @@ test('trackedPin matches only the named pin on its own line', () => {
   assert.equal(multiplePins.length, 2);
   assert.ok(!trackedPin(multiplePins.find((pin) => pin.name === 'KIND_VERSION')));
   assert.ok(trackedPin(multiplePins.find((pin) => pin.name === 'K8S_VERSION')));
+});
+
+test('Go and Python managers keep prerelease suffixes', () => {
+  const file = '.github/workflows/pr.yaml';
+  for (const [key, datasource, value] of [['go-version', 'golang-version', '1.27.0-rc.1'], ['python-version', 'python-version', '3.15.0-rc.1']]) {
+    const line = `  ${key}: '${value}'`;
+    assert.ok(trackedBy(file, line, datasource), `${key} must preserve the full ${value}`);
+  }
+});
+
+test('every Makefile VERSION assignment is tracked or explicitly exempted', () => {
+  const pins = toolVersionPins().filter((pin) => pin.file === 'Makefile');
+  assert.ok(pins.length > 0, 'the Makefile contains VERSION assignments');
+  for (const pin of pins) {
+    if (envVersionExemptions.has(pin.name)) {
+      continue;
+    }
+    assert.ok(trackedPin(pin), `unsupported or untracked pin: ${pin.file}:${pin.number}: ${pin.line.trim()}`);
+  }
+});
+
+function k8sApiVersion() {
+  const goMod = fs.readFileSync(path.join(root, 'go.mod'), 'utf8');
+  const api = /^\s*k8s\.io\/api\s+v(0\.\d+\.\d+)\s*$/m.exec(goMod);
+  assert.ok(api, 'go.mod must pin k8s.io/api');
+  return api[1];
+}
+
+function envtestPins() {
+  return toolVersionPins().filter((pin) => pin.name === 'ENVTEST_K8S_VERSION');
+}
+
+function pinValue(pin) {
+  return pin.valueStart === null ? null : pin.line.slice(pin.valueStart, pin.valueEnd);
+}
+
+function envtestAdvice(apiVersion) {
+  return `Bump ENVTEST_K8S_VERSION in pr.yaml and Makefile to a 1.${apiVersion.split('.')[1]}.x release shown by setup-envtest list`;
+}
+
+function envtestMinorErrors(pins, apiVersion) {
+  const apiMinor = apiVersion.split('.')[1];
+  return pins
+    .filter((pin) => /^1\.(\d+)\.\d+$/.exec(pinValue(pin) ?? '')?.[1] !== apiMinor)
+    .map((pin) => `${pin.file}:${pin.number}: ${pinValue(pin) ?? pin.line.trim()}. ${envtestAdvice(apiVersion)}`);
+}
+
+function envtestValueErrors(pins, apiVersion) {
+  if (new Set(pins.map(pinValue)).size <= 1) {
+    return [];
+  }
+  const values = pins.map((pin) => `${pin.file}:${pin.number}=${pinValue(pin)}`).join(', ');
+  return [`ENVTEST_K8S_VERSION values differ (${values}). ${envtestAdvice(apiVersion)}`];
+}
+
+test('every ENVTEST_K8S_VERSION pin stays on the k8s.io/api minor', () => {
+  const pins = envtestPins();
+  for (const file of ['.github/workflows/pr.yaml', 'Makefile']) {
+    assert.ok(pins.some((pin) => pin.file === file), `${file} must pin ENVTEST_K8S_VERSION`);
+  }
+  assert.deepEqual(envtestMinorErrors(pins, k8sApiVersion()), []);
+});
+
+test('every ENVTEST_K8S_VERSION pin has the same value', () => {
+  assert.deepEqual(envtestValueErrors(envtestPins(), k8sApiVersion()), []);
+});
+
+test('ENVTEST_K8S_VERSION checks apply to pins outside pr.yaml and the Makefile', () => {
+  const file = '.github/workflows/other.yaml';
+  const wrongMinor = versionPinsInLines(file, ['  ENVTEST_K8S_VERSION="1.30.0"']);
+  assert.equal(envtestMinorErrors(wrongMinor, '0.37.4').length, 1);
+  const rightMinor = versionPinsInLines(file, ['  ENVTEST_K8S_VERSION="1.37.2"']);
+  assert.deepEqual(envtestMinorErrors(rightMinor, '0.37.4'), []);
+  const suffixed = versionPinsInLines(file, ['  ENVTEST_K8S_VERSION="1.37.0-rc.1"']);
+  assert.equal(envtestMinorErrors(suffixed, '0.37.4').length, 1);
+  const shellDefault = versionPinsInLines(file, ['  : "${ENVTEST_K8S_VERSION:-1.37.0}"']);
+  assert.equal(pinValue(shellDefault[0]), '1.37.0');
+  assert.deepEqual(envtestMinorErrors(shellDefault, '0.37.4'), []);
+  const samePatch = versionPinsInLines(file, ['  ENVTEST_K8S_VERSION: "1.37.0"', '  ENVTEST_K8S_VERSION="1.37.0"']);
+  assert.deepEqual(envtestValueErrors(samePatch, '0.37.4'), []);
+  const otherPatch = versionPinsInLines(file, ['  ENVTEST_K8S_VERSION: "1.37.0"', '  ENVTEST_K8S_VERSION="1.37.2"']);
+  assert.deepEqual(envtestMinorErrors(otherPatch, '0.37.4'), []);
+  assert.equal(envtestValueErrors(otherPatch, '0.37.4').length, 1);
 });
