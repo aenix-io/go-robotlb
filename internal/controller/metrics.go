@@ -5,14 +5,15 @@ import (
 
 	"github.com/cockroachdb/errors"
 	"github.com/prometheus/client_golang/prometheus"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/aenix-io/go-robotlb/internal/hetzner"
 )
 
-// ServiceMetrics are the gauges of the services the controller serves, as
-// their last successful reconcile in this process left them, until a
-// release of them gets through its Hetzner calls.
+// ServiceMetrics are the service gauges of this controller process, updated
+// by reconciles and cleared by release or name-based cleanup.
 type ServiceMetrics struct {
 	balancers, missing, dropped, pending, failed prometheus.Gauge
 
@@ -28,7 +29,7 @@ type serviceState struct {
 
 // gaugeScope ends the help of each service gauge with when a service
 // counts in it.
-const gaugeScope = " A successful reconcile in this process sets what a service adds here, and a release of it that gets through its Hetzner Cloud calls removes it."
+const gaugeScope = " A successful reconcile in this process sets what a service adds here. An owned paused Service with a published address that this process does not know yet counts only as having a balancer. A release that gets through its Hetzner Cloud calls or a deleted or no longer served Service forgotten by name removes it."
 
 // NewServiceMetrics registers the service gauges in registry, or takes the
 // ones another reconciler of the process registered there; each adds its
@@ -39,7 +40,7 @@ func NewServiceMetrics(registry prometheus.Registerer) *ServiceMetrics {
 		missing:   gauge(registry, "robotlb_services_targets_missing", "Services whose load balancer refused some of their targets."+gaugeScope),
 		dropped:   gauge(registry, "robotlb_targets_dropped", "Wanted IP targets the limit of the balancer type left out, summed over the services."+gaugeScope),
 		pending:   gauge(registry, "robotlb_certificates_pending", "Services whose managed certificate is not issued yet and that do not count as failed."+gaugeScope),
-		failed:    gauge(registry, "robotlb_certificates_failed", "Services whose managed certificate a successful reconcile found failed or refused, until it is issued or the domains change; a restart, a change of leader or a completed release forgets the failure."+gaugeScope),
+		failed:    gauge(registry, "robotlb_certificates_failed", "Services whose managed certificate a successful reconcile found failed or refused, until it is issued or the domains change; a restart, a change of leader, a completed release or name-based cleanup forgets the failure."+gaugeScope),
 		services:  map[types.UID]serviceState{},
 	}
 }
@@ -84,6 +85,24 @@ func (m *ServiceMetrics) observe(uid types.UID, result *hetzner.Result, failed b
 	m.services[uid] = now
 	m.add(now, 1)
 	m.add(old, -1)
+}
+
+// observePaused counts a paused Service that carries the finalizer and has
+// a published address as having a balancer only when its UID is not known.
+func (m *ServiceMetrics) observePaused(svc *corev1.Service) {
+	if m == nil || len(svc.Status.LoadBalancer.Ingress) == 0 || !controllerutil.ContainsFinalizer(svc, Finalizer) {
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if _, known := m.services[svc.UID]; known {
+		return
+	}
+
+	m.services[svc.UID] = serviceState{}
+	m.balancers.Inc()
 }
 
 func (m *ServiceMetrics) forget(uid types.UID) {

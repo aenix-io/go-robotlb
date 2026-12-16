@@ -71,11 +71,11 @@ Tests: `TestReleaseDeletesEveryBalancerLabelledWithTheServiceUID`, `TestReleaseW
 
 ### M-S4
 
-A reconcile that reads a Service as NotFound, or finds it without the controller's finalizer when it is being deleted or is no longer served, forgets the memo record, per-service history and service gauges for that NamespacedName, also when the UID is no longer available. It makes no Hetzner request and deletes no balancer. A Service recreated under the same name drops the previous UID's records.
+A reconcile that reads a Service as NotFound, or finds it without the controller's finalizer when it is being deleted or is no longer served, forgets the memo record, per-service history and service gauges for that NamespacedName, also when the UID is no longer available. A read error other than NotFound leaves this state unchanged. It makes no Hetzner request and deletes no balancer. A Service recreated under the same name drops the previous UID's records.
 
 Status: covered
 
-Tests: `TestServiceWithoutFinalizerForgetsStateByName`, `TestRecreatedServiceReplacesStateOfPreviousUID`, `TestMissingServiceIsNotAnError`, `TestServiceOfAnotherClassGetsNoRequestNoFinalizerNoStatusAndNoEvent`
+Tests: `TestServiceWithoutFinalizerForgetsStateByName`, `TestRecreatedServiceReplacesStateOfPreviousUID`, `TestGetErrorKeepsPerServiceState`, `TestReleaseHistoryIsForgottenByName`, `TestClusterIPServiceLeavesNoNameIndex`, `TestMissingServiceIsNotAnError`, `TestServiceOfAnotherClassGetsNoRequestNoFinalizerNoStatusAndNoEvent`
 
 ## O. Balancer ownership and names
 

@@ -178,6 +178,82 @@ func gauges(t *testing.T, registry *prometheus.Registry) map[string]float64 {
 	return values
 }
 
+func TestGetErrorKeepsPerServiceState(t *testing.T) {
+	t.Parallel()
+
+	failGet := false
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withInterceptor(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if failGet && key.Name == "web" {
+				return errors.New("temporary get failure")
+			}
+
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}))
+	registry := prometheus.NewRegistry()
+	h.reconcile.Metrics = controller.NewServiceMetrics(registry)
+	h.balancers.result.TargetsRefused = 2
+	h.balancers.result.TargetsDropped = 3
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	svc := h.service(t, "web")
+	spec := h.balancers.LastSpec(t)
+	fingerprint := memo.Fingerprint(svc, spec.Targets, spec.Services)
+	before := gauges(t, registry)
+	failGet = true
+
+	_, err = h.run(t, "web")
+	require.ErrorContains(t, err, "failed to get the service")
+	_, unchanged := h.memo.Unchanged(svc.UID, fingerprint, h.now)
+	assert.True(t, unchanged, "the read error dropped the memo record")
+	assert.Equal(t, 1, h.reconcile.HistoryCount(), "the read error dropped the history")
+	assert.Equal(t, 1, h.reconcile.NameCount(), "the read error dropped the name index")
+	assert.Equal(t, before, gauges(t, registry), "the read error changed the gauges")
+}
+
+func TestReleaseHistoryIsForgottenByName(t *testing.T) {
+	t.Parallel()
+
+	svc := lbService("web", withClass("example.com/other"), withFinalizers(controller.Finalizer))
+	h := newHarness(t, objects(threeNodes(), objs(svc)), withInterceptor(interceptor.Funcs{
+		Patch: func(_ context.Context, _ client.WithWatch, _ client.Object, _ client.Patch, _ ...client.PatchOption) error {
+			return errors.New("finalizer patch refused")
+		},
+	}))
+	h.balancers.releaseResult.CertificatesInUse = []hetzner.CertificateInUse{{Name: "gone.shop-cert"}}
+
+	_, err := h.run(t, "web")
+	require.ErrorContains(t, err, "finalizer patch refused")
+	require.Equal(t, 1, h.reconcile.HistoryCount())
+	require.Equal(t, 1, h.reconcile.NameCount())
+
+	svc = h.service(t, "web")
+	svc.Finalizers = nil
+	require.NoError(t, h.client.Update(t.Context(), svc))
+	require.NoError(t, h.client.Delete(t.Context(), svc))
+
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	assert.Zero(t, h.reconcile.HistoryCount(), "the release history survived")
+	assert.Zero(t, h.reconcile.NameCount(), "the release name index survived")
+}
+
+func TestClusterIPServiceLeavesNoNameIndex(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, objs(lbService("web", func(svc *corev1.Service) {
+		svc.Spec.Type = corev1.ServiceTypeClusterIP
+		svc.Spec.LoadBalancerClass = nil
+	})))
+
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	assert.Zero(t, h.reconcile.NameCount(), "the unserved Service was indexed")
+	assert.Empty(t, h.balancers.Calls())
+}
+
 func TestServiceWithoutFinalizerForgetsStateByName(t *testing.T) {
 	t.Parallel()
 
@@ -231,6 +307,7 @@ func TestServiceWithoutFinalizerForgetsStateByName(t *testing.T) {
 			_, unchanged = h.memo.Unchanged(svc.UID, fingerprint, h.now)
 			assert.False(t, unchanged, "the memo record survived")
 			assert.Zero(t, h.reconcile.HistoryCount(), "the history survived")
+			assert.Zero(t, h.reconcile.NameCount(), "the name index survived")
 			assert.Equal(t, map[string]float64{
 				"robotlb_balancers_managed":        0,
 				"robotlb_services_targets_missing": 0,
@@ -274,6 +351,7 @@ func TestRecreatedServiceReplacesStateOfPreviousUID(t *testing.T) {
 	_, unchanged = h.memo.Unchanged(current.UID, memo.Fingerprint(current, spec.Targets, spec.Services), h.now)
 	assert.True(t, unchanged, "the new UID has no memo record")
 	assert.Equal(t, 1, h.reconcile.HistoryCount(), "the previous UID kept its history")
+	assert.Equal(t, 1, h.reconcile.NameCount(), "the new UID is not indexed by name")
 	assert.Equal(t, map[string]float64{
 		"robotlb_balancers_managed":        1,
 		"robotlb_services_targets_missing": 1,
