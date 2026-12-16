@@ -8,8 +8,8 @@ A Service tunes its balancer with `robotlb/*` annotations. An annotation wins ov
 | --- | --- | --- |
 | `robotlb/balancer` | Name of the balancer, used as it is. Not empty. | The default name, see [balancer names](behaviour.md#balancer-names-and-ownership). |
 | `robotlb/node-selector` | Kubernetes label selector, such as `pool=edge,zone in (a,b),!draining`. Filters the target nodes; an empty value does not filter. | No filter. |
-| `robotlb/lb-check-interval` | Health check interval, whole seconds from 3 to 60. | `--default-lb-interval`, 15 |
-| `robotlb/lb-timeout` | Health check timeout, whole seconds from 1 to 60. | `--default-lb-timeout`, 10 |
+| `robotlb/lb-check-interval` | Health check interval, whole seconds from 3 to 60 and not below the timeout. | `--default-lb-interval`, 15 |
+| `robotlb/lb-timeout` | Health check timeout, whole seconds from 1 to 60 and not above the interval. | `--default-lb-timeout`, 10 |
 | `robotlb/lb-retries` | Health check retries, 1 to 5. | `--default-lb-retries`, 3 |
 | `robotlb/lb-proxy-mode` | `true` or `false`: send the PROXY protocol header to the targets. | `--default-lb-proxy-mode-enabled`, false |
 | `robotlb/lb-network` | Name of the private network to attach the balancer to. An empty value turns the default network off for this Service. | `--default-network` |

@@ -71,7 +71,7 @@ A port the balancer cannot serve gets an error in the Service status, under `sta
 
 A Service without a port the balancer can serve gets no new balancer, an existing balancer and the status stay as they are ([N-L5](dev/contract.md#n-l5)), and its reconcile fails with an event.
 
-Each balancer service has a health check. Its interval, timeout and retries come from the `robotlb/lb-check-interval`, `robotlb/lb-timeout` and `robotlb/lb-retries` annotations or the matching defaults, within what the Hetzner Cloud API takes: 3 to 60 seconds, 1 to 60 seconds and 1 to 5. What is checked depends on the traffic policy:
+Each balancer service has a health check. Its interval, timeout and retries come from the `robotlb/lb-check-interval`, `robotlb/lb-timeout` and `robotlb/lb-retries` annotations or the matching defaults, within what the Hetzner Cloud API takes: 3 to 60 seconds, 1 to 60 seconds and 1 to 5. The interval must not be below the timeout: defaults that break this keep the controller from starting, and an interval or timeout annotation that breaks it is rejected. What is checked depends on the traffic policy:
 
 | Policy | Default check | With the setting |
 | --- | --- | --- |

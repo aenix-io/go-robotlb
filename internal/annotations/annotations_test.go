@@ -177,21 +177,89 @@ func TestAnnotationsOverrideTheConfiguredDefaults(t *testing.T) {
 func TestHealthCheckIntervalAnnotationIsThreeToSixtySeconds(t *testing.T) {
 	t.Parallel()
 
+	base := map[string]string{annotations.Timeout: "1"}
+
 	for value, want := range map[string]time.Duration{"3": 3 * time.Second, "60": time.Minute, "010": 10 * time.Second} {
-		assert.Equal(t, want, healthCheck(t, annotated(t, annotations.CheckInterval, value)).Interval, value)
+		settings := parse(t, service(merged(base, map[string]string{annotations.CheckInterval: value})), defaults())
+		assert.Equal(t, want, healthCheck(t, settings).Interval, value)
 	}
 
-	assertRejected(t, annotations.CheckInterval, "15", "2", "61", "0", "-5", "", "abc", "15s", "1.5", " 15", "0x10")
+	assertRejectedWith(t, base, annotations.CheckInterval, "15", "2", "61", "0", "-5", "", "abc", "15s", "1.5", " 15", "0x10")
 }
 
 func TestHealthCheckTimeoutAnnotationIsOneToSixtySeconds(t *testing.T) {
 	t.Parallel()
 
+	base := map[string]string{annotations.CheckInterval: "60"}
+
 	for value, want := range map[string]time.Duration{"1": time.Second, "60": time.Minute} {
-		assert.Equal(t, want, healthCheck(t, annotated(t, annotations.Timeout, value)).Timeout, value)
+		settings := parse(t, service(merged(base, map[string]string{annotations.Timeout: value})), defaults())
+		assert.Equal(t, want, healthCheck(t, settings).Timeout, value)
 	}
 
-	assertRejected(t, annotations.Timeout, "10", "0", "61", "", "10s")
+	assertRejectedWith(t, base, annotations.Timeout, "10", "0", "61", "", "10s")
+}
+
+func TestHealthCheckTimingAnnotationsKeepIntervalAtLeastTimeout(t *testing.T) {
+	t.Parallel()
+
+	t.Run("interval equals timeout", func(t *testing.T) {
+		t.Parallel()
+
+		check := healthCheck(t, parse(t, service(map[string]string{annotations.CheckInterval: "10", annotations.Timeout: "10"}), defaults()))
+		assert.Equal(t, 10*time.Second, check.Interval)
+		assert.Equal(t, 10*time.Second, check.Timeout)
+	})
+
+	for _, test := range []struct {
+		name     string
+		values   map[string]string
+		rejected string
+		reason   string
+		// notNamed is an annotation of the service the error must not name.
+		notNamed string
+	}{
+		{
+			name:     "interval below configured timeout",
+			values:   map[string]string{annotations.CheckInterval: "5"},
+			rejected: annotations.CheckInterval, reason: "must be at least the timeout of 7 seconds",
+		},
+		{
+			name:     "interval below annotated timeout",
+			values:   map[string]string{annotations.CheckInterval: "5", annotations.Timeout: "60"},
+			rejected: annotations.CheckInterval, reason: "must be at least the timeout of 60 seconds", notNamed: annotations.Timeout,
+		},
+		{
+			name:     "timeout above configured interval",
+			values:   map[string]string{annotations.Timeout: "21"},
+			rejected: annotations.Timeout, reason: "must be at most the interval of 20 seconds",
+		},
+		{
+			name:     "interval against a refused timeout",
+			values:   map[string]string{annotations.CheckInterval: "5", annotations.Timeout: "61"},
+			rejected: annotations.Timeout, notNamed: annotations.CheckInterval,
+		},
+		{
+			name:     "timeout against a refused interval",
+			values:   map[string]string{annotations.CheckInterval: "abc", annotations.Timeout: "21"},
+			rejected: annotations.CheckInterval, notNamed: annotations.Timeout,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := annotations.Parse(service(merged(test.values, map[string]string{annotations.Retries: "6"})), defaults())
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, annotations.ErrInvalid), "not marked invalid: %v", err)
+			assert.Contains(t, err.Error(), fmt.Sprintf("%s: %q", test.rejected, test.values[test.rejected]))
+			assert.Contains(t, err.Error(), fmt.Sprintf("%s: %q", annotations.Retries, "6"))
+			assert.Contains(t, err.Error(), test.reason)
+
+			if test.notNamed != "" {
+				assert.NotContains(t, err.Error(), test.notNamed+": ")
+			}
+		})
+	}
 }
 
 func TestHealthCheckRetriesAnnotationIsOneToFive(t *testing.T) {

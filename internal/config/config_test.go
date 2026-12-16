@@ -339,10 +339,10 @@ func TestUnknownLocalHealthCheckIsRejected(t *testing.T) {
 }
 
 // assertAccepts loads with --flag=value and asserts what it set.
-func assertAccepts(t *testing.T, flag, value string, want any, got func(*config.Config) any) {
+func assertAccepts(t *testing.T, flag, value string, want any, got func(*config.Config) any, args ...string) {
 	t.Helper()
 
-	cfg, err := loadWithToken(t, "--"+flag+"="+value)
+	cfg, err := loadWithToken(t, append(args, "--"+flag+"="+value)...)
 	require.NoError(t, err)
 	assert.Equal(t, want, got(cfg))
 }
@@ -362,7 +362,7 @@ func TestDefaultLBIntervalBelowThreeSecondsIsRejected(t *testing.T) {
 func TestDefaultLBIntervalOfThreeSecondsIsAccepted(t *testing.T) {
 	t.Parallel()
 
-	assertAccepts(t, "default-lb-interval", "3", 3*time.Second, interval)
+	assertAccepts(t, "default-lb-interval", "3", 3*time.Second, interval, "--default-lb-timeout=1")
 }
 
 func TestDefaultLBIntervalOfSixtySecondsIsAccepted(t *testing.T) {
@@ -392,13 +392,55 @@ func TestDefaultLBTimeoutOfOneSecondIsAccepted(t *testing.T) {
 func TestDefaultLBTimeoutOfSixtySecondsIsAccepted(t *testing.T) {
 	t.Parallel()
 
-	assertAccepts(t, "default-lb-timeout", "60", 60*time.Second, timeout)
+	assertAccepts(t, "default-lb-timeout", "60", 60*time.Second, timeout, "--default-lb-interval=60")
 }
 
 func TestDefaultLBTimeoutAboveSixtySecondsIsRejected(t *testing.T) {
 	t.Parallel()
 
 	assertRejectsFlagValues(t, "default-lb-timeout", "ROBOTLB_DEFAULT_LB_TIMEOUT", "61")
+}
+
+func TestDefaultLBIntervalBelowTheDefaultLBTimeoutIsRejected(t *testing.T) {
+	t.Parallel()
+
+	for name, args := range map[string][]string{
+		"interval below the timeout":         {"--default-lb-interval=5", "--default-lb-timeout=10"},
+		"interval below the default timeout": {"--default-lb-interval=5"},
+		"timeout above the default interval": {"--default-lb-timeout=20"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := loadWithToken(t, append(args, "--resync-interval=0")...)
+			requireRejected(t, err, "default-lb-interval", "ROBOTLB_DEFAULT_LB_INTERVAL")
+			requireRejected(t, err, "default-lb-timeout", "ROBOTLB_DEFAULT_LB_TIMEOUT")
+			requireRejected(t, err, "resync-interval", "ROBOTLB_RESYNC_INTERVAL")
+		})
+	}
+}
+
+func TestDefaultLBIntervalEqualToTheDefaultLBTimeoutIsAccepted(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := loadWithToken(t, "--default-lb-interval=10", "--default-lb-timeout=10")
+	require.NoError(t, err)
+	assert.Equal(t, 10*time.Second, cfg.DefaultLBInterval)
+	assert.Equal(t, 10*time.Second, cfg.DefaultLBTimeout)
+}
+
+func TestDefaultLBIntervalAndTimeoutAreComparedOnlyWhenBothAreValid(t *testing.T) {
+	t.Parallel()
+
+	for flag, value := range map[string]string{"default-lb-interval": "abc", "default-lb-timeout": "61"} {
+		t.Run(flag, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := loadWithToken(t, "--"+flag+"="+value)
+			require.Error(t, err)
+			assert.Equal(t, 1, strings.Count(err.Error(), "--default-lb-"), "an invalid value is reported more than once: %v", err)
+		})
+	}
 }
 
 func TestDefaultLBRetriesBelowOneIsRejected(t *testing.T) {
