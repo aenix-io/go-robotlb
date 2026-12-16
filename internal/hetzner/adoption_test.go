@@ -22,8 +22,8 @@ import (
 const labelWriteHold = 200 * time.Millisecond
 
 // racingFake serves fake, holding the first write to the balancer with id
-// until its name has been looked up twice, or labelWriteHold has passed,
-// and counting the writes to it.
+// until its name has been looked up twice and the second answer is ready, or
+// labelWriteHold has passed, and counting the writes to it.
 type racingFake struct {
 	fake   *fakehcloud.Server
 	path   string
@@ -38,7 +38,7 @@ func (r *racingFake) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	switch {
 	case request.Method == http.MethodGet && request.URL.Path == "/load_balancers" && request.URL.Query().Get("name") == r.name:
 		if r.looked.Add(1) == 2 {
-			close(r.second)
+			defer close(r.second)
 		}
 	case request.Method == http.MethodPut && request.URL.Path == r.path:
 		r.writes.Add(1)
@@ -143,24 +143,29 @@ func TestTwoServicesReconciledAtOnceNeverBothTakeOneUnlabelledBalancer(t *testin
 	}
 }
 
-func TestServiceWaitingForAnotherServicesLookupGivesUpWithItsContext(t *testing.T) {
-	t.Parallel()
+// named sets the name of a spec and clears its legacy name.
+func named(name string) func(*hetzner.Spec) {
+	return func(s *hetzner.Spec) {
+		s.Name = name
+		s.LegacyName = ""
+	}
+}
 
-	fake := fakehcloud.New()
+// tokenHeld returns a client whose adoption token uid-a holds until the
+// test ends, in its lookup of the name first.shop; observe sees every
+// other request before fake serves it.
+func tokenHeld(t *testing.T, fake *fakehcloud.Server, observe func(*http.Request)) *hetzner.Client {
+	t.Helper()
+
 	held := make(chan struct{})
 	release := make(chan struct{})
 
-	var balancerLookups atomic.Int32
-
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		selector := request.URL.Query().Get("label_selector")
-
-		switch {
-		case request.URL.Path == "/load_balancers" && selector == hetzner.OwnerLabel+"=uid-a":
+		if request.Method == http.MethodGet && request.URL.Path == "/load_balancers" && request.URL.Query().Get("name") == "first.shop" {
 			close(held)
 			<-release
-		case request.URL.Path == "/load_balancers" && selector == hetzner.OwnerLabel+"=uid-b":
-			balancerLookups.Add(1)
+		} else {
+			observe(request)
 		}
 
 		fake.ServeHTTP(w, request)
@@ -168,8 +173,8 @@ func TestServiceWaitingForAnotherServicesLookupGivesUpWithItsContext(t *testing.
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { close(release) })
 
-	// The held lookup must outlast the test, so that only the waiting
-	// service's own context can end its wait.
+	// The held lookup must outlast the test, so that only the other
+	// service's own context can end a wait for the token.
 	client := hetzner.New(token,
 		hetzner.WithEndpoint(server.URL),
 		hetzner.WithClock(fakehcloud.NewClock(start)),
@@ -178,9 +183,46 @@ func TestServiceWaitingForAnotherServicesLookupGivesUpWithItsContext(t *testing.
 		hetzner.WithRequestTimeout(time.Hour),
 	)
 
-	go func() { _, _ = client.Reconcile(t.Context(), newSpec("uid-a")) }()
+	go func() { _, _ = client.Reconcile(t.Context(), newSpec("uid-a", named("first.shop"))) }()
 
 	<-held
+
+	return client
+}
+
+func TestServiceWithALabelledBalancerNeverWaitsForAnotherServicesNameLookup(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	id := fake.AddBalancer(owned("uid-b", targetsOf("198.51.100.1", "198.51.100.2")...))
+	client := tokenHeld(t, fake, func(*http.Request) {})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	result, err := client.Reconcile(ctx, newSpec("uid-b"))
+
+	require.NoError(t, err)
+	assert.Equal(t, id, result.Balancer.ID)
+}
+
+func TestServiceWaitingForAnotherServicesLookupGivesUpWithItsContext(t *testing.T) {
+	t.Parallel()
+
+	var labelLookups, nameLookups atomic.Int32
+
+	client := tokenHeld(t, fakehcloud.New(), func(request *http.Request) {
+		if request.Method != http.MethodGet || request.URL.Path != "/load_balancers" {
+			return
+		}
+
+		switch {
+		case request.URL.Query().Get("label_selector") == hetzner.OwnerLabel+"=uid-b":
+			labelLookups.Add(1)
+		case request.URL.Query().Get("name") == "second.shop":
+			nameLookups.Add(1)
+		}
+	})
 
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
@@ -188,7 +230,7 @@ func TestServiceWaitingForAnotherServicesLookupGivesUpWithItsContext(t *testing.
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := client.Reconcile(ctx, newSpec("uid-b"))
+		_, err := client.Reconcile(ctx, newSpec("uid-b", named("second.shop")))
 		done <- err
 	}()
 
@@ -202,5 +244,6 @@ func TestServiceWaitingForAnotherServicesLookupGivesUpWithItsContext(t *testing.
 
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.ErrorContains(t, err, "failed to wait for another service's balancer lookup")
-	assert.Zero(t, balancerLookups.Load(), "the waiting service never looks its balancer up")
+	assert.Equal(t, int32(1), labelLookups.Load(), "the waiting service reads labels before waiting for the name lookup")
+	assert.Zero(t, nameLookups.Load(), "the waiting service never looks a balancer up by name")
 }
