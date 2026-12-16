@@ -257,6 +257,10 @@ check_stale_lock_refuses_to_run() {
     echo "FAIL - a stale lock refuses to run: the error does not name the stale lock path"
     fail=1
   fi
+  if ! grep --quiet --fixed-strings "rm -r ${lock}" "${state}/stale.output"; then
+    echo "FAIL - a stale lock refuses to run: the recovery command is missing"
+    fail=1
+  fi
   if [[ -d "${lock}" ]]; then
     rm -f "${lock}/pid"
     rmdir "${lock}"
@@ -376,6 +380,76 @@ check_mkdir_error_check_ignores_a_normal_release() {
   exercise_release_race mkdir
 }
 
+check_second_interrupt_during_cleanup_releases_lock() {
+  local wrapper_pid status=0
+  mkdir -p "${state}/bin"
+  cat > "${state}/bin/rm" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+trap 'exit 130' INT
+printf '%s\n' "$$" > "${STATE}/cleanup-child-pid"
+: > "${STATE}/rm-started"
+sleep 1
+exec /bin/rm "$@"
+EOF
+  chmod +x "${state}/bin/rm"
+  rm -f "${state}/rm-started" "${state}/cleanup-child-pid"
+  PATH="${state}/bin:${PATH}" STATE="${state}" \
+    perl -e '$SIG{INT}="DEFAULT"; exec @ARGV' "${script_dir}/e2e-lock.sh" "${lock}" true \
+    > "${state}/interrupt.output" 2>&1 &
+  wrapper_pid=$!
+  if ! wait_for "${state}/rm-started"; then
+    echo "FAIL - a second interrupt during cleanup: cleanup did not start"
+    fail=1
+    terminate_tree "${wrapper_pid}"
+    wait "${wrapper_pid}" 2>/dev/null || true
+    if [[ -d "${lock}" ]]; then
+      rm -f "${lock}/pid"
+      rmdir "${lock}"
+    fi
+    return
+  fi
+  kill -INT "${wrapper_pid}" "$(cat "${state}/cleanup-child-pid")"
+  wait "${wrapper_pid}" || status=$?
+  if [[ "${status}" -ne 0 ]]; then
+    echo "FAIL - a second interrupt during cleanup: the wrapper exited with ${status}"
+    fail=1
+  fi
+  if [[ -d "${lock}" ]]; then
+    echo "FAIL - a second interrupt during cleanup: the lock remains"
+    fail=1
+    rm -f "${lock}/pid"
+    rmdir "${lock}"
+  fi
+  rm -f "${state}/bin/rm"
+}
+
+check_recovery_command_quotes_the_path() {
+  local dir="${scratch}/dir with 'quote" path dead_pid status=0 expected
+  path="${dir}/e2e.lock"
+  mkdir -p "${dir}"
+  bash -c 'exit 0' &
+  dead_pid=$!
+  wait "${dead_pid}"
+  mkdir "${path}"
+  printf '%s\n' "${dead_pid}" > "${path}/pid"
+  "${script_dir}/e2e-lock.sh" "${path}" true > "${state}/quoted.output" 2>&1 || status=$?
+  printf -v expected 'rm -r %q' "${path}"
+  if [[ "${status}" -eq 0 ]]; then
+    echo "FAIL - the recovery command quotes the path: the stale lock was not refused"
+    fail=1
+  fi
+  if ! grep --quiet --fixed-strings "${expected}" "${state}/quoted.output"; then
+    echo "FAIL - the recovery command quotes the path: missing '${expected}'"
+    fail=1
+  fi
+  if [[ -d "${path}" ]]; then
+    rm -f "${path}/pid"
+    rmdir "${path}"
+  fi
+  rmdir "${dir}"
+}
+
 check_non_directory_lock_fails() {
   local status=0
   : > "${lock}"
@@ -414,6 +488,10 @@ check_lock_without_owner_announces_path() {
     echo "FAIL - a lock without an owner announces its path: no waiting diagnostic"
     fail=1
   fi
+  if ! grep --quiet --fixed-strings "rm -r ${lock}" "${state}/ownerless.output"; then
+    echo "FAIL - a lock without an owner announces its path: the recovery command is missing"
+    fail=1
+  fi
   rmdir "${lock}"
 }
 
@@ -428,14 +506,16 @@ case "${1:-all}" in
     check_missing_lock_parent_fails
     check_stale_check_ignores_a_normal_release
     check_mkdir_error_check_ignores_a_normal_release
+    check_second_interrupt_during_cleanup_releases_lock
+    check_recovery_command_quotes_the_path
     check_non_directory_lock_fails
     check_lock_without_owner_announces_path
     ;;
-  check_e2e_down_waits_for_the_run | check_concurrent_runs_are_serialized | check_signalled_run_keeps_lock_until_command_exits | check_failed_run_releases_the_lock | check_deadline_returns_success_not_requested_status | check_stale_lock_refuses_to_run | check_missing_lock_parent_fails | check_stale_check_ignores_a_normal_release | check_mkdir_error_check_ignores_a_normal_release | check_non_directory_lock_fails | check_lock_without_owner_announces_path)
+  check_e2e_down_waits_for_the_run | check_concurrent_runs_are_serialized | check_signalled_run_keeps_lock_until_command_exits | check_failed_run_releases_the_lock | check_deadline_returns_success_not_requested_status | check_stale_lock_refuses_to_run | check_missing_lock_parent_fails | check_stale_check_ignores_a_normal_release | check_mkdir_error_check_ignores_a_normal_release | check_second_interrupt_during_cleanup_releases_lock | check_recovery_command_quotes_the_path | check_non_directory_lock_fails | check_lock_without_owner_announces_path)
     "$1"
     ;;
   *)
-    echo "usage: $0 [all|check_e2e_down_waits_for_the_run|check_concurrent_runs_are_serialized|check_signalled_run_keeps_lock_until_command_exits|check_failed_run_releases_the_lock|check_deadline_returns_success_not_requested_status|check_stale_lock_refuses_to_run|check_missing_lock_parent_fails|check_stale_check_ignores_a_normal_release|check_mkdir_error_check_ignores_a_normal_release|check_non_directory_lock_fails|check_lock_without_owner_announces_path]" >&2
+    echo "usage: $0 [all|check_e2e_down_waits_for_the_run|check_concurrent_runs_are_serialized|check_signalled_run_keeps_lock_until_command_exits|check_failed_run_releases_the_lock|check_deadline_returns_success_not_requested_status|check_stale_lock_refuses_to_run|check_missing_lock_parent_fails|check_stale_check_ignores_a_normal_release|check_mkdir_error_check_ignores_a_normal_release|check_second_interrupt_during_cleanup_releases_lock|check_recovery_command_quotes_the_path|check_non_directory_lock_fails|check_lock_without_owner_announces_path]" >&2
     exit 2
     ;;
 esac
