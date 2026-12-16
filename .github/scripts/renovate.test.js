@@ -324,3 +324,67 @@ test('every Makefile VERSION assignment is tracked or explicitly exempted', () =
     assert.ok(trackedPin(pin), `unsupported or untracked pin: ${pin.file}:${pin.number}: ${pin.line.trim()}`);
   }
 });
+
+function k8sApiVersion() {
+  const goMod = fs.readFileSync(path.join(root, 'go.mod'), 'utf8');
+  const api = /^\s*k8s\.io\/api\s+v(0\.\d+\.\d+)\s*$/m.exec(goMod);
+  assert.ok(api, 'go.mod must pin k8s.io/api');
+  return api[1];
+}
+
+function envtestPins() {
+  return toolVersionPins().filter((pin) => pin.name === 'ENVTEST_K8S_VERSION');
+}
+
+function pinValue(pin) {
+  return pin.valueStart === null ? null : pin.line.slice(pin.valueStart, pin.valueEnd);
+}
+
+function envtestAdvice(apiVersion) {
+  return `Bump ENVTEST_K8S_VERSION in pr.yaml and Makefile to a 1.${apiVersion.split('.')[1]}.x release shown by setup-envtest list`;
+}
+
+function envtestMinorErrors(pins, apiVersion) {
+  const apiMinor = apiVersion.split('.')[1];
+  return pins
+    .filter((pin) => /^1\.(\d+)\.\d+$/.exec(pinValue(pin) ?? '')?.[1] !== apiMinor)
+    .map((pin) => `${pin.file}:${pin.number}: ${pinValue(pin) ?? pin.line.trim()}. ${envtestAdvice(apiVersion)}`);
+}
+
+function envtestValueErrors(pins, apiVersion) {
+  if (new Set(pins.map(pinValue)).size <= 1) {
+    return [];
+  }
+  const values = pins.map((pin) => `${pin.file}:${pin.number}=${pinValue(pin)}`).join(', ');
+  return [`ENVTEST_K8S_VERSION values differ (${values}). ${envtestAdvice(apiVersion)}`];
+}
+
+test('every ENVTEST_K8S_VERSION pin stays on the k8s.io/api minor', () => {
+  const pins = envtestPins();
+  for (const file of ['.github/workflows/pr.yaml', 'Makefile']) {
+    assert.ok(pins.some((pin) => pin.file === file), `${file} must pin ENVTEST_K8S_VERSION`);
+  }
+  assert.deepEqual(envtestMinorErrors(pins, k8sApiVersion()), []);
+});
+
+test('every ENVTEST_K8S_VERSION pin has the same value', () => {
+  assert.deepEqual(envtestValueErrors(envtestPins(), k8sApiVersion()), []);
+});
+
+test('ENVTEST_K8S_VERSION checks apply to pins outside pr.yaml and the Makefile', () => {
+  const file = '.github/workflows/other.yaml';
+  const wrongMinor = versionPinsInLines(file, ['  ENVTEST_K8S_VERSION="1.30.0"']);
+  assert.equal(envtestMinorErrors(wrongMinor, '0.37.4').length, 1);
+  const rightMinor = versionPinsInLines(file, ['  ENVTEST_K8S_VERSION="1.37.2"']);
+  assert.deepEqual(envtestMinorErrors(rightMinor, '0.37.4'), []);
+  const suffixed = versionPinsInLines(file, ['  ENVTEST_K8S_VERSION="1.37.0-rc.1"']);
+  assert.equal(envtestMinorErrors(suffixed, '0.37.4').length, 1);
+  const shellDefault = versionPinsInLines(file, ['  : "${ENVTEST_K8S_VERSION:-1.37.0}"']);
+  assert.equal(pinValue(shellDefault[0]), '1.37.0');
+  assert.deepEqual(envtestMinorErrors(shellDefault, '0.37.4'), []);
+  const samePatch = versionPinsInLines(file, ['  ENVTEST_K8S_VERSION: "1.37.0"', '  ENVTEST_K8S_VERSION="1.37.0"']);
+  assert.deepEqual(envtestValueErrors(samePatch, '0.37.4'), []);
+  const otherPatch = versionPinsInLines(file, ['  ENVTEST_K8S_VERSION: "1.37.0"', '  ENVTEST_K8S_VERSION="1.37.2"']);
+  assert.deepEqual(envtestMinorErrors(otherPatch, '0.37.4'), []);
+  assert.equal(envtestValueErrors(otherPatch, '0.37.4').length, 1);
+});
