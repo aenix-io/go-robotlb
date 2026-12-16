@@ -111,8 +111,8 @@ const REVERT_RE = /^Revert\s+"(.+)"\s*$/;
 /**
  * Parse a Conventional Commit title and return derived kind/area labels.
  * @param {string} title
- * @returns {{kind: string|null, area: string}} Empty area falls back to
- *   area/uncategorized so every PR gets exactly one area/* label.
+ * @returns {{kind: string|null, area: string}} A title that maps to no
+ *   area gets area/uncategorized.
  */
 function parseTitle(title) {
   const trimmed = (title || '').trim();
@@ -190,23 +190,28 @@ function sizeLabel(lines) {
 }
 
 /**
- * Compose the full label set for a PR.
+ * Compose the labels to add to a PR. area/uncategorized is added only while
+ * the PR carries no size/* label, that is until the labeller first completes
+ * on it, so removing it later sticks while a size/* label stays on the PR.
  * @param {string} title
  * @param {Array} files
- * @returns {string[]} Deduplicated. Order: kind (if present), area, size.
+ * @param {string[]} [currentLabels=[]] label names on the PR
+ * @returns {string[]} Deduplicated. Order: kind (if present), area (if
+ *   added), size.
  *   Today's mapping can't collide across kind/area/size namespaces, but
  *   the dedup is explicit so a future taxonomy reshuffle (e.g. moving
  *   `area/testing` into a `kind/test` shape) doesn't double-list a
  *   label and then trigger a spurious GitHub API error or audit-log
  *   noise.
  */
-function deriveLabels(title, files) {
+function deriveLabels(title, files, currentLabels = []) {
   const { kind, area } = parseTitle(title);
   const size = sizeLabel(countLines(files));
+  const completedBefore = currentLabels.some((name) => name.startsWith('size/'));
 
   const labels = [];
   if (kind) labels.push(kind);
-  labels.push(area);
+  if (area !== 'area/uncategorized' || !completedBefore) labels.push(area);
   labels.push(size);
 
   return [...new Set(labels)];
@@ -221,8 +226,9 @@ function deriveLabels(title, files) {
  */
 function labelsToRemove(current, derived) {
   const keep = new Set(derived);
+  const realArea = derived.some((name) => name.startsWith('area/') && name !== 'area/uncategorized');
   return current.filter((name) => !keep.has(name)
-    && (name.startsWith('size/') || name === 'area/uncategorized'));
+    && (name.startsWith('size/') || (name === 'area/uncategorized' && realArea)));
 }
 
 module.exports = {

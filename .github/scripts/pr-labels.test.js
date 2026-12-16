@@ -119,6 +119,51 @@ test('deriveLabels: kind, area and size in that order', () => {
   );
 });
 
+test('deriveLabels: area/uncategorized is added while the PR carries no size label', () => {
+  assert.deepEqual(
+    deriveLabels('feat(unknown): x', [], ['do-not-merge/hold']),
+    ['kind/feature', 'area/uncategorized', 'size/XS'],
+  );
+});
+
+test('deriveLabels: area/uncategorized removed by a human is not restored once the PR has a size label', () => {
+  assert.deepEqual(
+    deriveLabels('feat(unknown): x', [], ['area/docs', 'size/XS']),
+    ['kind/feature', 'size/XS'],
+  );
+});
+
+test('deriveLabels: a real area is added on every run', () => {
+  assert.deepEqual(
+    deriveLabels('feat(controller): x', [], ['size/XS']),
+    ['kind/feature', 'area/controller', 'size/XS'],
+  );
+});
+
+test('a later run neither sends nor removes area/uncategorized the PR still carries', () => {
+  // addLabels appends to the PR's labels, so sending it again would restore
+  // one a human removed after the labels were read.
+  const current = ['area/uncategorized', 'size/XS'];
+  const derived = deriveLabels('feat(unknown): x', [], current);
+  assert.deepEqual(derived, ['kind/feature', 'size/XS']);
+  assert.deepEqual(labelsToRemove(current, derived), []);
+});
+
+test('pr-labels workflow adds derived labels before removing stale labels', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const workflow = fs.readFileSync(
+    path.join(__dirname, '..', 'workflows', 'pr-labels.yaml'),
+    'utf8',
+  );
+  const add = workflow.indexOf('await github.rest.issues.addLabels({');
+  const remove = workflow.indexOf('await github.rest.issues.removeLabel({');
+
+  assert.notEqual(add, -1, 'addLabels call not found');
+  assert.notEqual(remove, -1, 'removeLabel call not found');
+  assert.ok(add < remove, 'addLabels must run before removeLabel so a failed add leaves the current labels intact');
+});
+
 test('labelsToRemove: a size label other than the derived one is removed', () => {
   assert.deepEqual(
     labelsToRemove(['size/M', 'size/L', 'size/XL'], ['kind/bug', 'area/controller', 'size/XL']),
@@ -139,6 +184,7 @@ test('labelsToRemove: area/uncategorized is removed once the title maps to a rea
 
 test('labelsToRemove: area/uncategorized stays while the title maps to no area', () => {
   assert.deepEqual(labelsToRemove(['area/uncategorized'], ['area/uncategorized', 'size/S']), []);
+  assert.deepEqual(labelsToRemove(['area/uncategorized'], ['kind/feature', 'size/S']), []);
 });
 
 test('labelsToRemove: a manual area, kind or unrelated label is never removed', () => {
@@ -152,10 +198,9 @@ test('labelsToRemove: a manual area, kind or unrelated label is never removed', 
 });
 
 test('TYPE_TO_KIND non-null values must all exist in .github/labels.yml', () => {
-  // Drift pin: if SCOPE_TO_AREA gains a value not in labels.yml, the
+  // Drift pin: if TYPE_TO_KIND gains a value not in labels.yml, the
   // autolabeler creates a label on the fly (GitHub auto-creates),
   // which then survives the next labels-sync cron but is undocumented.
-  // Same risk in reverse for kind/* values.
   const fs = require('node:fs');
   const path = require('node:path');
   const yaml = fs.readFileSync(path.join(__dirname, '..', 'labels.yml'), 'utf8');
