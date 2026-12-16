@@ -356,15 +356,20 @@ func tokenInSecret(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	_, err = kube.CoreV1().Secrets(releaseNamespace).Create(t.Context(), &corev1.Secret{
+	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: tokenSecret},
 		// 64 characters like a real token, which no name or address the
 		// tests read contains, so its redaction changes nothing they check.
 		StringData: map[string]string{"ROBOTLB_HCLOUD_TOKEN": strings.Repeat("0123456789abcdef", 4)},
-	}, metav1.CreateOptions{})
-	if !apierrors.IsAlreadyExists(err) {
-		require.NoError(t, err)
 	}
+	_, err = kube.CoreV1().Secrets(releaseNamespace).Create(t.Context(), secret, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		stored, getErr := kube.CoreV1().Secrets(releaseNamespace).Get(t.Context(), tokenSecret, metav1.GetOptions{})
+		require.NoError(t, getErr)
+		secret.ResourceVersion = stored.ResourceVersion
+		_, err = kube.CoreV1().Secrets(releaseNamespace).Update(t.Context(), secret, metav1.UpdateOptions{})
+	}
+	require.NoError(t, err)
 }
 
 // namespace creates a namespace for the test and deletes it afterwards,

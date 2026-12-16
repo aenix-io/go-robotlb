@@ -26,6 +26,7 @@ E2E_KUBECONFIG := $(CURDIR)/tmp/e2e.kubeconfig
 E2E_KUBECTL    := kubectl --kubeconfig $(E2E_KUBECONFIG) --context $(E2E_CONTEXT)
 # The fake's NodePort, published on the host by test/e2e/kind.yaml.
 E2E_FAKE_URL ?= http://127.0.0.1:30080
+E2E_LOCK     ?= /tmp/go-robotlb-$(E2E_CLUSTER).lock
 
 .PHONY: all build test test-race test-coverage test-envtest test-scripts lint lint-fix lint-md lint-zizmor \
         check-contract container container-fakehcloud ci-go helm-lint helm-test helm-schema helm-docs ci-helm check-deps help \
@@ -59,6 +60,7 @@ test-scripts: ## Run the tests of the hack/ scripts
 	./hack/check-contract_test.sh
 	./hack/package-chart_test.sh
 	./hack/check-kubeconfig_test.sh
+	./hack/e2e-lock_test.sh
 
 ##@ End-to-end
 
@@ -76,7 +78,7 @@ e2e-cluster: ## Create the kind cluster of the end-to-end tests unless it exists
 # after the run only follows a check that passed before it.
 test-e2e: ## Run the end-to-end tests: the chart on kind against the fake Hetzner Cloud API
 	@./hack/check-kubeconfig.sh $(E2E_CONTEXT) || { echo "nothing was run" >&2; exit 1; }; \
-		$(MAKE) --no-print-directory e2e-run; status=$$?; \
+		./hack/e2e-lock.sh "$(E2E_LOCK)" $(MAKE) --no-print-directory e2e-run; status=$$?; \
 		./hack/check-kubeconfig.sh $(E2E_CONTEXT) || { [ $$? -ne 1 ] || echo "they appeared there during the run" >&2; exit 1; }; \
 		exit $$status
 
