@@ -107,6 +107,9 @@ type history struct {
 	// targetRetries and certificateRetries count the reconciles in a row
 	// that left targets refused and the managed certificate not issued.
 	targetRetries, certificateRetries int
+	// conflictRetries counts status write conflicts that are the only failure
+	// of a reconcile without a rate-limit error since its last success.
+	conflictRetries int
 	// warned holds, by reason, the Warning of each condition that lasts:
 	// its note and when it was last raised.
 	warned map[string]warning
@@ -127,6 +130,10 @@ type warning struct {
 // errBalancerIgnoresRanges marks the error of a service that has a
 // balancer and asks for source ranges.
 var errBalancerIgnoresRanges = errors.New("the balancer ignores the source ranges")
+
+var errStatusWrite = errors.New("service status write")
+
+var errHetznerReconcile = errors.New("hetzner reconcile failed")
 
 // Reconcile releases the balancer of a Service the controller owns and no
 // longer serves, and converges the balancer of a Service it serves.
@@ -176,25 +183,39 @@ func (r *ServiceReconciler) serves(svc *corev1.Service) bool {
 	return class == r.Config.LBClass || class == ClassRobotlb
 }
 
-// failed turns the error of a reconcile into its outcome: a quick retry
-// after a conflict, a requeue after the pause when the rate limit is
-// reached, and otherwise the error, which the workqueue backs off on.
+// failed turns the error of a reconcile into its outcome: a requeue after
+// the rate-limit pause, an exponentially backed-off retry after a sole status
+// write conflict, a quick retry after another sole conflict, and otherwise
+// the error, which the workqueue backs off on. The pause is checked first so a
+// conflicting status write can neither shorten it nor suppress its event.
 // Every outcome drops the memo record, since the balancer may have taken
-// part of the change, and every one but the quick retry raises one event.
+// part of the change; sole conflict retries without a rate-limit error raise
+// no event.
 func (r *ServiceReconciler) failed(ctx context.Context, svc *corev1.Service, err error) (ctrl.Result, error) {
 	r.Memo.Forget(svc.UID)
 
-	if apierrors.IsConflict(err) {
-		return ctrl.Result{RequeueAfter: conflictRetry}, nil
-	}
-
-	r.warn(svc, ReasonSyncFailed, r.note(svc, err))
-
 	if pause, limited := hetzner.RetryAfter(err); limited {
+		r.warn(svc, ReasonSyncFailed, r.note(svc, err))
 		log.FromContext(ctx).Info("Hetzner Cloud rate limit reached", "pause", pause)
 
 		return ctrl.Result{RequeueAfter: ratelimit.Spread(pause, svc.Namespace+"/"+svc.Name)}, nil
 	}
+
+	if apierrors.IsConflict(err) && !errors.Is(err, errHetznerReconcile) {
+		if !errors.Is(err, errStatusWrite) {
+			return ctrl.Result{RequeueAfter: conflictRetry}, nil
+		}
+
+		r.mu.Lock()
+		seen := r.historyOf(svc.UID)
+		wait := backoff(seen.conflictRetries, conflictRetry, lastRetry)
+		seen.conflictRetries++
+		r.mu.Unlock()
+
+		return ctrl.Result{RequeueAfter: wait}, nil
+	}
+
+	r.warn(svc, ReasonSyncFailed, r.note(svc, err))
 
 	return ctrl.Result{}, errors.New(r.redact(err.Error()))
 }
@@ -274,14 +295,14 @@ func (r *ServiceReconciler) retry(seen *history, result *hetzner.Result) time.Du
 	wait := r.Config.ResyncInterval
 
 	if result.TargetsRefused > 0 {
-		wait = min(wait, r.backoff(seen.targetRetries))
+		wait = min(wait, backoff(seen.targetRetries, firstWait, r.Config.ResyncInterval))
 		seen.targetRetries++
 	} else {
 		seen.targetRetries = 0
 	}
 
 	if result.CertificatePending {
-		wait = min(wait, r.backoff(seen.certificateRetries))
+		wait = min(wait, backoff(seen.certificateRetries, firstWait, r.Config.ResyncInterval))
 		seen.certificateRetries++
 	} else {
 		seen.certificateRetries = 0
@@ -354,19 +375,18 @@ func (seen *history) refused(result *hetzner.Result, domains string) bool {
 	return seen.failed
 }
 
-// backoff is 30 seconds doubled for each of the retries before, at most the
-// resync interval.
-func (r *ServiceReconciler) backoff(retries int) time.Duration {
-	wait := firstWait
+// backoff is first doubled for each of the retries before, at most last.
+func backoff(retries int, first, last time.Duration) time.Duration {
+	wait := first
 	for range retries {
-		if wait >= r.Config.ResyncInterval {
+		if wait >= last {
 			break
 		}
 
 		wait *= 2
 	}
 
-	return min(wait, r.Config.ResyncInterval)
+	return min(wait, last)
 }
 
 func (r *ServiceReconciler) forget(uid types.UID) {

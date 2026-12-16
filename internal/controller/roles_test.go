@@ -3,6 +3,7 @@ package controller_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/cockroachdb/errors"
 	"github.com/stretchr/testify/assert"
@@ -246,6 +247,24 @@ func TestFailedStatusClearDeletesNothingAndTheRetryClearsIt(t *testing.T) {
 	assert.Equal(t, []string{otherFin}, h.service(t, "web").Finalizers)
 }
 
+func TestReleaseStatusConflictsKeepQuickRetry(t *testing.T) {
+	t.Parallel()
+
+	conflict := true
+	svc := lbService("web", withFinalizers(otherFin, controller.Finalizer), withIngress(balancer.IPv4), withoutClass)
+	h := newHarness(t, objects(threeNodes(), objs(svc)), withArgs("--handle-unclassed=false"), withStatusConflicts(&conflict))
+	h.balancers.addresses = ours
+
+	for range 2 {
+		result, err := h.run(t, "web")
+		require.NoError(t, err)
+		assert.Equal(t, ctrl.Result{RequeueAfter: time.Second}, result)
+	}
+
+	assert.Empty(t, h.balancers.releases)
+	requireEvents(t, h, controller.ReasonSyncFailed, 0)
+}
+
 func TestReleaseThatFindsNoBalancerLeavesTheStatusAsItIs(t *testing.T) {
 	t.Parallel()
 
@@ -364,10 +383,14 @@ func TestFinalizerWritesUseTheOptimisticLock(t *testing.T) {
 
 		result, err := h.run(t, svc.Name)
 		require.NoError(t, err, svc.Name)
-		assert.Positive(t, result.RequeueAfter, "%s: a conflict is retried", svc.Name)
+		assert.Equal(t, time.Second, result.RequeueAfter, "%s: the first conflict is retried", svc.Name)
 		assert.Equal(t, svc.Finalizers, h.service(t, svc.Name).Finalizers, svc.Name)
 		assert.NotContains(t, h.balancers.Calls(), "reconcile", "%s: Hetzner was called without the finalizer", svc.Name)
 		assert.Empty(t, h.recorder.Events(), "%s: a conflict is not a failure", svc.Name)
+
+		result, err = h.run(t, svc.Name)
+		require.NoError(t, err, svc.Name)
+		assert.Equal(t, time.Second, result.RequeueAfter, "%s: another write conflict keeps the quick retry", svc.Name)
 	}
 }
 

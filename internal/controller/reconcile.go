@@ -61,7 +61,9 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 			statusErr = r.writeStatus(ctx, svc, settings, result.Balancer)
 		}
 
-		return ctrl.Result{}, errors.Join(errors.Wrap(err, "failed to reconcile the load balancer"), statusErr)
+		reconcileErr := errors.Mark(errors.Wrap(err, "failed to reconcile the load balancer"), errHetznerReconcile)
+
+		return ctrl.Result{}, errors.Join(reconcileErr, statusErr)
 	}
 
 	err = r.writeStatus(ctx, svc, settings, result.Balancer)
@@ -96,6 +98,7 @@ func (r *ServiceReconciler) report(svc *corev1.Service, settings *annotations.Se
 
 	r.mu.Lock()
 	seen := r.historyOf(svc.UID)
+	seen.conflictRetries = 0
 	wait := r.retry(seen, result)
 	announce := seen.announce(result, domains)
 	failed := seen.refused(result, domains)
@@ -267,7 +270,7 @@ func (r *ServiceReconciler) writeStatus(ctx context.Context, svc *corev1.Service
 
 	err := r.Client.Status().Patch(ctx, svc, client.MergeFrom(base))
 	if err != nil {
-		return errors.Wrap(err, "failed to write the service status")
+		return errors.Mark(errors.Wrap(err, "failed to write the service status"), errStatusWrite)
 	}
 
 	if len(settings.PortErrors) > 0 {

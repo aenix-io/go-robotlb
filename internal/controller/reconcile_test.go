@@ -869,20 +869,24 @@ func TestFailedReconcileDropsTheMemoSoThatARevertIsApplied(t *testing.T) {
 	}
 }
 
+func withStatusConflicts(conflict *bool) harnessOption {
+	return withInterceptor(interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, cl client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if *conflict {
+				return apierrors.NewConflict(schema.GroupResource{Resource: "services"}, obj.GetName(), nil)
+			}
+
+			return cl.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		},
+	})
+}
+
 func TestReconcileWhoseStatusWriteGetsAConflictDropsTheMemoSoThatARevertIsApplied(t *testing.T) {
 	t.Parallel()
 
 	var conflict bool
 
-	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withInterceptor(interceptor.Funcs{
-		SubResourcePatch: func(ctx context.Context, cl client.Client, sub string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
-			if conflict {
-				return apierrors.NewConflict(schema.GroupResource{Resource: "services"}, obj.GetName(), nil)
-			}
-
-			return cl.SubResource(sub).Patch(ctx, obj, p, opts...)
-		},
-	}))
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withStatusConflicts(&conflict))
 	_, err := h.run(t, "web")
 	require.NoError(t, err)
 
@@ -908,6 +912,173 @@ func TestReconcileWhoseStatusWriteGetsAConflictDropsTheMemoSoThatARevertIsApplie
 	_, err = h.run(t, "web")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"reconcile", "reconcile", "reconcile"}, h.balancers.Calls(), "the revert was skipped")
+}
+
+func TestRateLimitPauseWinsOverAStatusWriteConflict(t *testing.T) {
+	t.Parallel()
+
+	conflict := true
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withStatusConflicts(&conflict))
+	h.balancers.err = hetzner.NewRateLimitedError(time.Minute)
+
+	result, err := h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, ctrl.Result{RequeueAfter: ratelimit.Spread(time.Minute, "shop/web")}, result)
+	event := requireEvents(t, h, controller.ReasonSyncFailed, 1)[0]
+	assert.Contains(t, event.Note, "failed to write the service status")
+
+	h.balancers.err = nil
+	result, err = h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, ctrl.Result{RequeueAfter: time.Second}, result, "the rate-limited conflict grew the backoff")
+}
+
+func TestSingleStatusWriteConflictRaisesNoSyncFailureEvent(t *testing.T) {
+	t.Parallel()
+
+	conflict := true
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withStatusConflicts(&conflict))
+
+	result, err := h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, ctrl.Result{RequeueAfter: time.Second}, result)
+	assert.Empty(t, h.recorder.Events())
+}
+
+func TestPersistentStatusWriteConflictsBackOffAndBoundHetznerCalls(t *testing.T) {
+	t.Parallel()
+
+	conflict := true
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withStatusConflicts(&conflict), withArgs("--resync-interval=3600"))
+	deadline := h.now.Add(10 * time.Minute)
+
+	var waits []time.Duration
+	for h.now.Before(deadline) {
+		result, err := h.run(t, "web")
+		require.NoError(t, err)
+		require.Positive(t, result.RequeueAfter)
+		waits = append(waits, result.RequeueAfter)
+		h.now = h.now.Add(result.RequeueAfter)
+	}
+
+	require.Len(t, waits, 10)
+	assert.Equal(t, []time.Duration{
+		time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second,
+		32 * time.Second, 64 * time.Second, 128 * time.Second, 256 * time.Second, 300 * time.Second,
+	}, waits)
+	assert.Len(t, h.balancers.Calls(), 10, "the persistent conflicts did not bound the Hetzner calls")
+	requireEvents(t, h, controller.ReasonSyncFailed, 0)
+}
+
+func TestHetznerFailureWithStatusConflictRaisesEventAndReturnsError(t *testing.T) {
+	t.Parallel()
+
+	conflict := true
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withStatusConflicts(&conflict))
+	h.balancers.err = errors.New("hetzner cloud is down")
+
+	for attempt := 1; attempt <= 3; attempt++ {
+		result, err := h.run(t, "web")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "hetzner cloud is down")
+		assert.Contains(t, err.Error(), "failed to write the service status")
+		assert.Equal(t, ctrl.Result{}, result)
+		events := requireEvents(t, h, controller.ReasonSyncFailed, attempt)
+		assert.Contains(t, events[attempt-1].Note, "hetzner cloud is down")
+	}
+}
+
+func TestJoinedFailureDoesNotGrowStatusConflictBackoff(t *testing.T) {
+	t.Parallel()
+
+	conflict := true
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withStatusConflicts(&conflict))
+	h.balancers.err = errors.New("hetzner cloud is down")
+
+	for range 2 {
+		_, err := h.run(t, "web")
+		require.Error(t, err)
+		require.ErrorContains(t, err, "failed to write the service status")
+	}
+
+	h.balancers.err = nil
+	result, err := h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, ctrl.Result{RequeueAfter: time.Second}, result)
+}
+
+func TestSuccessfulReconcileResetsStatusConflictBackoff(t *testing.T) {
+	t.Parallel()
+
+	conflict := true
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withStatusConflicts(&conflict))
+
+	for _, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
+		result, err := h.run(t, "web")
+		require.NoError(t, err)
+		require.Equal(t, ctrl.Result{RequeueAfter: want}, result)
+	}
+
+	conflict = false
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	svc := h.service(t, "web")
+	svc.Annotations = map[string]string{annotations.Algorithm: "least-connections"}
+	require.NoError(t, h.client.Update(t.Context(), svc))
+	h.balancers.result.Balancer.IPv4 = "198.51.100.8"
+	conflict = true
+
+	result, err := h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, ctrl.Result{RequeueAfter: time.Second}, result)
+}
+
+func TestRestartStartsStatusConflictBackoffOver(t *testing.T) {
+	t.Parallel()
+
+	conflict := true
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withStatusConflicts(&conflict))
+
+	for _, want := range []time.Duration{time.Second, 2 * time.Second} {
+		result, err := h.run(t, "web")
+		require.NoError(t, err)
+		require.Equal(t, ctrl.Result{RequeueAfter: want}, result)
+	}
+
+	h.restart(nil)
+	result, err := h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, ctrl.Result{RequeueAfter: time.Second}, result)
+}
+
+func TestStatusConflictBackoffSurvivesOtherFailures(t *testing.T) {
+	t.Parallel()
+
+	conflict := true
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web"))), withStatusConflicts(&conflict))
+
+	for _, want := range []time.Duration{time.Second, 2 * time.Second} {
+		result, err := h.run(t, "web")
+		require.NoError(t, err)
+		require.Equal(t, ctrl.Result{RequeueAfter: want}, result)
+	}
+
+	conflict = false
+	h.balancers.err = errors.New("hetzner cloud is down")
+	_, err := h.run(t, "web")
+	require.Error(t, err)
+
+	h.balancers.err = nil
+	svc := h.service(t, "web")
+	svc.Annotations = map[string]string{annotations.Algorithm: "least-connections"}
+	require.NoError(t, h.client.Update(t.Context(), svc))
+	h.balancers.result.Balancer.IPv4 = "198.51.100.8"
+	conflict = true
+
+	result, err := h.run(t, "web")
+	require.NoError(t, err)
+	assert.Equal(t, ctrl.Result{RequeueAfter: 4 * time.Second}, result)
 }
 
 func TestPortsEventNoteIsCutToAtMost1024BytesOfValidUTF8(t *testing.T) {
