@@ -180,6 +180,7 @@ func (r *ServiceReconciler) settings(ctx context.Context, svc *corev1.Service) (
 	settings, err := annotations.Parse(svc, r.Config)
 	if err == nil && settings.Paused {
 		r.Memo.Forget(svc.UID)
+		r.Metrics.observePaused(svc)
 
 		return nil, true, nil
 	}

@@ -99,6 +99,8 @@ type ServiceReconciler struct {
 
 	mu        sync.Mutex
 	histories map[types.UID]*history
+	namesMu   sync.Mutex
+	names     map[types.NamespacedName]types.UID
 }
 
 // history is what the reconciles of a service saw that the next ones
@@ -142,6 +144,10 @@ func (r *ServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	err := r.Client.Get(ctx, req.NamespacedName, &svc)
 	if err != nil {
+		if apierrors.IsNotFound(err) {
+			r.forgetState(req.NamespacedName)
+		}
+
 		return ctrl.Result{}, errors.Wrap(client.IgnoreNotFound(err), "failed to get the service")
 	}
 
@@ -153,10 +159,14 @@ func (r *ServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	switch {
 	case owned && (deleting || !serves):
+		r.rememberUID(&svc)
 		err = r.release(ctx, &svc)
 	case serves && !deleting:
+		r.rememberUID(&svc)
 		result, err = r.reconcile(ctx, &svc)
 	default:
+		r.forgetState(req.NamespacedName)
+
 		return ctrl.Result{}, nil
 	}
 
@@ -387,6 +397,45 @@ func backoff(retries int, first, last time.Duration) time.Duration {
 	}
 
 	return min(wait, last)
+}
+
+// rememberUID indexes svc by name and drops the previous UID's state when
+// the name was recreated.
+func (r *ServiceReconciler) rememberUID(svc *corev1.Service) {
+	name := client.ObjectKeyFromObject(svc)
+
+	r.namesMu.Lock()
+	defer r.namesMu.Unlock()
+
+	if previous, found := r.names[name]; found && previous != svc.UID {
+		r.forgetUID(previous)
+	}
+
+	if r.names == nil {
+		r.names = map[types.NamespacedName]types.UID{}
+	}
+
+	r.names[name] = svc.UID
+}
+
+// forgetState drops all per-service state associated with name.
+func (r *ServiceReconciler) forgetState(name types.NamespacedName) {
+	r.namesMu.Lock()
+	defer r.namesMu.Unlock()
+
+	uid, found := r.names[name]
+	if !found {
+		return
+	}
+
+	r.forgetUID(uid)
+	delete(r.names, name)
+}
+
+func (r *ServiceReconciler) forgetUID(uid types.UID) {
+	r.Memo.Forget(uid)
+	r.forget(uid)
+	r.Metrics.forget(uid)
 }
 
 func (r *ServiceReconciler) forget(uid types.UID) {

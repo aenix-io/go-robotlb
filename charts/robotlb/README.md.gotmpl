@@ -41,7 +41,7 @@ Install one release per cluster. Every release serves the `robotlb` class and, w
 
 ## Managed certificates
 
-When a Service goes, the controller deletes its balancer and the managed certificates it created for the Service, except one that is still in use. A Warning event `LoadBalancerCertificateInUse` names that certificate, and its users when Hetzner lists them. The controller leaves it in the project: delete it by hand if no one needs it. Here and below, a successful reconcile is one that gets as far as its Hetzner Cloud calls, is neither skipped as unchanged nor held back by the rate limit pause, and whose Hetzner Cloud calls and status write end without an error, so a reconcile of a paused Service is not one. When a successful reconcile finds the managed certificate for the Service's domains waiting to be issued, without a failure, the Service gets a Normal event `LoadBalancerCertificatePending`, unless the successful reconcile before it found the certificate for those domains not issued too; after a restart, a change of leader or a completed release, the next successful reconcile that finds it waiting can raise it, also after a failure.
+When a Service goes, the controller deletes its balancer and the managed certificates it created for the Service, except one that is still in use. A Warning event `LoadBalancerCertificateInUse` names that certificate, and its users when Hetzner lists them. The controller leaves it in the project: delete it by hand if no one needs it. Here and below, a successful reconcile is one that gets as far as its Hetzner Cloud calls, is neither skipped as unchanged nor held back by the rate limit pause, and whose Hetzner Cloud calls and status write end without an error, so a reconcile of a paused Service is not one. When a successful reconcile finds the managed certificate for the Service's domains waiting to be issued, without a failure, the Service gets a Normal event `LoadBalancerCertificatePending`, unless the successful reconcile before it found the certificate for those domains not issued too; after a restart, a change of leader, a completed release or name-based cleanup, the next successful reconcile that finds it waiting can raise it, also after a failure.
 
 ## Replicas and leader election
 
@@ -69,7 +69,7 @@ Next to the Hetzner Cloud request metrics, the controller exports the rate limit
 
 A controller that has sent no request yet reports 0 for both the limit and the remaining requests, so compare the remaining requests only together with the limit, for example `robotlb_hetzner_ratelimit_remaining < 100 and robotlb_hetzner_ratelimit_limit > 0`.
 
-It also counts the Services it serves as the last successful reconcile of this replica left them: after a restart, a change of leader or on a standby replica, a Service counts from the first successful reconcile of it on this replica. A Service no longer counts once the Hetzner Cloud calls of a release of it end without an error, also when the release then fails to remove the finalizer.
+It also counts the Services it serves as the last successful reconcile of this replica left them: after a restart, a change of leader or on a standby replica, a Service counts from the first successful reconcile of it on this replica. A paused Service this replica does not know yet that carries the finalizer and has a published ingress address instead counts in `robotlb_balancers_managed` from the first reconcile of it on this replica, with zero target and certificate gauges until a successful reconcile finds their conditions; without the address or finalizer it does not count. A paused reconcile leaves the gauges of a Service this replica already knows unchanged. A Service no longer counts once the Hetzner Cloud calls of a release of it end without an error, also when the release then fails to remove the finalizer, or when a reconcile forgets it by name after its finalizer was removed by hand. A Service recreated under the same name drops the previous UID's records.
 
 | Metric | Type | Meaning |
 | --- | --- | --- |
@@ -77,7 +77,7 @@ It also counts the Services it serves as the last successful reconcile of this r
 | `robotlb_services_targets_missing` | gauge | Services whose balancer refused some of their targets |
 | `robotlb_targets_dropped` | gauge | Targets the limit of the balancer type left out, over all Services |
 | `robotlb_certificates_pending` | gauge | Services whose managed certificate waits to be issued and that do not count as failed |
-| `robotlb_certificates_failed` | gauge | Services whose managed certificate a successful reconcile found failed or refused, until it is issued or the managed domains change; a retry after the failure still counts here, unless the controller restarted, changed leader or completed a release of the Service since |
+| `robotlb_certificates_failed` | gauge | Services whose managed certificate a successful reconcile found failed or refused, until it is issued or the managed domains change; a retry after the failure still counts here, unless the controller restarted, changed leader, completed a release of the Service or forgot it by name since |
 
 ## Security defaults
 
