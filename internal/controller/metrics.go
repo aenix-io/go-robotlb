@@ -20,7 +20,7 @@ type ServiceMetrics struct {
 	mu       sync.Mutex
 	services map[types.UID]serviceState
 	// conflicting is kept apart from services so that a service waiting on a
-	// status write conflict does not count as having a balancer.
+	// write conflict does not count as having a balancer.
 	conflicting map[types.UID]struct{}
 }
 
@@ -44,7 +44,7 @@ func NewServiceMetrics(registry prometheus.Registerer) *ServiceMetrics {
 		dropped:     gauge(registry, "robotlb_targets_dropped", "Wanted IP targets the limit of the balancer type left out, summed over the services."+gaugeScope),
 		pending:     gauge(registry, "robotlb_certificates_pending", "Services whose managed certificate is not issued yet and that do not count as failed."+gaugeScope),
 		failed:      gauge(registry, "robotlb_certificates_failed", "Services whose managed certificate a successful reconcile found failed or refused, until it is issued or the domains change; a restart, a change of leader, a completed release or name-based cleanup forgets the failure."+gaugeScope),
-		conflicts:   gauge(registry, "robotlb_services_status_conflicts", "Services that had a reconcile fail only on a status write conflict since their last successful reconcile; an unrelated failure or a pause leaves them counted. A release that gets through its Hetzner Cloud calls, name-based cleanup, a restart or a change of leader forgets them."),
+		conflicts:   gauge(registry, "robotlb_services_status_conflicts", "Services that had a reconcile fail only on a status write conflict, or a release fail only on a conflict clearing the status or removing the finalizer, since their last successful reconcile; an unrelated failure or a pause leaves them counted. A release that gets through its Hetzner Cloud calls forgets them unless its finalizer removal then conflicts; name-based cleanup, a restart or a change of leader forgets them too."),
 		services:    map[types.UID]serviceState{},
 		conflicting: map[types.UID]struct{}{},
 	}
@@ -132,8 +132,8 @@ func (m *ServiceMetrics) forget(uid types.UID) {
 	m.add(old, -1)
 }
 
-// conflict counts the service with uid as waiting on a status write
-// conflict.
+// conflict counts the service with uid as waiting on a conflict on a status
+// write or on the finalizer removal of a release.
 func (m *ServiceMetrics) conflict(uid types.UID) {
 	if m == nil {
 		return
@@ -150,7 +150,7 @@ func (m *ServiceMetrics) conflict(uid types.UID) {
 	m.conflicts.Inc()
 }
 
-// resolve stops counting the service with uid as waiting on a status write
+// resolve stops counting the service with uid as waiting on a write
 // conflict; the caller holds mu.
 func (m *ServiceMetrics) resolve(uid types.UID) {
 	if _, counted := m.conflicting[uid]; !counted {

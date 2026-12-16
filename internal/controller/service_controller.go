@@ -109,8 +109,9 @@ type history struct {
 	// targetRetries and certificateRetries count the reconciles in a row
 	// that left targets refused and the managed certificate not issued.
 	targetRetries, certificateRetries int
-	// conflictRetries counts status write conflicts that are the only failure
-	// of a reconcile without a rate-limit error since its last success.
+	// conflictRetries counts the sole conflicts on a status write, or on the
+	// finalizer removal of a release, since the last success; a rate-limited
+	// attempt does not count.
 	conflictRetries int
 	// warned holds, by reason, the Warning of each condition that lasts:
 	// its note and when it was last raised.
@@ -136,6 +137,11 @@ var errBalancerIgnoresRanges = errors.New("the balancer ignores the source range
 var errStatusWrite = errors.New("service status write")
 
 var errHetznerReconcile = errors.New("hetzner reconcile failed")
+
+// errReleaseFinalizer marks the finalizer removal of a release, whose
+// conflict backs off like a status write conflict: each retry runs the
+// release at Hetzner again.
+var errReleaseFinalizer = errors.New("release finalizer removal")
 
 // Reconcile releases the balancer of a Service the controller owns and no
 // longer serves, and converges the balancer of a Service it serves.
@@ -193,10 +199,11 @@ func (r *ServiceReconciler) serves(svc *corev1.Service) bool {
 	return class == r.Config.LBClass || class == ClassRobotlb
 }
 
-// failed turns the error of a reconcile into its outcome: a requeue after
-// the rate-limit pause, an exponentially backed-off retry after a sole status
-// write conflict, a quick retry after another sole conflict, and otherwise
-// the error, which the workqueue backs off on. The pause is checked first so a
+// failed turns the error of a reconcile or release into its outcome: a
+// requeue after the rate-limit pause, an exponentially backed-off retry
+// after a sole conflict on a status write or on the finalizer removal of a
+// release, a quick retry after a sole conflict on adding the finalizer, and
+// otherwise the error, which the workqueue backs off on. The pause is checked first so a
 // conflicting status write can neither shorten it nor suppress its event.
 // Every outcome drops the memo record, since the balancer may have taken
 // part of the change; sole conflict retries without a rate-limit error raise
@@ -212,7 +219,7 @@ func (r *ServiceReconciler) failed(ctx context.Context, svc *corev1.Service, err
 	}
 
 	if apierrors.IsConflict(err) && !errors.Is(err, errHetznerReconcile) {
-		if !errors.Is(err, errStatusWrite) {
+		if !errors.Is(err, errStatusWrite) && !errors.Is(err, errReleaseFinalizer) {
 			return ctrl.Result{RequeueAfter: conflictRetry}, nil
 		}
 
