@@ -9,6 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
+  applyLabels,
   parseTitle,
   shouldCountForSize,
   countLines,
@@ -149,19 +150,92 @@ test('a later run neither sends nor removes area/uncategorized the PR still carr
   assert.deepEqual(labelsToRemove(current, derived), []);
 });
 
-test('pr-labels workflow adds derived labels before removing stale labels', () => {
-  const fs = require('node:fs');
-  const path = require('node:path');
-  const workflow = fs.readFileSync(
-    path.join(__dirname, '..', 'workflows', 'pr-labels.yaml'),
-    'utf8',
-  );
-  const add = workflow.indexOf('await github.rest.issues.addLabels({');
-  const remove = workflow.indexOf('await github.rest.issues.removeLabel({');
+const pr = { owner: 'o', repo: 'r', issueNumber: 7, title: 'fix(controller): x', files: [] };
 
-  assert.notEqual(add, -1, 'addLabels call not found');
-  assert.notEqual(remove, -1, 'removeLabel call not found');
-  assert.ok(add < remove, 'addLabels must run before removeLabel so a failed add leaves the current labels intact');
+// stubGitHub returns a client that serves current as the PR's labels and
+// records each write; addLabels and removeLabel run the given hooks. Every
+// request must address the issue of pr.
+function stubGitHub(current, { addLabels = async () => {}, removeLabel = async () => {} } = {}) {
+  const calls = [];
+  const addressed = (params) => assert.deepEqual(
+    { owner: params.owner, repo: params.repo, issue_number: params.issue_number },
+    { owner: pr.owner, repo: pr.repo, issue_number: pr.issueNumber },
+  );
+  const github = {
+    paginate: async (method, params) => {
+      assert.equal(method, github.rest.issues.listLabelsOnIssue);
+      addressed(params);
+      return current.map((name) => ({ name }));
+    },
+    rest: {
+      issues: {
+        listLabelsOnIssue: () => {},
+        addLabels: async (params) => {
+          addressed(params);
+          calls.push(`add ${params.labels.join(',')}`);
+          await addLabels(params);
+          calls.push('added');
+        },
+        removeLabel: async (params) => {
+          addressed(params);
+          calls.push(`remove ${params.name}`);
+          await removeLabel(params);
+        },
+      },
+    },
+  };
+  return { github, calls };
+}
+
+test('applyLabels: a failed add leaves the current labels in place and logs what it tried', async () => {
+  const { github, calls } = stubGitHub(['area/uncategorized', 'size/M'], {
+    addLabels: async () => { throw new Error('add failed'); },
+  });
+  const logged = [];
+
+  await assert.rejects(applyLabels(github, pr, (line) => logged.push(line)), /add failed/);
+  assert.deepEqual(calls, ['add kind/bug,area/controller,size/XS']);
+  assert.deepEqual(logged, [
+    'Derived labels: kind/bug, area/controller, size/XS',
+    'Stale labels: area/uncategorized, size/M',
+  ]);
+});
+
+test('applyLabels: stale labels are removed only after the add succeeds', async () => {
+  const { github, calls } = stubGitHub(['area/uncategorized', 'size/M'], {
+    addLabels: () => new Promise((resolve) => setImmediate(resolve)),
+  });
+
+  assert.deepEqual(await applyLabels(github, pr), {
+    labels: ['kind/bug', 'area/controller', 'size/XS'],
+    stale: ['area/uncategorized', 'size/M'],
+  });
+  assert.deepEqual(calls, [
+    'add kind/bug,area/controller,size/XS',
+    'added',
+    'remove area/uncategorized',
+    'remove size/M',
+  ]);
+});
+
+test('applyLabels: a stale label already gone is skipped, another remove error fails the run', async () => {
+  const gone = stubGitHub(['area/uncategorized', 'size/M'], {
+    removeLabel: async ({ name }) => {
+      if (name === 'area/uncategorized') throw Object.assign(new Error('gone'), { status: 404 });
+    },
+  });
+  await applyLabels(gone.github, pr);
+  assert.ok(gone.calls.includes('remove size/M'), 'the stale labels after a 404 are still removed');
+
+  const broken = stubGitHub(['size/M'], { removeLabel: async () => { throw Object.assign(new Error('boom'), { status: 500 }); } });
+  await assert.rejects(applyLabels(broken.github, pr), /boom/);
+});
+
+test('applyLabels: a PR that already has a size label and no area does not get area/uncategorized', async () => {
+  const { github, calls } = stubGitHub(['size/XS']);
+
+  await applyLabels(github, { ...pr, title: 'feat(unknown): x' });
+  assert.deepEqual(calls, ['add kind/feature,size/XS', 'added']);
 });
 
 test('labelsToRemove: a size label other than the derived one is removed', () => {

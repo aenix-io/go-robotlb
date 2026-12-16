@@ -1,14 +1,13 @@
 // pr-labels.js — Conventional-Commit-title-driven label derivation for PRs.
 //
-// Exported pure functions consumed by .github/workflows/pr-labels.yaml's
-// actions/github-script step AND by pr-labels.test.js. No GitHub API or
-// fs side effects live in this file — the workflow wires the inputs and
-// applies the outputs. This split keeps the mapping unit-testable via
-// stdlib `node --test` without spinning up a GitHub API mock.
+// Consumed by .github/workflows/pr-labels.yaml's actions/github-script
+// step AND by pr-labels.test.js. The mapping functions are pure;
+// applyLabels is the only one that calls the GitHub API, through the
+// client it is handed, so the tests drive it with a stub.
 //
 // Design intent:
 //   - kind/area/size labels are auto-applied on PR open/synchronize.
-//   - The workflow removes only the stale labels labelsToRemove picks.
+//   - applyLabels removes only the stale labels labelsToRemove picks.
 //   - Conventional Commits title format is the single source of truth for
 //     kind + area. Diff stats are the source of truth for size.
 
@@ -231,7 +230,42 @@ function labelsToRemove(current, derived) {
     && (name.startsWith('size/') || (name === 'area/uncategorized' && realArea)));
 }
 
+/**
+ * Apply the derived labels to a PR through github, the client
+ * actions/github-script provides, and remove the stale ones.
+ * @param {object} github
+ * @param {{owner: string, repo: string, issueNumber: number, title: string, files: Array}} pr
+ * @param {(line: string) => void} [log] gets both label sets before any write
+ * @returns {Promise<{labels: string[], stale: string[]}>}
+ */
+async function applyLabels(github, { owner, repo, issueNumber, title, files }, log = () => {}) {
+  const issue = { owner, repo, issue_number: issueNumber };
+  // Read the labels from the API, not the event payload: a run for an
+  // earlier event may have added one after this event fired.
+  const current = await github.paginate(github.rest.issues.listLabelsOnIssue, { ...issue, per_page: 100 });
+  const currentNames = current.map((label) => label.name);
+  const labels = deriveLabels(title, files, currentNames);
+  const stale = labelsToRemove(currentNames, labels);
+  log(`Derived labels: ${labels.join(', ')}`);
+  log(`Stale labels: ${stale.join(', ') || 'none'}`);
+
+  // A failed add must leave the current size and area labels intact.
+  await github.rest.issues.addLabels({ ...issue, labels });
+
+  for (const name of stale) {
+    try {
+      await github.rest.issues.removeLabel({ ...issue, name });
+    } catch (error) {
+      // 404: the label is already gone from the PR.
+      if (error.status !== 404) throw error;
+    }
+  }
+
+  return { labels, stale };
+}
+
 module.exports = {
+  applyLabels,
   parseTitle,
   shouldCountForSize,
   countLines,
