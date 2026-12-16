@@ -34,12 +34,18 @@ import (
 	"github.com/aenix-io/go-robotlb/test/fakehcloud"
 )
 
+const runTestHelperEnv = "ROBOTLB_TEST_RUN_HELPER"
+
 // apiServer is the control plane every end-to-end test of the package
 // shares; the tests run one at a time, each in its own namespace and with
 // its own nodes, which it deletes.
 var apiServer *rest.Config
 
 func TestMain(m *testing.M) {
+	if os.Getenv(runTestHelperEnv) == "1" {
+		os.Exit(m.Run())
+	}
+
 	env := &envtest.Environment{}
 
 	restConfig, err := env.Start()
@@ -114,12 +120,15 @@ func newCluster(t *testing.T, args ...string) *cluster {
 	require.NoError(t, err)
 
 	namespace := strings.ToLower(strings.ReplaceAll(t.Name(), "_", "-"))
-	if len(namespace) > 63 {
-		namespace = namespace[:63]
+	// Leave room for "-" and the API server's five-character suffix.
+	if len(namespace) > 57 {
+		namespace = namespace[:57]
 	}
 
 	namespace = strings.Trim(namespace, "-")
-	require.NoError(t, c.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}))
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: namespace + "-"}}
+	require.NoError(t, c.Create(t.Context(), ns))
+	namespace = ns.Name
 
 	return &cluster{client: c, fake: startController(t, namespace, args...), namespace: namespace}
 }
@@ -161,6 +170,7 @@ func (c *cluster) addService(t *testing.T, name string, mutate ...func(*corev1.S
 	svc.UID = ""
 	svc.ResourceVersion = ""
 	svc.Spec.Ports[0].NodePort = 0
+	svc.Spec.HealthCheckNodePort = 0
 	require.NoError(t, c.client.Create(t.Context(), svc))
 
 	return svc
