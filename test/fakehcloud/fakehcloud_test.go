@@ -26,6 +26,7 @@ func client(t *testing.T, fake *fakehcloud.Server) *hcloud.Client {
 
 	return hcloud.NewClient(
 		hcloud.WithEndpoint(server.URL),
+		hcloud.WithHTTPClient(server.Client()),
 		hcloud.WithRetryOpts(hcloud.RetryOpts{MaxRetries: 0}),
 		hcloud.WithPollOpts(hcloud.PollOpts{BackoffFunc: hcloud.ConstantBackoff(0)}),
 	)
@@ -404,7 +405,7 @@ func listTypes(t *testing.T, server *httptest.Server, query string) typesPage {
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/load_balancer_types?"+query, nil)
 	require.NoError(t, err)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := server.Client().Do(req)
 	require.NoError(t, err)
 
 	defer func() { require.NoError(t, resp.Body.Close()) }()
@@ -503,7 +504,7 @@ func correlationID(t *testing.T, server *httptest.Server, path string) string {
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
 	require.NoError(t, err)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := server.Client().Do(req)
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 	require.GreaterOrEqual(t, resp.StatusCode, http.StatusBadRequest, path)
@@ -578,7 +579,7 @@ func TestFakeAnswersAnUnknownPathOrMethodWithTheAPIsJSONError(t *testing.T) {
 		req, err := http.NewRequestWithContext(t.Context(), tc.method, server.URL+tc.path, nil)
 		require.NoError(t, err)
 
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := server.Client().Do(req)
 		require.NoError(t, err)
 
 		var body schema.ErrorResponse
@@ -611,7 +612,7 @@ func TestFakeCanonicalizesTheHeaderKeysOfAFault(t *testing.T) {
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/networks", nil)
 	require.NoError(t, err)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := server.Client().Do(req)
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 	assert.Equal(t, []string{"scripted"}, resp.Header.Values("X-Correlation-ID"))
