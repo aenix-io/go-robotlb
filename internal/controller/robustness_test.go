@@ -165,15 +165,15 @@ func TestReleaseRetriedAfterAFailedFinalizerPatchCountsTheServiceOnce(t *testing
 	assert.Equal(t, 1.0, gauges(t, registry)["robotlb_balancers_managed"])
 }
 
-// statusConflicts reads robotlb_services_status_conflicts and fails the test
+// conflictBackoff reads robotlb_services_conflict_backoff and fails the test
 // when the registry does not export it.
-func statusConflicts(t *testing.T, registry *prometheus.Registry) float64 {
+func conflictBackoff(t *testing.T, registry *prometheus.Registry) float64 {
 	t.Helper()
 
 	values := gauges(t, registry)
-	require.Contains(t, values, "robotlb_services_status_conflicts")
+	require.Contains(t, values, "robotlb_services_conflict_backoff")
 
-	return values["robotlb_services_status_conflicts"]
+	return values["robotlb_services_conflict_backoff"]
 }
 
 func TestSoleStatusConflictsCountInTheGaugeUntilASuccess(t *testing.T) {
@@ -189,18 +189,18 @@ func TestSoleStatusConflictsCountInTheGaugeUntilASuccess(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	assert.Equal(t, 1.0, statusConflicts(t, registry), "a service with repeated conflicts counts once")
+	assert.Equal(t, 1.0, conflictBackoff(t, registry), "a service with repeated conflicts counts once")
 
 	conflict = false
 	h.balancers.err = errors.New("hetzner cloud is down")
 	_, err := h.run(t, "web")
 	require.Error(t, err)
-	assert.Equal(t, 1.0, statusConflicts(t, registry), "an unrelated failure cleared the gauge")
+	assert.Equal(t, 1.0, conflictBackoff(t, registry), "an unrelated failure cleared the gauge")
 
 	h.balancers.err = nil
 	_, err = h.run(t, "web")
 	require.NoError(t, err)
-	assert.Zero(t, statusConflicts(t, registry), "a successful reconcile left the service counted")
+	assert.Zero(t, conflictBackoff(t, registry), "a successful reconcile left the service counted")
 }
 
 func TestPausedServiceKeepsItsStatusConflictCounted(t *testing.T) {
@@ -225,7 +225,7 @@ func TestPausedServiceKeepsItsStatusConflictCounted(t *testing.T) {
 
 	_, err = h.run(t, "web")
 	require.NoError(t, err)
-	require.Equal(t, 1.0, statusConflicts(t, registry))
+	require.Equal(t, 1.0, conflictBackoff(t, registry))
 
 	svc = h.service(t, "web")
 	svc.Annotations[annotations.Paused] = "true"
@@ -235,7 +235,7 @@ func TestPausedServiceKeepsItsStatusConflictCounted(t *testing.T) {
 	_, err = h.run(t, "web")
 	require.NoError(t, err)
 	require.Len(t, h.balancers.Calls(), calls, "the paused service was reconciled")
-	assert.Equal(t, 1.0, statusConflicts(t, registry), "the pause cleared the gauge")
+	assert.Equal(t, 1.0, conflictBackoff(t, registry), "the pause cleared the gauge")
 }
 
 // writeConflicts switches the 409 answers of the status writes and the
@@ -265,8 +265,8 @@ func withWriteConflicts(conflicts *writeConflicts) harnessOption {
 	})
 }
 
-// Only a successful reconcile and forgetting the service clear the status
-// conflict gauge; every other way out of a reconcile leaves it counted.
+// Only a successful reconcile and forgetting the service clear the conflict
+// backoff gauge; every other way out of a reconcile leaves it counted.
 func TestCountedServiceStaysCountedOnEveryOtherExit(t *testing.T) {
 	t.Parallel()
 
@@ -364,10 +364,10 @@ func TestCountedServiceStaysCountedOnEveryOtherExit(t *testing.T) {
 
 			_, err = h.run(t, "web")
 			require.NoError(t, err)
-			require.Equal(t, 1.0, statusConflicts(t, registry), "the sole status conflict was not counted")
+			require.Equal(t, 1.0, conflictBackoff(t, registry), "the sole status conflict was not counted")
 
 			test.exit(t, h, conflicts)
-			assert.Equal(t, 1.0, statusConflicts(t, registry), "this exit cleared the gauge")
+			assert.Equal(t, 1.0, conflictBackoff(t, registry), "this exit cleared the gauge")
 		})
 	}
 }
@@ -389,7 +389,7 @@ func TestReleaseStatusConflictsBackOff(t *testing.T) {
 	}
 
 	assert.Empty(t, h.balancers.releases, "the release deleted balancers while the status still names them")
-	assert.Equal(t, 1.0, statusConflicts(t, registry))
+	assert.Equal(t, 1.0, conflictBackoff(t, registry))
 	requireEvents(t, h, controller.ReasonSyncFailed, 0)
 }
 
@@ -409,7 +409,7 @@ func TestReleaseFinalizerConflictsBackOff(t *testing.T) {
 		result, err := h.run(t, "web")
 		require.NoError(t, err)
 		assert.Equal(t, want, result.RequeueAfter)
-		assert.Equal(t, 1.0, statusConflicts(t, registry), "the finalizer conflict was not counted")
+		assert.Equal(t, 1.0, conflictBackoff(t, registry), "the finalizer conflict was not counted")
 	}
 
 	assert.Equal(t, []string{"release", "release"}, h.balancers.Calls(), "each retry runs the release")
@@ -426,7 +426,7 @@ func TestReleaseFinalizerConflictsBackOff(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, h.reconcile.HistoryCount(), "the history survived")
 	assert.Zero(t, h.reconcile.NameCount(), "the name index survived")
-	assert.Zero(t, statusConflicts(t, registry), "the gauge survived")
+	assert.Zero(t, conflictBackoff(t, registry), "the gauge survived")
 }
 
 func TestCompletedReleaseStartsTheConflictBackoffOver(t *testing.T) {
@@ -445,13 +445,13 @@ func TestCompletedReleaseStartsTheConflictBackoffOver(t *testing.T) {
 		require.Equal(t, want, result.RequeueAfter)
 	}
 
-	require.Equal(t, 1.0, statusConflicts(t, registry))
+	require.Equal(t, 1.0, conflictBackoff(t, registry))
 
 	conflict = false
 	_, err := h.run(t, "web")
 	require.NoError(t, err)
 	require.Equal(t, []string{string(svc.UID)}, h.balancers.releases, "the release did not complete")
-	assert.Zero(t, statusConflicts(t, registry), "the completed release left the service counted")
+	assert.Zero(t, conflictBackoff(t, registry), "the completed release left the service counted")
 
 	// Served again, the Service starts its conflict wait at one second.
 	svc = h.service(t, "web")
@@ -492,12 +492,12 @@ func TestOtherWriteConflictsAreNotCounted(t *testing.T) {
 
 	_, err := h.run(t, "web")
 	require.NoError(t, err)
-	require.Equal(t, 1.0, statusConflicts(t, registry), "the sole status conflict of web was not counted")
+	require.Equal(t, 1.0, conflictBackoff(t, registry), "the sole status conflict of web was not counted")
 
 	result, err := h.run(t, "api")
 	require.NoError(t, err)
 	require.Equal(t, time.Second, result.RequeueAfter, "the finalizer patch of api got no conflict")
-	assert.Equal(t, 1.0, statusConflicts(t, registry), "the finalizer conflict of api was counted")
+	assert.Equal(t, 1.0, conflictBackoff(t, registry), "the finalizer conflict of api was counted")
 }
 
 func TestStatusConflictInARateLimitedOrJoinedFailureIsNotCounted(t *testing.T) {
@@ -520,7 +520,7 @@ func TestStatusConflictInARateLimitedOrJoinedFailureIsNotCounted(t *testing.T) {
 
 			_, err := h.run(t, "web")
 			require.NoError(t, err)
-			require.Equal(t, 1.0, statusConflicts(t, registry), "the sole conflict of web was not counted")
+			require.Equal(t, 1.0, conflictBackoff(t, registry), "the sole conflict of web was not counted")
 
 			h.balancers.err = test.failure
 			result, err := h.run(t, "api")
@@ -533,12 +533,12 @@ func TestStatusConflictInARateLimitedOrJoinedFailureIsNotCounted(t *testing.T) {
 
 			event := requireEvents(t, h, controller.ReasonSyncFailed, 1)[0]
 			require.Contains(t, event.Note, "failed to write the service status", "the status write got no conflict")
-			assert.Equal(t, 1.0, statusConflicts(t, registry), "the conflict of api was counted")
+			assert.Equal(t, 1.0, conflictBackoff(t, registry), "the conflict of api was counted")
 		})
 	}
 }
 
-func TestReleaseAndNameCleanupClearTheStatusConflictGauge(t *testing.T) {
+func TestReleaseAndNameCleanupClearTheConflictBackoffGauge(t *testing.T) {
 	t.Parallel()
 
 	removals := map[string]func(*testing.T, *harness, *corev1.Service){
@@ -565,12 +565,12 @@ func TestReleaseAndNameCleanupClearTheStatusConflictGauge(t *testing.T) {
 
 			_, err := h.run(t, "web")
 			require.NoError(t, err)
-			require.Equal(t, 1.0, statusConflicts(t, registry))
+			require.Equal(t, 1.0, conflictBackoff(t, registry))
 
 			remove(t, h, h.service(t, "web"))
 			_, err = h.run(t, "web")
 			require.NoError(t, err)
-			assert.Zero(t, statusConflicts(t, registry))
+			assert.Zero(t, conflictBackoff(t, registry))
 		})
 	}
 }
@@ -726,7 +726,7 @@ func TestServiceWithoutFinalizerForgetsStateByName(t *testing.T) {
 				"robotlb_targets_dropped":           0,
 				"robotlb_certificates_pending":      0,
 				"robotlb_certificates_failed":       0,
-				"robotlb_services_status_conflicts": 0,
+				"robotlb_services_conflict_backoff": 0,
 			}, gauges(t, registry))
 		})
 	}
@@ -771,7 +771,7 @@ func TestRecreatedServiceReplacesStateOfPreviousUID(t *testing.T) {
 		"robotlb_targets_dropped":           3,
 		"robotlb_certificates_pending":      0,
 		"robotlb_certificates_failed":       0,
-		"robotlb_services_status_conflicts": 0,
+		"robotlb_services_conflict_backoff": 0,
 	}, gauges(t, registry))
 }
 
@@ -804,7 +804,7 @@ func TestServiceGaugesFollowTheReconciledServices(t *testing.T) {
 		"robotlb_targets_dropped":           4,
 		"robotlb_certificates_pending":      1,
 		"robotlb_certificates_failed":       1,
-		"robotlb_services_status_conflicts": 0,
+		"robotlb_services_conflict_backoff": 0,
 	}, gauges(t, registry))
 
 	// The same service reconciled again replaces what it counted.
@@ -819,7 +819,7 @@ func TestServiceGaugesFollowTheReconciledServices(t *testing.T) {
 		"robotlb_targets_dropped":           1,
 		"robotlb_certificates_pending":      0,
 		"robotlb_certificates_failed":       1,
-		"robotlb_services_status_conflicts": 0,
+		"robotlb_services_conflict_backoff": 0,
 	}, gauges(t, registry))
 
 	// A reconcile the memo skips leaves the gauges as they were.
@@ -841,7 +841,7 @@ func TestServiceGaugesFollowTheReconciledServices(t *testing.T) {
 		"robotlb_targets_dropped":           0,
 		"robotlb_certificates_pending":      0,
 		"robotlb_certificates_failed":       0,
-		"robotlb_services_status_conflicts": 0,
+		"robotlb_services_conflict_backoff": 0,
 	}, gauges(t, registry), "a released service still counts")
 }
 
@@ -1118,7 +1118,7 @@ func TestPausedServiceGaugesAfterRestartFollowPublishedAddress(t *testing.T) {
 				"robotlb_targets_dropped":           0,
 				"robotlb_certificates_pending":      0,
 				"robotlb_certificates_failed":       0,
-				"robotlb_services_status_conflicts": 0,
+				"robotlb_services_conflict_backoff": 0,
 			}, gauges(t, registry))
 
 			if test.managed == 0 {
@@ -1138,7 +1138,7 @@ func TestPausedServiceGaugesAfterRestartFollowPublishedAddress(t *testing.T) {
 				"robotlb_targets_dropped":           0,
 				"robotlb_certificates_pending":      0,
 				"robotlb_certificates_failed":       0,
-				"robotlb_services_status_conflicts": 0,
+				"robotlb_services_conflict_backoff": 0,
 			}, gauges(t, registry), "the released paused Service still counts")
 		})
 	}

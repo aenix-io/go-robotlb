@@ -44,7 +44,7 @@ func NewServiceMetrics(registry prometheus.Registerer) *ServiceMetrics {
 		dropped:     gauge(registry, "robotlb_targets_dropped", "Wanted IP targets the limit of the balancer type left out, summed over the services."+gaugeScope),
 		pending:     gauge(registry, "robotlb_certificates_pending", "Services whose managed certificate is not issued yet and that do not count as failed."+gaugeScope),
 		failed:      gauge(registry, "robotlb_certificates_failed", "Services whose managed certificate a successful reconcile found failed or refused, until it is issued or the domains change; a restart, a change of leader, a completed release or name-based cleanup forgets the failure."+gaugeScope),
-		conflicts:   gauge(registry, "robotlb_services_status_conflicts", "Services that had a reconcile fail only on a status write conflict, or a release fail only on a conflict clearing the status or removing the finalizer, since their last successful reconcile; an unrelated failure or a pause leaves them counted. A release that gets through its Hetzner Cloud calls forgets them unless its finalizer removal then conflicts; name-based cleanup, a restart or a change of leader forgets them too."),
+		conflicts:   gauge(registry, "robotlb_services_conflict_backoff", "Services waiting in the conflict backoff after a sole status write conflict or a release finalizer-removal conflict; an unrelated failure or a pause leaves them counted. A successful reconcile, a release that gets through its Hetzner Cloud calls without a finalizer-removal conflict, name-based cleanup, a restart or a change of leader stops counting them."),
 		services:    map[types.UID]serviceState{},
 		conflicting: map[types.UID]struct{}{},
 	}
