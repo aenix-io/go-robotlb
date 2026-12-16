@@ -3,8 +3,8 @@ name: PR Labels
 # Auto-applies kind/*, area/*, and size/* labels to PRs based on the
 # Conventional Commit title and the changed files. Logic lives in
 # .github/scripts/pr-labels.js (unit-tested via node --test); this
-# workflow is the thin wiring layer that fetches PR data, removes the
-# stale labels labelsToRemove picks and adds the derived ones.
+# workflow is the thin wiring layer that fetches PR data, adds the derived
+# labels and removes the stale ones labelsToRemove picks.
 #
 # Trigger: pull_request, not pull_request_target. GitHub blocks
 # pull_request_target on public repositories unless an Actions event
@@ -26,7 +26,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
 
 concurrency:
   # Re-label only the latest event per PR; older queued runs are stale.
@@ -39,6 +38,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write # Add and remove labels on the pull request.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -88,19 +90,6 @@ jobs:
               per_page: 100,
             });
 
-            const labels = deriveLabels(title, files);
-
-            core.info(`PR #${prNumber}: title="${title}"`);
-            core.info(`Derived labels: ${labels.join(', ')}`);
-
-            // Skip if no labels derived (edge case: deriveLabels always
-            // returns at least area/uncategorized + size/*, so empty is
-            // a defensive guard).
-            if (labels.length === 0) {
-              core.info('No labels derived; nothing to apply.');
-              return;
-            }
-
             // Read the labels from the API, not the event payload: a run
             // for an earlier event may have added one after this event fired.
             const current = await github.paginate(github.rest.issues.listLabelsOnIssue, {
@@ -109,8 +98,29 @@ jobs:
               issue_number: prNumber,
               per_page: 100,
             });
-            const stale = labelsToRemove(current.map((label) => label.name), labels);
+            const currentNames = current.map((label) => label.name);
+            const labels = deriveLabels(title, files, currentNames);
+
+            core.info(`PR #${prNumber}: title="${title}"`);
+            core.info(`Derived labels: ${labels.join(', ')}`);
+
+            // Skip if no labels derived (edge case: deriveLabels always
+            // returns at least size/*, so empty is a defensive guard).
+            if (labels.length === 0) {
+              core.info('No labels derived; nothing to apply.');
+              return;
+            }
+
+            const stale = labelsToRemove(currentNames, labels);
             core.info(`Stale labels: ${stale.join(', ') || 'none'}`);
+
+            // A failed add must leave the current size and area labels intact.
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              labels,
+            });
 
             for (const name of stale) {
               try {
@@ -125,12 +135,5 @@ jobs:
                 if (error.status !== 404) throw error;
               }
             }
-
-            await github.rest.issues.addLabels({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: prNumber,
-              labels,
-            });
 
             core.info('Labels applied successfully.');
