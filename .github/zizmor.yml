@@ -1,0 +1,5 @@
+rules:
+  superfluous-actions:
+    ignore:
+      # The release action is deliberate; replacing it with gh release before the first tag adds risk, not security.
+      - release.yaml

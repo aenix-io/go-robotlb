@@ -138,6 +138,31 @@ jobs:
       - name: Unit-test the workflow scripts and the Renovate managers
         run: node --test .github/scripts/*.test.js
 
+  zizmor:
+    name: Zizmor
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Run zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          inputs: .github/workflows
+          persona: regular
+          online-audits: false
+          strict-collection: true
+          advanced-security: false
+          color: false
+          config: .github/zizmor.yml
+          # renovate: datasource=github-releases depName=zizmorcore/zizmor
+          version: v1.33.1
+
   test:
     name: Unit Tests
     runs-on: ubuntu-latest

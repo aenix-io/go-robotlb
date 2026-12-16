@@ -53,6 +53,7 @@ Before pushing, run the checks for the files you changed. Each command, or the w
 | `charts/robotlb/values.yaml`, `charts/robotlb/values.schema.json` | `values.yaml` is valid against the schema | `make helm-schema` |
 | `charts/robotlb/**` | `README.md` is what helm-docs generates | `make helm-docs && git diff --exit-code charts/robotlb/README.md` |
 | `.github/workflows/**` | actionlint | `actionlint` |
+| `.github/workflows/**`, `.github/zizmor.yml` | zizmor in the regular persona, with online audits disabled | `make lint-zizmor` |
 | `.github/workflows/**` | every job that runs steps carries `timeout-minutes` | the "Every workflow job carries a timeout" step of `.github/workflows/pr.yaml` |
 | `.github/scripts/**`, `.github/workflows/**`, `.github/labels.yml`, `renovate.json` | the PR labeller tests, and that Renovate tracks every pinned toolchain version in the workflows | `node --test .github/scripts/*.test.js` |
 | `**/*.md`, `.markdownlint-cli2.yaml` | markdownlint | `make lint-md` |
