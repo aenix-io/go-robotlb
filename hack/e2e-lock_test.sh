@@ -348,6 +348,89 @@ EOF
   fi
 }
 
+# run_hidden_owner <output> [PATH prefix]: runs the lock script on a lock
+# held by PID 1, which an empty proc root and a ps stand-in hide as hidepid
+# hides another user's process, and returns its status, 124 while it waits.
+# PID 1 belongs to root, so kill -0 fails with EPERM for anyone else.
+run_hidden_owner() {
+  local output="$1" prefix="${2:-}" real_ps status=0
+  real_ps="$(command -v ps)"
+  mkdir -p "${state}/hidden" "${state}/noproc"
+  cat > "${state}/hidden/ps" <<'EOF'
+#!/usr/bin/env bash
+if [[ " $* " == *" -p 1 "* ]]; then
+  exit 1
+fi
+exec "${REAL_PS}" "$@"
+EOF
+  chmod +x "${state}/hidden/ps"
+  mkdir "${lock}"
+  printf '1\n' > "${lock}/pid"
+  # A /proc marker that a visible PID 1 would not match.
+  printf 'proc:0\n' > "${lock}/start"
+  PATH="${prefix}${state}/hidden:${PATH}" REAL_PS="${real_ps}" E2E_LOCK_PROC_ROOT="${state}/noproc" \
+    "${script_dir}/e2e-lock.sh" "${lock}" true > "${output}" 2>&1 &
+  wait_with_deadline $! || status=$?
+  rm -rf "${state}/hidden" "${state}/noproc"
+  return "${status}"
+}
+
+check_hidden_owner_of_another_user_waits() {
+  local status=0
+  write_foreign_id
+  run_hidden_owner "${state}/hidden.output" "${state}/foreign:" || status=$?
+  rm -rf "${state}/foreign"
+  if [[ "${status}" -ne 124 ]]; then
+    echo "FAIL - a hidden owner of another user waits: expected a waiting run, got ${status}"
+    fail=1
+  fi
+  if grep --quiet 'stale e2e lock' "${state}/hidden.output"; then
+    echo "FAIL - a hidden owner of another user waits: reported a stale lock"
+    fail=1
+  fi
+  if ! grep --quiet --fixed-strings "waiting for PID 1, holder of ${lock}" "${state}/hidden.output"; then
+    echo "FAIL - a hidden owner of another user waits: the owner was not named"
+    fail=1
+  fi
+}
+
+# hidepid never hides a user's own processes, so an own lock whose owner
+# neither /proc nor ps shows has lost it, even if kill -0 finds another
+# user's process under that PID.
+check_hidden_owner_of_own_lock_is_stale() {
+  local status=0
+  run_hidden_owner "${state}/hidden-own.output" || status=$?
+  if [[ "${status}" -eq 0 || "${status}" -eq 124 ]]; then
+    echo "FAIL - a hidden owner of an own lock is stale: expected refusal, got ${status}"
+    fail=1
+  fi
+  if ! grep --quiet --fixed-strings "owner PID 1 is not running; recover with: rm -r ${lock}" "${state}/hidden-own.output"; then
+    echo "FAIL - a hidden owner of an own lock is stale: no stale diagnostic with the recovery command"
+    fail=1
+  fi
+}
+
+check_malformed_pid_is_stale() {
+  local value status
+  # kill -0 with 0 tests the caller's process group, with -1 every process.
+  for value in 0 -1; do
+    status=0
+    mkdir "${lock}"
+    printf '%s\n' "${value}" > "${lock}/pid"
+    "${script_dir}/e2e-lock.sh" "${lock}" true > "${state}/malformed.output" 2>&1 &
+    wait_with_deadline $! || status=$?
+    if [[ "${status}" -eq 0 || "${status}" -eq 124 ]]; then
+      echo "FAIL - a malformed pid is stale: PID ${value} was not refused, got ${status}"
+      fail=1
+    fi
+    if ! grep --quiet --fixed-strings "not a PID; recover with: rm -r ${lock}" "${state}/malformed.output"; then
+      echo "FAIL - a malformed pid is stale: PID ${value} got no stale diagnostic with the recovery command"
+      fail=1
+    fi
+    remove_lock
+  done
+}
+
 check_reused_pid_is_stale() {
   local live_pid status=0
   sleep 30 &
@@ -472,12 +555,10 @@ EOF
 
 check_slow_marker_does_not_expose_an_ownerless_lock() {
   local real_ps holder_pid waiter_pid
-  if [[ "$(process_start_for_test "$$")" == proc:* ]]; then
-    echo "skip - a slow marker does not expose an ownerless lock: the marker comes from /proc, ps is not called"
-    return
-  fi
   real_ps="$(command -v ps)"
-  mkdir -p "${state}/slow"
+  # An empty proc root makes the holder read its marker through ps on Linux
+  # too.
+  mkdir -p "${state}/slow" "${state}/noproc"
   # Longer than two checks of a waiter, which reports a lock without its
   # PID only on the second.
   cat > "${state}/slow/ps" <<'EOF'
@@ -487,7 +568,7 @@ exec "${REAL_PS}" "$@"
 EOF
   chmod +x "${state}/slow/ps"
   write_holder_command
-  PATH="${state}/slow:${PATH}" REAL_PS="${real_ps}" STATE="${state}" \
+  PATH="${state}/slow:${PATH}" REAL_PS="${real_ps}" STATE="${state}" E2E_LOCK_PROC_ROOT="${state}/noproc" \
     "${script_dir}/e2e-lock.sh" "${lock}" "${state}/hold" holder > "${state}/slow-holder.output" 2>&1 &
   holder_pid=$!
   if ! wait_for "${lock}"; then
@@ -514,7 +595,7 @@ EOF
     echo "FAIL - a slow marker does not expose an ownerless lock: a live lock was reported without an owner"
     fail=1
   fi
-  rm -rf "${state}/slow"
+  rm -rf "${state}/slow" "${state}/noproc"
 }
 
 check_owner_is_named_once_known() {
@@ -646,17 +727,17 @@ EOF
 
 check_start_is_timezone_independent() {
   local live_pid status=0 previous_tz="${TZ-}"
-  if [[ "$(process_start_for_test "$$")" == proc:* ]]; then
-    echo "skip - owner start is timezone independent: the marker comes from /proc, ps is not called"
-    return
-  fi
   sleep 30 &
   live_pid=$!
+  mkdir -p "${state}/noproc"
   mkdir "${lock}"
   printf '%s\n' "${live_pid}" > "${lock}/pid"
-  process_start_for_test "${live_pid}" > "${lock}/start"
-  export TZ=EST5EDT
+  # A ps marker on Linux too, where an empty proc root sends the waiter to ps.
+  printf 'ps:%s\n' "$(LC_ALL=C TZ=UTC0 ps -p "${live_pid}" -o lstart=)" > "${lock}/start"
+  export TZ=EST5EDT E2E_LOCK_PROC_ROOT="${state}/noproc"
   run_target_with_deadline timezone || status=$?
+  unset E2E_LOCK_PROC_ROOT
+  rm -rf "${state}/noproc"
   if [[ -n "${previous_tz}" ]]; then
     export TZ="${previous_tz}"
   else
@@ -918,6 +999,113 @@ check_recovery_command_quotes_the_path() {
   rmdir "${dir}"
 }
 
+check_lock_is_readable_under_restrictive_umask() {
+  local holder_pid
+  rm -f "${state}/holder.started" "${state}/release-holder" "${state}/umask"
+  cat > "${state}/umask-holder" <<'EOF'
+#!/usr/bin/env bash
+umask > "${STATE}/umask"
+: > "${STATE}/holder.started"
+while [[ ! -e "${STATE}/release-holder" ]]; do
+  sleep 0.02
+done
+EOF
+  chmod +x "${state}/umask-holder"
+  (
+    umask 077
+    STATE="${state}" "${script_dir}/e2e-lock.sh" "${lock}" "${state}/umask-holder"
+  ) > "${state}/umask.output" 2>&1 &
+  holder_pid=$!
+  if ! wait_for "${state}/holder.started"; then
+    echo "FAIL - the lock is readable under a restrictive umask: the holder did not start"
+    fail=1
+  fi
+  if [[ -z "$(find "${lock}" -maxdepth 0 -perm 0755 2>/dev/null)" ]]; then
+    echo "FAIL - the lock is readable under a restrictive umask: the lock directory is not 0755"
+    fail=1
+  fi
+  if [[ -z "$(find "${lock}/pid" -perm 0644 2>/dev/null)" || -z "$(find "${lock}/start" -perm 0644 2>/dev/null)" ]]; then
+    echo "FAIL - the lock is readable under a restrictive umask: pid and start are not both 0644"
+    fail=1
+  fi
+  if [[ "$(cat "${state}/umask" 2>/dev/null)" != "0077" ]]; then
+    echo "FAIL - the lock is readable under a restrictive umask: the command did not keep the caller's umask"
+    fail=1
+  fi
+  : > "${state}/release-holder"
+  wait_with_deadline "${holder_pid}" "the lock is readable under a restrictive umask: the holder" || true
+}
+
+# write_foreign_id: an id that reports a user who owns nothing here, as if
+# the lock belonged to another user.
+write_foreign_id() {
+  mkdir -p "${state}/foreign"
+  cat > "${state}/foreign/id" <<'EOF'
+#!/usr/bin/env bash
+echo 2147483646
+EOF
+  chmod +x "${state}/foreign/id"
+}
+
+check_stale_hint_names_another_users_lock() {
+  local dead_pid status=0
+  write_foreign_id
+  bash -c 'exit 0' &
+  dead_pid=$!
+  wait "${dead_pid}"
+  mkdir "${lock}"
+  printf '%s\n' "${dead_pid}" > "${lock}/pid"
+  PATH="${state}/foreign:${PATH}" "${script_dir}/e2e-lock.sh" "${lock}" true > "${state}/foreign-stale.output" 2>&1 &
+  wait_with_deadline $! "the stale hint names another user's lock: the stale lock check" || status=$?
+  if [[ "${status}" -eq 0 ]]; then
+    echo "FAIL - the stale hint names another user's lock: the stale lock was not refused"
+    fail=1
+  fi
+  if ! grep --quiet --fixed-strings "rm -r ${lock} as the user who owns it, or as root" "${state}/foreign-stale.output"; then
+    echo "FAIL - the stale hint names another user's lock: the hint does not say who can remove it"
+    fail=1
+  fi
+  rm -rf "${state}/foreign"
+}
+
+check_stale_hint_for_own_lock_is_plain() {
+  local dead_pid status=0
+  bash -c 'exit 0' &
+  dead_pid=$!
+  wait "${dead_pid}"
+  mkdir "${lock}"
+  printf '%s\n' "${dead_pid}" > "${lock}/pid"
+  "${script_dir}/e2e-lock.sh" "${lock}" true > "${state}/own-stale.output" 2>&1 &
+  wait_with_deadline $! "the stale hint for an own lock is plain: the stale lock check" || status=$?
+  if ! grep --quiet --fixed-strings "recover with: rm -r ${lock}" "${state}/own-stale.output"; then
+    echo "FAIL - the stale hint for an own lock is plain: the recovery command is missing"
+    fail=1
+  fi
+  if grep --quiet 'as the user who owns it' "${state}/own-stale.output"; then
+    echo "FAIL - the stale hint for an own lock is plain: an own lock was called another user's"
+    fail=1
+  fi
+}
+
+check_ownerless_hint_names_another_users_lock() {
+  local waiter_pid
+  write_foreign_id
+  mkdir "${lock}"
+  PATH="${state}/foreign:${PATH}" "${script_dir}/e2e-lock.sh" "${lock}" true > "${state}/foreign-ownerless.output" 2>&1 &
+  waiter_pid=$!
+  for _ in {1..250}; do
+    grep --quiet 'owner unknown' "${state}/foreign-ownerless.output" 2>/dev/null && break
+    sleep 0.02
+  done
+  if ! grep --quiet --fixed-strings "rm -r ${lock} as the user who owns it, or as root" "${state}/foreign-ownerless.output"; then
+    echo "FAIL - the ownerless hint names another user's lock: the hint does not say who can remove it"
+    fail=1
+  fi
+  rmdir "${lock}" 2>/dev/null || true
+  wait_with_deadline "${waiter_pid}" "the ownerless hint names another user's lock: the waiter" || true
+  rm -rf "${state}/foreign"
+}
+
 check_non_directory_lock_fails() {
   local status=0
   : > "${lock}"
@@ -970,6 +1158,9 @@ case "${1:-all}" in
     check_failed_run_releases_the_lock; remove_lock
     check_deadline_returns_success_not_requested_status; remove_lock
     check_owner_visible_through_ps_is_not_stale; remove_lock
+    check_hidden_owner_of_another_user_waits; remove_lock
+    check_hidden_owner_of_own_lock_is_stale; remove_lock
+    check_malformed_pid_is_stale; remove_lock
     check_reused_pid_is_stale; remove_lock
     check_marker_written_between_reads_is_not_replaced; remove_lock
     check_start_is_timezone_independent; remove_lock
@@ -985,15 +1176,19 @@ case "${1:-all}" in
     check_mkdir_error_check_ignores_a_normal_release; remove_lock
     check_second_interrupt_during_cleanup_releases_lock; remove_lock
     check_recovery_command_quotes_the_path; remove_lock
+    check_lock_is_readable_under_restrictive_umask; remove_lock
+    check_stale_hint_names_another_users_lock; remove_lock
+    check_stale_hint_for_own_lock_is_plain; remove_lock
+    check_ownerless_hint_names_another_users_lock; remove_lock
     check_non_directory_lock_fails; remove_lock
     check_lock_without_owner_announces_path; remove_lock
     ;;
-  check_e2e_down_waits_for_the_run | check_concurrent_runs_are_serialized | check_signalled_run_keeps_lock_until_command_exits | check_failed_run_releases_the_lock | check_deadline_returns_success_not_requested_status | check_owner_visible_through_ps_is_not_stale | check_reused_pid_is_stale | check_marker_written_between_reads_is_not_replaced | check_start_is_timezone_independent | check_marker_of_another_format_is_not_replaced | check_slow_marker_does_not_expose_an_ownerless_lock | check_owner_is_named_once_known | check_lost_owner_is_announced | check_brief_ownerless_lock_is_not_announced | check_dead_owner_with_marker_is_stale | check_stale_lock_refuses_to_run | check_missing_lock_parent_fails | check_stale_check_ignores_a_normal_release | check_mkdir_error_check_ignores_a_normal_release | check_second_interrupt_during_cleanup_releases_lock | check_recovery_command_quotes_the_path | check_non_directory_lock_fails | check_lock_without_owner_announces_path)
+  check_e2e_down_waits_for_the_run | check_concurrent_runs_are_serialized | check_signalled_run_keeps_lock_until_command_exits | check_failed_run_releases_the_lock | check_deadline_returns_success_not_requested_status | check_owner_visible_through_ps_is_not_stale | check_hidden_owner_of_another_user_waits | check_hidden_owner_of_own_lock_is_stale | check_malformed_pid_is_stale | check_reused_pid_is_stale | check_marker_written_between_reads_is_not_replaced | check_start_is_timezone_independent | check_marker_of_another_format_is_not_replaced | check_slow_marker_does_not_expose_an_ownerless_lock | check_owner_is_named_once_known | check_lost_owner_is_announced | check_brief_ownerless_lock_is_not_announced | check_dead_owner_with_marker_is_stale | check_stale_lock_refuses_to_run | check_missing_lock_parent_fails | check_stale_check_ignores_a_normal_release | check_mkdir_error_check_ignores_a_normal_release | check_second_interrupt_during_cleanup_releases_lock | check_recovery_command_quotes_the_path | check_lock_is_readable_under_restrictive_umask | check_stale_hint_names_another_users_lock | check_stale_hint_for_own_lock_is_plain | check_ownerless_hint_names_another_users_lock | check_non_directory_lock_fails | check_lock_without_owner_announces_path)
     "$1"
     remove_lock
     ;;
   *)
-    echo "usage: $0 [all|check_e2e_down_waits_for_the_run|check_concurrent_runs_are_serialized|check_signalled_run_keeps_lock_until_command_exits|check_failed_run_releases_the_lock|check_deadline_returns_success_not_requested_status|check_owner_visible_through_ps_is_not_stale|check_reused_pid_is_stale|check_marker_written_between_reads_is_not_replaced|check_start_is_timezone_independent|check_marker_of_another_format_is_not_replaced|check_slow_marker_does_not_expose_an_ownerless_lock|check_owner_is_named_once_known|check_lost_owner_is_announced|check_brief_ownerless_lock_is_not_announced|check_dead_owner_with_marker_is_stale|check_stale_lock_refuses_to_run|check_missing_lock_parent_fails|check_stale_check_ignores_a_normal_release|check_mkdir_error_check_ignores_a_normal_release|check_second_interrupt_during_cleanup_releases_lock|check_recovery_command_quotes_the_path|check_non_directory_lock_fails|check_lock_without_owner_announces_path]" >&2
+    echo "usage: $0 [all|check_e2e_down_waits_for_the_run|check_concurrent_runs_are_serialized|check_signalled_run_keeps_lock_until_command_exits|check_failed_run_releases_the_lock|check_deadline_returns_success_not_requested_status|check_owner_visible_through_ps_is_not_stale|check_hidden_owner_of_another_user_waits|check_hidden_owner_of_own_lock_is_stale|check_malformed_pid_is_stale|check_reused_pid_is_stale|check_marker_written_between_reads_is_not_replaced|check_start_is_timezone_independent|check_marker_of_another_format_is_not_replaced|check_slow_marker_does_not_expose_an_ownerless_lock|check_owner_is_named_once_known|check_lost_owner_is_announced|check_brief_ownerless_lock_is_not_announced|check_dead_owner_with_marker_is_stale|check_stale_lock_refuses_to_run|check_missing_lock_parent_fails|check_stale_check_ignores_a_normal_release|check_mkdir_error_check_ignores_a_normal_release|check_second_interrupt_during_cleanup_releases_lock|check_recovery_command_quotes_the_path|check_lock_is_readable_under_restrictive_umask|check_stale_hint_names_another_users_lock|check_stale_hint_for_own_lock_is_plain|check_ownerless_hint_names_another_users_lock|check_non_directory_lock_fails|check_lock_without_owner_announces_path]" >&2
     exit 2
     ;;
 esac
