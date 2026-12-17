@@ -34,6 +34,7 @@ process_start() {
 # long as ps takes to run.
 self_start="$(process_start "$$")"
 announced=""
+ownerless=""
 while true; do
   # mkdir has no distinct EEXIST exit status. Its C-locale diagnostic
   # separates contention from path errors without a racy directory check.
@@ -69,10 +70,17 @@ while true; do
       owner="${current_pid}"
     fi
   fi
-  if [[ "${owner}" =~ ^[0-9]+$ && "${owner}" != "${announced}" ]]; then
-    echo "waiting for PID ${owner}, holder of ${lock}"
-    announced="${owner}"
-  elif [[ ! "${owner}" =~ ^[0-9]+$ && -z "${announced}" ]]; then
+  if [[ "${owner}" =~ ^[0-9]+$ ]]; then
+    ownerless=""
+    if [[ "${owner}" != "${announced}" ]]; then
+      echo "waiting for PID ${owner}, holder of ${lock}"
+      announced="${owner}"
+    fi
+  elif [[ -z "${ownerless}" ]]; then
+    # A lock is without its PID for a moment while it is taken or released;
+    # one still without it a check later has lost its owner.
+    ownerless=1
+  elif [[ "${announced}" != unknown ]]; then
     echo "waiting for ${lock} (owner unknown); if the owner is gone, recover with: rm -r ${recovery}"
     announced=unknown
   fi

@@ -478,9 +478,11 @@ check_slow_marker_does_not_expose_an_ownerless_lock() {
   fi
   real_ps="$(command -v ps)"
   mkdir -p "${state}/slow"
+  # Longer than two checks of a waiter, which reports a lock without its
+  # PID only on the second.
   cat > "${state}/slow/ps" <<'EOF'
 #!/usr/bin/env bash
-sleep 0.5
+sleep 3
 exec "${REAL_PS}" "$@"
 EOF
   chmod +x "${state}/slow/ps"
@@ -541,6 +543,105 @@ check_owner_is_named_once_known() {
   wait_with_deadline "${waiter_pid}" "the owner is named once known: the waiter" || true
   terminate_tree "${live_pid}"
   wait "${live_pid}" 2>/dev/null || true
+}
+
+check_lost_owner_is_announced() {
+  local live_pid waiter_pid
+  sleep 30 &
+  live_pid=$!
+  mkdir "${lock}"
+  process_start_for_test "${live_pid}" > "${lock}/start"
+  printf '%s\n' "${live_pid}" > "${lock}/pid"
+  "${script_dir}/e2e-lock.sh" "${lock}" true > "${state}/lost.output" 2>&1 &
+  waiter_pid=$!
+  for _ in {1..250}; do
+    grep --quiet --fixed-strings "waiting for PID ${live_pid}" "${state}/lost.output" 2>/dev/null && break
+    sleep 0.02
+  done
+  if ! grep --quiet --fixed-strings "waiting for PID ${live_pid}" "${state}/lost.output"; then
+    echo "FAIL - a lost owner is announced: the waiter never named PID ${live_pid}"
+    fail=1
+  fi
+  # As if the owner were killed between removing its files and the lock.
+  rm -f "${lock}/pid" "${lock}/start"
+  for _ in {1..250}; do
+    grep --quiet 'owner unknown' "${state}/lost.output" && break
+    sleep 0.02
+  done
+  if ! grep --quiet --fixed-strings "waiting for ${lock} (owner unknown)" "${state}/lost.output"; then
+    echo "FAIL - a lost owner is announced: the waiter that named PID ${live_pid} stayed silent"
+    fail=1
+  fi
+  rmdir "${lock}" 2>/dev/null || true
+  wait_with_deadline "${waiter_pid}" "a lost owner is announced: the waiter" || true
+  terminate_tree "${live_pid}"
+  wait "${live_pid}" 2>/dev/null || true
+}
+
+check_brief_ownerless_lock_is_not_announced() {
+  local live_pid waiter_pid round reads
+  sleep 30 &
+  live_pid=$!
+  mkdir -p "${state}/blank"
+  # Reads the PID as missing once, like a check that falls between a
+  # release removing the files and the lock, or a take creating them, and
+  # counts the reads that find it.
+  cat > "${state}/blank/cat" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == */pid ]]; then
+  if [[ -e "${STATE}/blank-pid" ]]; then
+    rm -f "${STATE}/blank-pid"
+    exit 1
+  fi
+  printf 'read\n' >> "${STATE}/pid-reads"
+fi
+exec "${REAL_CAT}" "$@"
+EOF
+  chmod +x "${state}/blank/cat"
+  : > "${state}/pid-reads"
+  mkdir "${lock}"
+  process_start_for_test "${live_pid}" > "${lock}/start"
+  printf '%s\n' "${live_pid}" > "${lock}/pid"
+  PATH="${state}/blank:${PATH}" REAL_CAT="$(command -v cat)" STATE="${state}" \
+    "${script_dir}/e2e-lock.sh" "${lock}" true > "${state}/brief.output" 2>&1 &
+  waiter_pid=$!
+  for _ in {1..250}; do
+    grep --quiet --fixed-strings "waiting for PID ${live_pid}" "${state}/brief.output" 2>/dev/null && break
+    sleep 0.02
+  done
+  # Twice, with a check that reads the PID in between: the two misses are
+  # not consecutive.
+  for round in first second; do
+    : > "${state}/blank-pid"
+    for _ in {1..250}; do
+      [[ -e "${state}/blank-pid" ]] || break
+      sleep 0.02
+    done
+    if [[ -e "${state}/blank-pid" ]]; then
+      echo "FAIL - a brief ownerless lock is not announced: the waiter never read the PID as missing the ${round} time"
+      fail=1
+    fi
+    # Until the next check has read the PID again.
+    reads="$(wc -l < "${state}/pid-reads")"
+    for _ in {1..250}; do
+      [[ "$(wc -l < "${state}/pid-reads")" -gt "${reads}" ]] && break
+      sleep 0.02
+    done
+    if [[ "$(wc -l < "${state}/pid-reads")" -le "${reads}" ]]; then
+      echo "FAIL - a brief ownerless lock is not announced: the waiter did not check again after the ${round} miss"
+      fail=1
+    fi
+    if grep --quiet 'owner unknown' "${state}/brief.output"; then
+      echo "FAIL - a brief ownerless lock is not announced: a check without the PID was reported the ${round} time"
+      fail=1
+    fi
+  done
+  rm -f "${lock}/pid" "${lock}/start" "${state}/blank-pid"
+  rmdir "${lock}" 2>/dev/null || true
+  wait_with_deadline "${waiter_pid}" "a brief ownerless lock is not announced: the waiter" || true
+  terminate_tree "${live_pid}"
+  wait "${live_pid}" 2>/dev/null || true
+  rm -rf "${state}/blank"
 }
 
 check_start_is_timezone_independent() {
@@ -875,6 +976,8 @@ case "${1:-all}" in
     check_marker_of_another_format_is_not_replaced; remove_lock
     check_slow_marker_does_not_expose_an_ownerless_lock; remove_lock
     check_owner_is_named_once_known; remove_lock
+    check_lost_owner_is_announced; remove_lock
+    check_brief_ownerless_lock_is_not_announced; remove_lock
     check_dead_owner_with_marker_is_stale; remove_lock
     check_stale_lock_refuses_to_run; remove_lock
     check_missing_lock_parent_fails; remove_lock
@@ -885,12 +988,12 @@ case "${1:-all}" in
     check_non_directory_lock_fails; remove_lock
     check_lock_without_owner_announces_path; remove_lock
     ;;
-  check_e2e_down_waits_for_the_run | check_concurrent_runs_are_serialized | check_signalled_run_keeps_lock_until_command_exits | check_failed_run_releases_the_lock | check_deadline_returns_success_not_requested_status | check_owner_visible_through_ps_is_not_stale | check_reused_pid_is_stale | check_marker_written_between_reads_is_not_replaced | check_start_is_timezone_independent | check_marker_of_another_format_is_not_replaced | check_slow_marker_does_not_expose_an_ownerless_lock | check_owner_is_named_once_known | check_dead_owner_with_marker_is_stale | check_stale_lock_refuses_to_run | check_missing_lock_parent_fails | check_stale_check_ignores_a_normal_release | check_mkdir_error_check_ignores_a_normal_release | check_second_interrupt_during_cleanup_releases_lock | check_recovery_command_quotes_the_path | check_non_directory_lock_fails | check_lock_without_owner_announces_path)
+  check_e2e_down_waits_for_the_run | check_concurrent_runs_are_serialized | check_signalled_run_keeps_lock_until_command_exits | check_failed_run_releases_the_lock | check_deadline_returns_success_not_requested_status | check_owner_visible_through_ps_is_not_stale | check_reused_pid_is_stale | check_marker_written_between_reads_is_not_replaced | check_start_is_timezone_independent | check_marker_of_another_format_is_not_replaced | check_slow_marker_does_not_expose_an_ownerless_lock | check_owner_is_named_once_known | check_lost_owner_is_announced | check_brief_ownerless_lock_is_not_announced | check_dead_owner_with_marker_is_stale | check_stale_lock_refuses_to_run | check_missing_lock_parent_fails | check_stale_check_ignores_a_normal_release | check_mkdir_error_check_ignores_a_normal_release | check_second_interrupt_during_cleanup_releases_lock | check_recovery_command_quotes_the_path | check_non_directory_lock_fails | check_lock_without_owner_announces_path)
     "$1"
     remove_lock
     ;;
   *)
-    echo "usage: $0 [all|check_e2e_down_waits_for_the_run|check_concurrent_runs_are_serialized|check_signalled_run_keeps_lock_until_command_exits|check_failed_run_releases_the_lock|check_deadline_returns_success_not_requested_status|check_owner_visible_through_ps_is_not_stale|check_reused_pid_is_stale|check_marker_written_between_reads_is_not_replaced|check_start_is_timezone_independent|check_marker_of_another_format_is_not_replaced|check_slow_marker_does_not_expose_an_ownerless_lock|check_owner_is_named_once_known|check_dead_owner_with_marker_is_stale|check_stale_lock_refuses_to_run|check_missing_lock_parent_fails|check_stale_check_ignores_a_normal_release|check_mkdir_error_check_ignores_a_normal_release|check_second_interrupt_during_cleanup_releases_lock|check_recovery_command_quotes_the_path|check_non_directory_lock_fails|check_lock_without_owner_announces_path]" >&2
+    echo "usage: $0 [all|check_e2e_down_waits_for_the_run|check_concurrent_runs_are_serialized|check_signalled_run_keeps_lock_until_command_exits|check_failed_run_releases_the_lock|check_deadline_returns_success_not_requested_status|check_owner_visible_through_ps_is_not_stale|check_reused_pid_is_stale|check_marker_written_between_reads_is_not_replaced|check_start_is_timezone_independent|check_marker_of_another_format_is_not_replaced|check_slow_marker_does_not_expose_an_ownerless_lock|check_owner_is_named_once_known|check_lost_owner_is_announced|check_brief_ownerless_lock_is_not_announced|check_dead_owner_with_marker_is_stale|check_stale_lock_refuses_to_run|check_missing_lock_parent_fails|check_stale_check_ignores_a_normal_release|check_mkdir_error_check_ignores_a_normal_release|check_second_interrupt_during_cleanup_releases_lock|check_recovery_command_quotes_the_path|check_non_directory_lock_fails|check_lock_without_owner_announces_path]" >&2
     exit 2
     ;;
 esac
