@@ -22,15 +22,18 @@ E2E_CLUSTER  ?= robotlb-e2e
 E2E_CONTEXT  := kind-$(E2E_CLUSTER)
 # The cluster's own kubeconfig: kind, kubectl, helm and the tests use this
 # file and never ~/.kube/config.
-E2E_KUBECONFIG := $(CURDIR)/tmp/e2e.kubeconfig
-E2E_KUBECTL    := kubectl --kubeconfig $(E2E_KUBECONFIG) --context $(E2E_CONTEXT)
-# The fake's NodePort, published on the host by test/e2e/kind.yaml.
-E2E_FAKE_URL ?= http://127.0.0.1:30080
+E2E_KUBECONFIG := $(CURDIR)/tmp/$(E2E_CLUSTER).kubeconfig
+E2E_KUBECTL    := kubectl --kubeconfig "$(E2E_KUBECONFIG)" --context $(E2E_CONTEXT)
+# The tag of both images. It follows the cluster by default, so runs on
+# different clusters do not build over each other's images on the host.
+E2E_TAG      ?= $(E2E_CLUSTER)
+# Empty means the host port kind published for the fake's NodePort.
+E2E_FAKE_URL ?=
 E2E_LOCK     ?= /tmp/go-robotlb-$(E2E_CLUSTER).lock
 
 .PHONY: all build test test-race test-coverage test-envtest test-scripts lint lint-fix lint-md lint-zizmor \
         check-contract container container-fakehcloud ci-go helm-lint helm-test helm-schema helm-docs ci-helm check-deps help \
-        e2e-cluster test-e2e e2e-run e2e-down
+        e2e-cluster test-e2e e2e-run e2e-down e2e-teardown
 
 all: build
 
@@ -51,7 +54,7 @@ test-coverage: ## Run unit tests with coverage report (coverage.out)
 	go test -coverprofile=coverage.out ./...
 
 test-envtest: ## Run every test, envtest suites included, against a local control plane
-	GOBIN=$(CURDIR)/$(BIN_DIR) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION)
+	GOBIN="$(CURDIR)/$(BIN_DIR)" go install sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION)
 	KUBEBUILDER_ASSETS="$$($(BIN_DIR)/setup-envtest use -p path $(ENVTEST_K8S_VERSION))" && \
 		export KUBEBUILDER_ASSETS && \
 		go test -race -tags envtest ./...
@@ -61,16 +64,19 @@ test-scripts: ## Run the tests of the hack/ scripts
 	./hack/package-chart_test.sh
 	./hack/check-kubeconfig_test.sh
 	./hack/e2e-lock_test.sh
+	./hack/e2e-isolation_test.sh
 
 ##@ End-to-end
 
+# The kubeconfig holds the cluster's admin credentials, so the file the
+# redirect creates is private whatever the umask.
 e2e-cluster: ## Create the kind cluster of the end-to-end tests unless it exists
-	GOBIN=$(CURDIR)/$(BIN_DIR) go install sigs.k8s.io/kind@$(KIND_VERSION)
-	mkdir -p $(dir $(E2E_KUBECONFIG))
-	$(BIN_DIR)/kind get clusters | grep --quiet --line-regexp '$(E2E_CLUSTER)' || \
+	GOBIN="$(CURDIR)/$(BIN_DIR)" go install sigs.k8s.io/kind@$(KIND_VERSION)
+	mkdir -p "$$(dirname "$(E2E_KUBECONFIG)")"
+	$(BIN_DIR)/kind get clusters | grep --quiet --line-regexp --fixed-strings '$(E2E_CLUSTER)' || \
 		$(BIN_DIR)/kind create cluster --name $(E2E_CLUSTER) --config test/e2e/kind.yaml \
-			--kubeconfig $(E2E_KUBECONFIG) --wait 2m
-	$(BIN_DIR)/kind get kubeconfig --name $(E2E_CLUSTER) > $(E2E_KUBECONFIG)
+			--kubeconfig "$(E2E_KUBECONFIG)" --wait 2m
+	umask 077; $(BIN_DIR)/kind get kubeconfig --name $(E2E_CLUSTER) > "$(E2E_KUBECONFIG)"
 
 # The run must leave the user's kubeconfig alone. It does not start while
 # ~/.kube/config holds the e2e cluster, and fails when the cluster appears
@@ -82,20 +88,35 @@ test-e2e: ## Run the end-to-end tests: the chart on kind against the fake Hetzne
 		./hack/check-kubeconfig.sh $(E2E_CONTEXT) || { [ $$? -ne 1 ] || echo "they appeared there during the run" >&2; exit 1; }; \
 		exit $$status
 
-# Both images carry the tag e2e and are never pulled; the fake restarts on
-# every run, so the tests start from an empty fake.
+# Both images carry the tag E2E_TAG and are never pulled; the fake restarts
+# on every run, so the tests start from an empty fake.
 e2e-run: e2e-cluster
-	docker build --tag robotlb:e2e --file Containerfile .
-	docker build --tag fakehcloud:e2e --file Containerfile.fakehcloud .
-	$(BIN_DIR)/kind load docker-image --name $(E2E_CLUSTER) robotlb:e2e fakehcloud:e2e
-	$(E2E_KUBECTL) apply --filename test/e2e/fakehcloud.yaml
+	docker build --tag robotlb:$(E2E_TAG) --file Containerfile .
+	docker build --tag fakehcloud:$(E2E_TAG) --file Containerfile.fakehcloud .
+	$(BIN_DIR)/kind load docker-image --name $(E2E_CLUSTER) robotlb:$(E2E_TAG) fakehcloud:$(E2E_TAG)
+	sed 's|image: fakehcloud:e2e$$|image: fakehcloud:$(E2E_TAG)|' test/e2e/fakehcloud.yaml | $(E2E_KUBECTL) apply --filename -
 	$(E2E_KUBECTL) --namespace fakehcloud rollout restart deployment/fakehcloud
 	$(E2E_KUBECTL) --namespace fakehcloud rollout status deployment/fakehcloud --timeout 2m
-	E2E_KUBECONFIG=$(E2E_KUBECONFIG) E2E_CONTEXT=$(E2E_CONTEXT) E2E_FAKE_URL=$(E2E_FAKE_URL) \
-		go test -tags e2e -count=1 -timeout 30m -v ./test/e2e/
+	url='$(E2E_FAKE_URL)'; \
+		if [ -z "$$url" ]; then \
+			address="$$(docker port $(E2E_CLUSTER)-control-plane 30080/tcp | head -n 1)"; \
+			[ -n "$$address" ] || { echo "$(E2E_CLUSTER)-control-plane publishes no host port for the fake's NodePort 30080" >&2; exit 1; }; \
+			url="http://$$address"; \
+		fi; \
+		E2E_KUBECONFIG="$(E2E_KUBECONFIG)" E2E_CONTEXT=$(E2E_CONTEXT) E2E_FAKE_URL="$$url" E2E_IMAGE_TAG=$(E2E_TAG) \
+			go test -tags e2e -count=1 -timeout 30m -v ./test/e2e/
 
-e2e-down: ## Delete the kind cluster of the end-to-end tests
-	./hack/e2e-lock.sh "$(E2E_LOCK)" $(BIN_DIR)/kind delete cluster --name $(E2E_CLUSTER) --kubeconfig $(E2E_KUBECONFIG)
+e2e-down: ## Delete the kind cluster of the end-to-end tests, its kubeconfig and its images
+	./hack/e2e-lock.sh "$(E2E_LOCK)" $(MAKE) --no-print-directory e2e-teardown
+
+# Under the lock, so a run that starts once the cluster is gone cannot lose
+# the images it has just built. An image that is already gone is no error.
+e2e-teardown:
+	$(BIN_DIR)/kind delete cluster --name $(E2E_CLUSTER) --kubeconfig "$(E2E_KUBECONFIG)"
+	rm -f "$(E2E_KUBECONFIG)"
+	for image in robotlb:$(E2E_TAG) fakehcloud:$(E2E_TAG); do \
+		if docker image inspect "$$image" > /dev/null 2>&1; then docker image rm "$$image" || exit 1; fi; \
+	done
 
 ##@ Contract
 
