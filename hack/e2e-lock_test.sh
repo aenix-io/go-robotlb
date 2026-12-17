@@ -537,7 +537,7 @@ check_owner_is_named_once_known() {
     fail=1
   fi
   rm -f "${lock}/pid" "${lock}/start"
-  rmdir "${lock}"
+  rmdir "${lock}" 2>/dev/null || true
   wait_with_deadline "${waiter_pid}" "the owner is named once known: the waiter" || true
   terminate_tree "${live_pid}"
   wait "${live_pid}" 2>/dev/null || true
@@ -811,7 +811,7 @@ check_recovery_command_quotes_the_path() {
     fail=1
   fi
   if [[ -d "${path}" ]]; then
-    rm -f "${path}/pid"
+    rm -f "${path}/pid" "${path}/start"
     rmdir "${path}"
   fi
   rmdir "${dir}"
@@ -859,7 +859,6 @@ check_lock_without_owner_announces_path() {
     echo "FAIL - a lock without an owner announces its path: the recovery command is missing"
     fail=1
   fi
-  rmdir "${lock}"
 }
 
 case "${1:-all}" in
