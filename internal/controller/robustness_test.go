@@ -1144,6 +1144,31 @@ func TestPausedServiceGaugesAfterRestartFollowPublishedAddress(t *testing.T) {
 	}
 }
 
+func TestPausedServiceBeingDeletedOrNoLongerServedDoesNotCountAfterRestart(t *testing.T) {
+	t.Parallel()
+
+	for name, svc := range map[string]*corev1.Service{
+		"deleted":          lbService("web", paused("true"), deleting, withFinalizers(otherFin, controller.Finalizer), withIngress(balancer.IPv4)),
+		"of another class": lbService("web", paused("true"), withClass("example.com/other"), withFinalizers(otherFin, controller.Finalizer), withIngress(balancer.IPv4)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := reconciledHarness(t, objects(threeNodes(), objs(svc)))
+			registry := prometheus.NewRegistry()
+			h.restart(controller.NewServiceMetrics(registry))
+
+			// A failed release keeps whatever the reconcile counted.
+			h.balancers.releaseErr = errors.New("failed to delete the load balancer")
+
+			_, err := h.run(t, "web")
+			require.Error(t, err)
+			assert.Equal(t, []string{"release"}, h.balancers.Calls())
+			assert.Zero(t, gauges(t, registry)["robotlb_balancers_managed"], "a paused Service that is being released counts as managed")
+		})
+	}
+}
+
 func TestReconcileThatReadsThePauseLeavesTheGaugesAsTheyWere(t *testing.T) {
 	t.Parallel()
 

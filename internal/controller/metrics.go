@@ -32,7 +32,7 @@ type serviceState struct {
 
 // gaugeScope ends the help of each service gauge that a successful
 // reconcile sets with when a service counts in it.
-const gaugeScope = " A successful reconcile in this process sets what a service adds here. An owned paused Service with a published address that this process does not know yet counts only as having a balancer. A release that gets through its Hetzner Cloud calls or a deleted or no longer served Service forgotten by name removes it."
+const gaugeScope = " A successful reconcile in this process sets what a service adds here. An owned paused Service that this process does not know yet counts only as having a balancer, when it is served, is not being deleted and has a published address. A release that gets through its Hetzner Cloud calls or a deleted or no longer served Service forgotten by name removes it."
 
 // NewServiceMetrics registers the service gauges in registry, or takes the
 // ones another reconciler of the process registered there; each adds its

@@ -172,7 +172,7 @@ A new balancer is named:
 
 A default name longer than 128 characters is cut to 111 and ends in `-` and the 16 hexadecimal digits of the FNV-1a 64-bit hash of the whole name, so two long names stay distinct.
 
-A balancer is never renamed and never moved to another location, even when the annotations change ([N-O4](dev/contract.md#n-o4)). Two Services never share a balancer ([N-O5](dev/contract.md#n-o5)).
+A balancer is never renamed and never moved to another location, even when the annotations change ([N-O4](dev/contract.md#n-o4)). Within one controller process, two Services never share a balancer ([N-O5](dev/contract.md#n-o5)).
 
 Contract items: [M-O1](dev/contract.md#m-o1), [N-O1](dev/contract.md#n-o1), [N-O4](dev/contract.md#n-o4), [N-O5](dev/contract.md#n-o5), [N-S4](dev/contract.md#n-s4).
 
@@ -185,6 +185,8 @@ When no balancer carries the Service's label, the controller looks for an unlabe
 
 With `robotlb/balancer` it tries that name. An unlabelled balancer under one of these names is adopted when all its targets are IP targets and at least one of them is an address of the Service's target nodes ([M-O2](dev/contract.md#m-o2)). Adoption adds the `robotlb/service-uid` label and keeps the balancer's name, its other labels, its ID and its addresses. From then on the balancer is reconciled like one the controller created.
 
+Within one controller process, the lookup by name and the adoption run for one Service at a time, so two Services reconciled at once never both adopt one balancer ([N-O5](dev/contract.md#n-o5)).
+
 A balancer is not adopted ([N-O3](dev/contract.md#n-o3)):
 
 - when it has server or label selector targets;
@@ -195,7 +197,7 @@ Under the legacy name such a balancer, or one labelled for another Service, is p
 
 A balancer labelled with another Service's UID is never taken, whatever its name ([N-O2](dev/contract.md#n-o2)); under the default or `robotlb/balancer` name the event gives that UID and suggests setting `robotlb/balancer`. A balancer without the Service's label is never changed or deleted, except for the label that adoption adds ([N-O1](dev/contract.md#n-o1)). After adoption the balancer's IP targets become the Service's target addresses, so IP targets that are not among them are removed.
 
-Contract items: [M-O2](dev/contract.md#m-o2), [N-O1](dev/contract.md#n-o1), [N-O2](dev/contract.md#n-o2), [N-O3](dev/contract.md#n-o3).
+Contract items: [M-O2](dev/contract.md#m-o2), [N-O1](dev/contract.md#n-o1), [N-O2](dev/contract.md#n-o2), [N-O3](dev/contract.md#n-o3), [N-O5](dev/contract.md#n-o5).
 
 ## Placement
 
@@ -263,7 +265,7 @@ Contract items: [N-P3](dev/contract.md#n-p3), [N-H5](dev/contract.md#n-h5).
 - `robotlb_balancers_managed`, `robotlb_services_targets_missing`, `robotlb_targets_dropped`, `robotlb_certificates_failed`, `robotlb_certificates_pending` and `robotlb_services_conflict_backoff`, gauges of the served Services that contract item [M-P2](dev/contract.md#m-p2) describes; a conflict on a status write or on the finalizer removal of a release raises no event, so alert on `robotlb_services_conflict_backoff > 0` lasting about 15 minutes to catch one that persists, keeping in mind that a Service paused while a conflict is pending stays counted;
 - `robotlb_hetzner_ratelimit_limit`, `robotlb_hetzner_ratelimit_remaining`, `robotlb_hetzner_ratelimit_gate_closed`, `robotlb_hetzner_ratelimit_pause_seconds` and `robotlb_hetzner_ratelimit_exceeded_total`, for the rate limit of the Hetzner Cloud API. The [chart README](../charts/robotlb/README.md#metrics) says what each one means and how to alert on the remaining requests.
 
-A paused Service that carries the finalizer and is not known to this controller process yet, after a restart included, counts in `robotlb_balancers_managed` when it has a published ingress address, with zero target and certificate gauges until a successful reconcile finds their conditions; without a published address or the finalizer it does not count. A paused reconcile never overwrites the gauges of a Service the controller already knows.
+A paused Service that is not known to this controller process yet, after a restart included, counts in `robotlb_balancers_managed` when it is served, is not being deleted, carries the finalizer and has a published ingress address, with zero target and certificate gauges until a successful reconcile finds their conditions. Otherwise it does not count. A paused reconcile never overwrites the gauges of a Service the controller already knows.
 
 The chart can expose the port with a Service and a Prometheus Operator ServiceMonitor; see the `metrics` values in the [chart README](../charts/robotlb/README.md).
 
