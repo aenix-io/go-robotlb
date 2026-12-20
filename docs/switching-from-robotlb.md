@@ -99,4 +99,6 @@ hcloud load-balancer add-label <balancer> "robotlb/service-uid=${uid}"
 
 If the balancer belongs to something else, set `robotlb/balancer` on the Service to give it a balancer of another name.
 
+A `helm upgrade` of the robotlb release to go-robotlb's chart can fail on the Deployment's `strategy`; [replicas and leader election](../charts/robotlb/README.md#replicas-and-leader-election) in the chart's README says when, how to check for it, and how to get past it.
+
 Contract items: [M-S1](dev/contract.md#m-s1), [M-C1](dev/contract.md#m-c1), [N-L9](dev/contract.md#n-l9), [M-L7](dev/contract.md#m-l7), [M-P1](dev/contract.md#m-p1), [M-O1](dev/contract.md#m-o1), [M-O2](dev/contract.md#m-o2), [N-O2](dev/contract.md#n-o2), [N-O3](dev/contract.md#n-o3).
