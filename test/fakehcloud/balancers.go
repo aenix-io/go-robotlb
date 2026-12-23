@@ -433,8 +433,8 @@ func (s *Server) changeType(balancer *schema.LoadBalancer, body []byte) *apiErro
 		return invalidInput("unknown load balancer type %v", req.LoadBalancerType)
 	}
 
-	if len(balancer.Targets) > s.types[i].MaxTargets {
-		return &apiError{http.StatusUnprocessableEntity, "invalid_load_balancer_type", "too many targets for the type"}
+	if len(balancer.Targets) > s.types[i].MaxTargets || len(balancer.Services) > s.types[i].MaxServices {
+		return &apiError{http.StatusUnprocessableEntity, "invalid_load_balancer_type", "too many targets or services for the type"}
 	}
 
 	balancer.LoadBalancerType = s.types[i]
