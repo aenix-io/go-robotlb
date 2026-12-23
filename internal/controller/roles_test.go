@@ -277,6 +277,10 @@ func TestOwnedServiceTheClusterProxyStopsServingIsReleasedAndItsStatusCleared(t 
 		"label added":                         {"", withProxyLabel("edge-proxy")},
 		"setting changed, no label":           {"edge-proxy", func(*corev1.Service) {}},
 		"setting changed, label of old value": {"edge-proxy", withProxyLabel("other-proxy")},
+		"label added to a paused service": {"", func(svc *corev1.Service) {
+			withProxyLabel("edge-proxy")(svc)
+			paused("true")(svc)
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
