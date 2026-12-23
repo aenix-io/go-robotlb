@@ -4,7 +4,7 @@ go-robotlb reads the interface of robotlb: its environment variables, annotation
 
 ## Services that lose their balancer
 
-go-robotlb deletes the balancers of Services that have the label `service.kubernetes.io/service-proxy-name`, unless `ROBOTLB_SERVICE_PROXY_NAME` is set to the label's value. It releases every such Service that carries the `robotlb/finalizer` finalizer on the first reconcile after the switch, and `robotlb/paused` does not prevent it. A balancer created again later can get another address. The label hands a Service to a service proxy other than the cluster's default one, which opens no node ports for it. Its balancer has no working target, unless that other proxy opens the node ports itself ([M-S1](dev/contract.md#m-s1), [M-S2](dev/contract.md#m-s2)).
+go-robotlb deletes the balancers it finds for Services that have the label `service.kubernetes.io/service-proxy-name`, unless `ROBOTLB_SERVICE_PROXY_NAME` is set to the label's value. It releases every such Service that carries the `robotlb/finalizer` finalizer on the first reconcile after the switch, and `robotlb/paused` does not prevent it. A balancer created again later can get another address. The label hands a Service to a service proxy other than the cluster's default one, which opens no node ports for it. Its balancer has no working target, unless that other proxy opens the node ports itself ([M-S1](dev/contract.md#m-s1), [M-S2](dev/contract.md#m-s2)).
 
 List the Services go-robotlb will release, with the value of the label, before the switch:
 
@@ -16,7 +16,9 @@ kubectl get services --all-namespaces --output json \
       | "\(.metadata.namespace)/\(.metadata.name)\t\(.metadata.labels["service.kubernetes.io/service-proxy-name"])"'
 ```
 
-A listed Service that has a balancer loses it. One without a balancer, for example because its ports have no `nodePort`, keeps its status and loses the finalizer and any managed certificate labelled for it that nobody else uses.
+A listed Service loses its balancer when the balancer carries the Hetzner Cloud label `robotlb/service-uid` with the Service's UID. One without a balancer, for example because its ports have no `nodePort`, keeps its status and loses the finalizer and any managed certificate labelled for it that nobody else uses.
+
+A balancer without the `robotlb/service-uid` label is neither deleted nor adopted here: it stays in the project unmanaged, and its address stays in the Service status. robotlb before 0.1.4 did not set this label, so a balancer it made has none unless a later version added it. The command for [balancers without the label](#before-switching) lists them. Delete such a balancer by hand if no one needs it, or add `robotlb/service-uid` before the switch to have go-robotlb delete it.
 
 To keep the balancer of a listed Service, do one of these before go-robotlb starts:
 
@@ -113,7 +115,7 @@ hcloud load-balancer list --output json \
   | jq --raw-output '.[] | select(.labels["robotlb/service-uid"] == null) | "\(.id)\t\(.name)"'
 ```
 
-For each balancer listed, check whether it belongs to a Service and whether go-robotlb will adopt it, by the rules in [adoption](behaviour.md#adoption), which also say what happens to a balancer it does not adopt. To keep a balancer that adoption does not take, label it by hand with the Service's UID before go-robotlb starts:
+For each balancer listed, check whether it belongs to a Service and whether go-robotlb will adopt it, by the rules in [adoption](behaviour.md#adoption), which also say what happens to a balancer it does not adopt. Adoption is only for Services go-robotlb serves; for the others see [Services that lose their balancer](#services-that-lose-their-balancer). To keep a served Service's balancer that adoption does not take, label it by hand with the Service's UID before go-robotlb starts:
 
 ```bash
 uid="$(kubectl get service <name> --namespace <namespace> --output jsonpath='{.metadata.uid}')"
