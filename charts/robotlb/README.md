@@ -37,7 +37,7 @@ Integers may be left unquoted; the chart writes them out in decimal. Quote other
 
 ## One release per cluster
 
-Install one release per cluster. Every release serves the `robotlb` class and, with `ROBOTLB_HANDLE_UNCLASSED` left on, Services without a class, and all of them put the same `robotlb/finalizer` on a Service, so two releases would act on the same Services even with different `ROBOTLB_LB_CLASS` values.
+Install one release per cluster. Every release serves the `robotlb` class and, with `ROBOTLB_HANDLE_UNCLASSED` left on, Services without a class, and all of them put the same `robotlb/finalizer` on a Service, so two releases would act on the same Services even with different `ROBOTLB_LB_CLASS` values. Different `ROBOTLB_SERVICE_PROXY_NAME` values do not separate them either: each release would release the Services of the other and delete their balancers.
 
 ## Managed certificates
 

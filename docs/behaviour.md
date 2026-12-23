@@ -10,9 +10,26 @@ The controller serves a Service of `type: LoadBalancer` when its `spec.loadBalan
 - `robotlb`;
 - unset, while `--handle-unclassed` is on, which it is by default.
 
+The label `service.kubernetes.io/service-proxy-name` can keep such a Service from being served; see [Services of another service proxy](#services-of-another-service-proxy).
+
 A Service of another class that does not carry the controller's finalizer gets no Hetzner Cloud request, no finalizer, no status write and no event from the controller ([N-S1](dev/contract.md#n-s1)).
 
 Contract items: [M-S1](dev/contract.md#m-s1), [N-S1](dev/contract.md#n-s1), [N-S2](dev/contract.md#n-s2).
+
+### Services of another service proxy
+
+A balancer forwards to node ports, so it works only for a Service whose node ports the cluster's service proxy opens. The label `service.kubernetes.io/service-proxy-name` hands a Service to another proxy. kube-proxy skips every Service that has the label ([source](https://github.com/kubernetes/kubernetes/blob/v1.35.0/cmd/kube-proxy/app/server.go#L563-L576)). Cilium does the same by default, and with its `k8s-service-proxy-name` option set it handles only the Services labelled with that name ([source](https://github.com/cilium/cilium/blob/v1.20.2/pkg/k8s/utils/utils.go#L68-L84)).
+
+`--service-proxy-name` follows the same rule, on top of the class:
+
+- Empty, the default: the controller serves only Services without the label. A Service that has it with any value, the empty one included, is not served.
+- Set to a name: the controller serves only Services whose label has exactly that value. A Service without the label is not served.
+
+Set it to the name the cluster's own service proxy is configured with, and leave it empty when that proxy has none.
+
+A Service this rule leaves out is treated like one of another class. Without the controller's finalizer it gets no Hetzner Cloud request, no finalizer, no status write and no event ([N-S5](dev/contract.md#n-s5)). With the finalizer it is released and its balancer is deleted, as [below](#lifecycle-of-a-service).
+
+Contract items: [M-S1](dev/contract.md#m-s1), [M-S2](dev/contract.md#m-s2), [N-S5](dev/contract.md#n-s5).
 
 ## Lifecycle of a Service
 
@@ -22,9 +39,10 @@ The controller releases a Service that carries its finalizer when the Service is
 
 - its type changes from `LoadBalancer` to another;
 - `--lb-class` changes, and the Service's class is not served any more;
-- `--handle-unclassed` is turned off, for a Service without a class.
+- `--handle-unclassed` is turned off, for a Service without a class;
+- its `service.kubernetes.io/service-proxy-name` label or `--service-proxy-name` changes, and the two no longer fit.
 
-A release first removes the addresses of the Service's balancers from the status of a Service that is not being deleted, and leaves the entries another controller wrote. It then deletes the balancers labelled with the Service's UID and the Service's [managed certificates](#managed-certificates) that nobody else uses, and removes the controller's finalizer; the finalizers of others stay as they are ([N-K1](dev/contract.md#n-k1)). A Primary IP of a deleted balancer is deleted with it or stays in the project, unassigned, as its own `auto_delete` setting says; see [Primary IPs](annotations.md#primary-ips-and-reverse-dns). A release also completes when the annotations do not parse or Hetzner Cloud has no balancer for the Service ([N-S4](dev/contract.md#n-s4)). Changing `--lb-class` or turning `--handle-unclassed` off therefore deletes the balancers of the Services the controller stops serving.
+A release first removes the addresses of the Service's balancers from the status of a Service that is not being deleted, and leaves the entries another controller wrote. It then deletes the balancers labelled with the Service's UID and the Service's [managed certificates](#managed-certificates) that nobody else uses, and removes the controller's finalizer; the finalizers of others stay as they are ([N-K1](dev/contract.md#n-k1)). A Primary IP of a deleted balancer is deleted with it or stays in the project, unassigned, as its own `auto_delete` setting says; see [Primary IPs](annotations.md#primary-ips-and-reverse-dns). A release also completes when the annotations do not parse or Hetzner Cloud has no balancer for the Service ([N-S4](dev/contract.md#n-s4)). Changing `--lb-class` or `--service-proxy-name`, or turning `--handle-unclassed` off, therefore deletes the balancers of the Services the controller stops serving.
 
 A deleted Service goes away with its status. A balancer deleted or unlabelled by hand is not found by the release, so its addresses stay in the status.
 

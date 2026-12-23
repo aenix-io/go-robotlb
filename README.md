@@ -2,7 +2,7 @@
 
 go-robotlb is a Kubernetes controller that gives a `Service` of type `LoadBalancer` a Hetzner Cloud Load Balancer whose targets are the nodes of the cluster, for clusters on bare-metal Hetzner (Robot) servers. It targets the nodes' private addresses in a Hetzner Cloud network or their public addresses, writes the balancer's address to the Service status, and deletes the balancer, and the managed certificates it created that no other balancer uses, when the Service goes ([M-S2](docs/dev/contract.md#m-s2)). Contract items [M-S1](docs/dev/contract.md#m-s1), [M-C1](docs/dev/contract.md#m-c1), [M-C2](docs/dev/contract.md#m-c2) and [M-K1](docs/dev/contract.md#m-k1) have the exact rules for the rest.
 
-It reads robotlb's configuration, annotations, balancer names and labels, so a cluster that runs robotlb can switch to go-robotlb and keep its balancers and their addresses; see [switching from robotlb](docs/switching-from-robotlb.md). One default differs: `ROBOTLB_DEFAULT_LB_LOCATION` is empty ([M-P1](docs/dev/contract.md#m-p1)). Set it to `hel1` to keep placing new balancers as robotlb did.
+It reads robotlb's configuration, annotations, balancer names and labels, so a cluster that runs robotlb can switch to go-robotlb and keep its balancers and their addresses, except those of [Services with a service proxy label](docs/switching-from-robotlb.md#services-that-lose-their-balancer); see [switching from robotlb](docs/switching-from-robotlb.md). One default differs: `ROBOTLB_DEFAULT_LB_LOCATION` is empty ([M-P1](docs/dev/contract.md#m-p1)). Set it to `hel1` to keep placing new balancers as robotlb did.
 
 ## Install
 
@@ -46,7 +46,7 @@ spec:
       targetPort: 8080
 ```
 
-The controller creates a balancer named `web.default` that listens on port 80 and forwards to the Service's `nodePort` on the target nodes, then writes the balancer's public address to `status.loadBalancer.ingress`. The class can be left out: Services without a class are served by default. Contract items [M-S1](docs/dev/contract.md#m-s1), [M-O1](docs/dev/contract.md#m-o1) and [M-L1](docs/dev/contract.md#m-l1) have the exact rules.
+The controller creates a balancer named `web.default` that listens on port 80 and forwards to the Service's `nodePort` on the target nodes, then writes the balancer's public address to `status.loadBalancer.ingress`. The class can be left out: Services without a class are served by default. A Service with the label `service.kubernetes.io/service-proxy-name` is not served unless `ROBOTLB_SERVICE_PROXY_NAME` is set to the label's value; see [Services of another service proxy](docs/behaviour.md#services-of-another-service-proxy). Contract items [M-S1](docs/dev/contract.md#m-s1), [M-O1](docs/dev/contract.md#m-o1) and [M-L1](docs/dev/contract.md#m-l1) have the exact rules.
 
 ## Placement and HTTPS
 
@@ -56,7 +56,7 @@ A Service that redirects HTTP to HTTPS serves port 80 as plain HTTP on its own n
 
 ## Release and warnings
 
-When the controller stops serving a Service that is not being deleted, for example once `ROBOTLB_HANDLE_UNCLASSED` is turned off, it first removes the balancer's addresses from the Service status and leaves the addresses of another controller there. A balancer deleted or unlabelled by hand is not found, so its address stays. See [lifecycle of a Service](docs/behaviour.md#lifecycle-of-a-service) and contract item [M-S2](docs/dev/contract.md#m-s2).
+When the controller stops serving a Service that is not being deleted, for example once `ROBOTLB_HANDLE_UNCLASSED` is turned off or the Service gets a `service.kubernetes.io/service-proxy-name` label, it first removes the balancer's addresses from the Service status and leaves the addresses of another controller there. A balancer deleted or unlabelled by hand is not found, so its address stays. See [lifecycle of a Service](docs/behaviour.md#lifecycle-of-a-service) and contract item [M-S2](docs/dev/contract.md#m-s2).
 
 A Service without the controller's finalizer is not released when it is deleted or stops being served, for example after the finalizer was removed by hand from a Service stuck in Terminating. The controller then forgets its in-memory records by name and does not delete its balancer. A Service recreated under the same name drops the previous UID's records ([M-S4](docs/dev/contract.md#m-s4)).
 

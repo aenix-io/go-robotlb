@@ -1,6 +1,27 @@
 # Switching from robotlb
 
-go-robotlb reads the interface of robotlb: its environment variables, annotations, balancer names, labels, finalizer and class. A cluster that runs robotlb can replace the controller with go-robotlb and keep its Hetzner Cloud balancers, with their IDs and addresses ([M-P1](dev/contract.md#m-p1), [M-O2](dev/contract.md#m-o2)). This page lists what go-robotlb reads the same way, the behaviour to check before switching, and commands that find the Services and balancers worth a look.
+go-robotlb reads the interface of robotlb: its environment variables, annotations, balancer names, labels, finalizer and class. A cluster that runs robotlb can replace the controller with go-robotlb and keep its Hetzner Cloud balancers, with their IDs and addresses, except for the [Services that lose their balancer](#services-that-lose-their-balancer) ([M-P1](dev/contract.md#m-p1), [M-O2](dev/contract.md#m-o2)). This page lists what go-robotlb reads the same way, the behaviour to check before switching, and commands that find the Services and balancers worth a look.
+
+## Services that lose their balancer
+
+go-robotlb deletes the balancers of Services that have the label `service.kubernetes.io/service-proxy-name`, unless `ROBOTLB_SERVICE_PROXY_NAME` is set to the label's value. It happens on the first reconcile after the switch, to every such Service that carries the `robotlb/finalizer` finalizer; `robotlb/paused` does not prevent it. A balancer created again later can get another address. The label hands a Service to a service proxy other than the cluster's default one, which opens no node ports for it. Its balancer has no working target, unless that other proxy opens the node ports itself ([M-S1](dev/contract.md#m-s1), [M-S2](dev/contract.md#m-s2)).
+
+List these Services, with the value of the label, before the switch:
+
+```bash
+kubectl get services --all-namespaces --output json \
+  | jq --raw-output '.items[]
+      | select(.metadata.finalizers // [] | index("robotlb/finalizer"))
+      | select(.metadata.labels // {} | has("service.kubernetes.io/service-proxy-name"))
+      | "\(.metadata.namespace)/\(.metadata.name)\t\(.metadata.labels["service.kubernetes.io/service-proxy-name"])"'
+```
+
+To keep the balancer of a listed Service, do one of these before go-robotlb starts:
+
+- Remove the label from the Service, if the cluster's default service proxy should serve it.
+- Set `ROBOTLB_SERVICE_PROXY_NAME` to the label's value, if the cluster's own service proxy is configured with that name. go-robotlb then serves only the Services labelled with that value and deletes the balancers of all the others it owns, those without the label included.
+
+See [Services of another service proxy](behaviour.md#services-of-another-service-proxy) for the rule.
 
 ## What stays the same
 
@@ -8,7 +29,7 @@ Environment variables. go-robotlb reads these 15 variables under the same names,
 
 `ROBOTLB_HCLOUD_TOKEN`, `ROBOTLB_CLUSTER_NAME`, `ROBOTLB_DEFAULT_NETWORK`, `ROBOTLB_DYNAMIC_NODE_SELECTOR`, `ROBOTLB_DEFAULT_LB_RETRIES`, `ROBOTLB_DEFAULT_LB_TIMEOUT`, `ROBOTLB_DEFAULT_LB_INTERVAL`, `ROBOTLB_DEFAULT_LB_LOCATION`, `ROBOTLB_DEFAULT_LB_TYPE`, `ROBOTLB_DEFAULT_LB_ALGORITHM`, `ROBOTLB_DEFAULT_LB_PROXY_MODE_ENABLED`, `ROBOTLB_DEFAULT_IP_MODE`, `ROBOTLB_IPV6_INGRESS`, `ROBOTLB_RESYNC_INTERVAL`, `ROBOTLB_LOG_LEVEL`.
 
-The other variables in [configuration.md](configuration.md) are new in go-robotlb. This page assumes they keep their defaults.
+The other variables in [configuration.md](configuration.md) are new in go-robotlb. The rest of this page assumes they keep their defaults.
 
 Annotations. Services keep their `robotlb/*` annotations; go-robotlb reads them under the same keys. [annotations.md](annotations.md) lists the values each one takes.
 
@@ -38,7 +59,7 @@ The rules below are how go-robotlb behaves. Check each against the cluster befor
 
 Stop the old controller before go-robotlb starts, so that two controllers do not work on one balancer at once. The commands below need `kubectl`, `jq`, and the `hcloud` CLI with a context for the Hetzner Cloud project.
 
-The commands for items 1, 9 and 10 list the Services go-robotlb serves: those without a class, of class `robotlb`, or of class `robotlb.aenix.io/hetzner`, which a custom `--lb-class` replaces.
+The commands for items 1, 9 and 10 list the Services go-robotlb serves: those without a class, of class `robotlb`, or of class `robotlb.aenix.io/hetzner`, which a custom `--lb-class` replaces. They and the command for item 6 also list Services with the `service.kubernetes.io/service-proxy-name` label, which go-robotlb does not serve by default; see [Services that lose their balancer](#services-that-lose-their-balancer).
 
 Served Services with `robotlb/node-selector`, with their traffic policy and selector, for item 1:
 
