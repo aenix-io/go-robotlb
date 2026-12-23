@@ -4,9 +4,9 @@ go-robotlb reads the interface of robotlb: its environment variables, annotation
 
 ## Services that lose their balancer
 
-go-robotlb deletes the balancers of Services that have the label `service.kubernetes.io/service-proxy-name`, unless `ROBOTLB_SERVICE_PROXY_NAME` is set to the label's value. It happens on the first reconcile after the switch, to every such Service that carries the `robotlb/finalizer` finalizer; `robotlb/paused` does not prevent it. A balancer created again later can get another address. The label hands a Service to a service proxy other than the cluster's default one, which opens no node ports for it. Its balancer has no working target, unless that other proxy opens the node ports itself ([M-S1](dev/contract.md#m-s1), [M-S2](dev/contract.md#m-s2)).
+go-robotlb deletes the balancers of Services that have the label `service.kubernetes.io/service-proxy-name`, unless `ROBOTLB_SERVICE_PROXY_NAME` is set to the label's value. It releases every such Service that carries the `robotlb/finalizer` finalizer on the first reconcile after the switch, and `robotlb/paused` does not prevent it. A balancer created again later can get another address. The label hands a Service to a service proxy other than the cluster's default one, which opens no node ports for it. Its balancer has no working target, unless that other proxy opens the node ports itself ([M-S1](dev/contract.md#m-s1), [M-S2](dev/contract.md#m-s2)).
 
-List these Services, with the value of the label, before the switch:
+List the Services go-robotlb will release, with the value of the label, before the switch:
 
 ```bash
 kubectl get services --all-namespaces --output json \
@@ -16,10 +16,12 @@ kubectl get services --all-namespaces --output json \
       | "\(.metadata.namespace)/\(.metadata.name)\t\(.metadata.labels["service.kubernetes.io/service-proxy-name"])"'
 ```
 
+A listed Service that has a balancer loses it. One without a balancer, for example because its ports have no `nodePort`, keeps its status and loses the finalizer and any managed certificate labelled for it that nobody else uses.
+
 To keep the balancer of a listed Service, do one of these before go-robotlb starts:
 
 - Remove the label from the Service, if the cluster's default service proxy should serve it.
-- Set `ROBOTLB_SERVICE_PROXY_NAME` to the label's value, if the cluster's own service proxy is configured with that name. go-robotlb then serves only the Services labelled with that value and deletes the balancers of all the others it owns, those without the label included.
+- Set `ROBOTLB_SERVICE_PROXY_NAME` to the label's value, if the cluster's own service proxy is configured with that name. go-robotlb then serves only the Services labelled with that value and releases all the others it owns, those without the label included, and deletes their balancers.
 
 See [Services of another service proxy](behaviour.md#services-of-another-service-proxy) for the rule.
 

@@ -27,7 +27,7 @@ A balancer forwards to node ports, so it works only for a Service whose node por
 
 Set it to the name the cluster's own service proxy is configured with, and leave it empty when that proxy has none.
 
-A Service this rule leaves out is treated like one of another class. Without the controller's finalizer it gets no Hetzner Cloud request, no finalizer, no status write and no event ([N-S5](dev/contract.md#n-s5)). With the finalizer it is released and its balancer is deleted, as [below](#lifecycle-of-a-service).
+A Service this rule leaves out is treated like one of another class. Without the controller's finalizer it gets no Hetzner Cloud request, no finalizer, no status write and no event ([N-S5](dev/contract.md#n-s5)). With the finalizer it is released, which deletes its balancer if it has one, as [below](#lifecycle-of-a-service).
 
 Contract items: [M-S1](dev/contract.md#m-s1), [M-S2](dev/contract.md#m-s2), [N-S5](dev/contract.md#n-s5).
 
