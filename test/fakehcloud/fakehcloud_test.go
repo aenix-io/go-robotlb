@@ -213,12 +213,34 @@ func TestFakeRefusesABalancerTypeTwiceOrWithoutANameOrRoomForTargets(t *testing.
 	all, err := client(t, fake).LoadBalancerType.All(t.Context())
 	require.NoError(t, err)
 
-	limits := map[string]int{}
+	limits := map[string][2]int{}
 	for _, lbType := range all {
-		limits[lbType.Name] = lbType.MaxTargets
+		limits[lbType.Name] = [2]int{lbType.MaxTargets, lbType.MaxServices}
 	}
 
-	assert.Equal(t, map[string]int{"lb11": 25, "lb21": 75, "lb31": 150}, limits)
+	assert.Equal(t, map[string][2]int{"lb11": {25, 5}, "lb21": {75, 15}, "lb31": {150, 30}}, limits)
+}
+
+func TestFakeRefusesATypeThatHoldsFewerServicesThanTheBalancerHas(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	seed := &schema.LoadBalancer{Name: "web", LoadBalancerType: schema.LoadBalancerType{Name: "lb21"}}
+
+	for port := range 6 {
+		seed.Services = append(seed.Services, schema.LoadBalancerService{Protocol: "tcp", ListenPort: 81 + port, DestinationPort: 30081 + port})
+	}
+
+	id := fake.AddBalancer(seed)
+
+	_, _, err := client(t, fake).LoadBalancer.ChangeType(t.Context(), &hcloud.LoadBalancer{ID: id},
+		hcloud.LoadBalancerChangeTypeOpts{LoadBalancerType: &hcloud.LoadBalancerType{Name: "lb11"}})
+	require.Error(t, err)
+	assert.True(t, hcloud.IsError(err, hcloud.ErrorCodeInvalidLoadBalancerType), "%v", err)
+
+	balancer, ok := fake.Balancer(id)
+	require.True(t, ok)
+	assert.Equal(t, "lb21", balancer.LoadBalancerType.Name)
 }
 
 func TestFakeRefusesToSeedABalancerOverAnother(t *testing.T) {

@@ -83,12 +83,11 @@ func protocolOf(svc *Service) ServiceProtocol {
 // holds it. A listener of the spec on port 80 is wanted only until the
 // redirect the spec asks for can be turned on. An https service that
 // waits for the managed certificate keeps the certificates it has, or is
-// not added yet.
-func (c *Client) convergeServices(ctx context.Context, balancer *hcloud.LoadBalancer, services []Service, certificates certificateIDs) error {
-	wanted := make(map[int]*Service, len(services))
-	for i := range services {
-		wanted[services[i].ListenPort] = &services[i]
-	}
+// not added yet. Nothing is added to a balancer that already has limit
+// services: while the redirect waits, the one on port 80 can be one too
+// many.
+func (c *Client) convergeServices(ctx context.Context, balancer *hcloud.LoadBalancer, services []Service, limit int, certificates certificateIDs) error {
+	wanted := byPort(services)
 
 	if redirectReady(balancer, wanted, certificates) {
 		delete(wanted, redirectPort)
@@ -121,7 +120,7 @@ func (c *Client) convergeServices(ctx context.Context, balancer *hcloud.LoadBala
 		}
 
 		ids, ready := certificates.of(svc)
-		if !ready {
+		if !ready || len(present) >= limit {
 			continue
 		}
 
@@ -129,6 +128,80 @@ func (c *Client) convergeServices(ctx context.Context, balancer *hcloud.LoadBala
 		if err != nil {
 			return err
 		}
+	}
+
+	return nil
+}
+
+func byPort(services []Service) map[int]*Service {
+	wanted := make(map[int]*Service, len(services))
+	for i := range services {
+		wanted[services[i].ListenPort] = &services[i]
+	}
+
+	return wanted
+}
+
+// fit returns the services a balancer that holds limit of them gets, in
+// their order, and the listen ports of the others. A service that redirects
+// HTTP to HTTPS keeps its place whatever its order: without it port 80
+// would serve plain HTTP for good. Port 80 next to it takes no place, since
+// it gives way to the redirect.
+func fit(services []Service, limit int) ([]Service, []int) {
+	redirects := redirectsHTTP(services)
+	if redirects {
+		limit--
+	}
+
+	var (
+		kept    []Service
+		dropped []int
+	)
+
+	for i := range services {
+		svc := services[i]
+
+		switch {
+		case redirects && takesPort(&svc, redirectPort):
+			kept = append(kept, svc)
+		case limit > 0:
+			kept = append(kept, svc)
+			limit--
+		default:
+			dropped = append(dropped, svc.ListenPort)
+		}
+	}
+
+	return kept, dropped
+}
+
+func redirectsHTTP(services []Service) bool {
+	for i := range services {
+		if services[i].HTTP != nil && services[i].HTTP.RedirectHTTP {
+			return true
+		}
+	}
+
+	return false
+}
+
+// shrinkServices makes balancer ready for a type that holds limit services:
+// when it has more, the services nothing wants are deleted, and when that
+// is not enough, the one on port 80 that gives way to a redirect.
+func (c *Client) shrinkServices(ctx context.Context, balancer *hcloud.LoadBalancer, services []Service, limit int) error {
+	wanted := byPort(services)
+
+	if len(balancer.Services) > limit {
+		err := c.deleteUnwantedServices(ctx, balancer, wanted)
+		if err != nil {
+			return err
+		}
+	}
+
+	if len(balancer.Services) > limit && redirectsHTTP(services) {
+		delete(wanted, redirectPort)
+
+		return c.deleteUnwantedServices(ctx, balancer, wanted)
 	}
 
 	return nil

@@ -292,6 +292,157 @@ func TestPortsThatCannotBeExposedGetAnErrorInTheStatusAndOneEvent(t *testing.T) 
 	requireEvents(t, h, controller.ReasonPortsNotExposed, 1)
 }
 
+// manyPorts gives a service count TCP ports from 8001 on, after a UDP one.
+func manyPorts(count int) func(*corev1.Service) {
+	return func(svc *corev1.Service) {
+		svc.Spec.Ports = []corev1.ServicePort{{Name: "dns", Port: 53, NodePort: 30053, Protocol: corev1.ProtocolUDP}}
+		for i := range int32(count) {
+			svc.Spec.Ports = append(svc.Spec.Ports,
+				corev1.ServicePort{Name: fmt.Sprintf("p%d", i), Port: 8001 + i, NodePort: 31001 + i, Protocol: corev1.ProtocolTCP})
+		}
+	}
+}
+
+func TestPortsPastTheLimitOfTheTypeGetAnErrorInTheStatusAndOneEvent(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", manyPorts(40), func(svc *corev1.Service) {
+		svc.Spec.Ports[6].Protocol = ""
+		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: "udp", Port: 8006, NodePort: 32006, Protocol: corev1.ProtocolUDP})
+	}))))
+	h.balancers.result.MaxServices = 5
+
+	for port := 8006; port <= 8040; port++ {
+		h.balancers.result.ServicesDropped = append(h.balancers.result.ServicesDropped, port)
+	}
+
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+
+	ingress := h.service(t, "web").Status.LoadBalancer.Ingress
+	require.Len(t, ingress, 1)
+	require.Len(t, ingress[0].Ports, 42)
+	assert.Equal(t, corev1.PortStatus{Port: 53, Protocol: corev1.ProtocolUDP, Error: new(annotations.PortErrorProtocolNotSupported)}, ingress[0].Ports[0])
+
+	for _, port := range ingress[0].Ports[1:6] {
+		assert.Nil(t, port.Error, "port %d has a place", port.Port)
+	}
+
+	for _, port := range ingress[0].Ports[6:41] {
+		assert.Equal(t, new(annotations.PortErrorTypeLimit), port.Error, "port %d", port.Port)
+	}
+
+	assert.Equal(t, new(annotations.PortErrorProtocolNotSupported), ingress[0].Ports[41].Error, "the UDP port with the number of a port left out")
+
+	e := requireEvents(t, h, controller.ReasonPortsNotExposed, 1)[0]
+	assert.Equal(t, corev1.EventTypeWarning, e.Type)
+
+	for _, text := range []string{"40 ports", "type lb11 holds 5", "fewer ports", "robotlb/balancer-type", "--default-lb-type", "port 8006/TCP"} {
+		assert.Contains(t, e.Note, text)
+	}
+
+	h.now = h.now.Add(300 * time.Second)
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	require.Equal(t, []string{"reconcile", "reconcile"}, h.balancers.Calls(), "the memo skipped the second reconcile")
+	requireEvents(t, h, controller.ReasonPortsNotExposed, 1)
+	requireEvents(t, h, controller.ReasonSyncFailed, 0)
+}
+
+func TestFailedReconcileStillNamesThePortsPastTheLimitInTheStatus(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", manyPorts(6), func(svc *corev1.Service) {
+		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: "udp", Port: 8006, NodePort: 32006, Protocol: corev1.ProtocolUDP})
+	}))))
+	h.balancers.result.MaxServices, h.balancers.result.ServicesDropped = 5, []int{8006}
+	h.balancers.err = errors.New("failed to add a target")
+
+	_, err := h.run(t, "web")
+	require.Error(t, err)
+
+	ingress := h.service(t, "web").Status.LoadBalancer.Ingress
+	require.Len(t, ingress, 1)
+	assert.Equal(t, new(annotations.PortErrorTypeLimit), ingress[0].Ports[6].Error)
+
+	e := requireEvents(t, h, controller.ReasonPortsNotExposed, 1)[0]
+	assert.Equal(t, 1, strings.Count(e.Note, "port 8006/TCP"), "%s", e.Note)
+}
+
+// A reconcile that fails before it knows the limit of the type leaves no
+// port out, although the balancer still does not serve them all.
+func TestFailedReconcileKeepsTheLimitErrorOfAPortUntilOneSucceeds(t *testing.T) {
+	t.Parallel()
+
+	h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", manyPorts(6)))))
+	h.balancers.result.MaxServices, h.balancers.result.ServicesDropped = 5, []int{8006}
+
+	portError := func() *string {
+		ingress := h.service(t, "web").Status.LoadBalancer.Ingress
+		require.Len(t, ingress, 1)
+
+		for _, port := range ingress[0].Ports[1:6] {
+			assert.Nil(t, port.Error, "port %d has a place", port.Port)
+		}
+
+		return ingress[0].Ports[6].Error
+	}
+
+	_, err := h.run(t, "web")
+	require.NoError(t, err)
+	require.Equal(t, new(annotations.PortErrorTypeLimit), portError())
+
+	h.now = h.now.Add(300 * time.Second)
+	h.balancers.result.MaxServices, h.balancers.result.ServicesDropped = 0, nil
+	h.balancers.err = errors.New("failed to look up the type")
+
+	_, err = h.run(t, "web")
+	require.Error(t, err)
+	assert.Equal(t, new(annotations.PortErrorTypeLimit), portError())
+
+	h.balancers.err = nil
+
+	_, err = h.run(t, "web")
+	require.NoError(t, err)
+	assert.Nil(t, portError(), "the port has a place now")
+}
+
+// Only a port the type had no place for keeps its error; another error is
+// read from the spec anew.
+func TestFailedReconcileGivesNoLimitErrorToAPortThatHadAnother(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		before   string
+		nodePort int32
+		want     *string
+	}{
+		"a port that got its node port": {before: annotations.PortErrorNodePortNotAllocated, nodePort: 30081},
+		"a port that lost its node port": {
+			before: annotations.PortErrorTypeLimit, want: new(annotations.PortErrorNodePortNotAllocated),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := reconciledHarness(t, objects(threeNodes(), objs(lbService("web", func(svc *corev1.Service) {
+				svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: "admin", Port: 81, NodePort: tt.nodePort, Protocol: corev1.ProtocolTCP})
+				svc.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: balancer.IPv4, Ports: []corev1.PortStatus{
+					{Port: 80, Protocol: corev1.ProtocolTCP}, {Port: 81, Protocol: corev1.ProtocolTCP, Error: new(tt.before)},
+				}}}
+			}))))
+			h.balancers.err = errors.New("failed to add a target")
+
+			_, err := h.run(t, "web")
+			require.Error(t, err)
+
+			ingress := h.service(t, "web").Status.LoadBalancer.Ingress
+			require.Len(t, ingress, 1)
+			assert.Equal(t, tt.want, ingress[0].Ports[1].Error)
+		})
+	}
+}
+
 func TestServiceWithoutExposablePortsGetsNoBalancerAndKeepsItsStatus(t *testing.T) {
 	t.Parallel()
 

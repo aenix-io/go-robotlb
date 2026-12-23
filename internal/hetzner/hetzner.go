@@ -203,6 +203,10 @@ type Result struct {
 	// TargetsDropped is how many of the wanted IP targets the limit of the
 	// balancer type left out.
 	TargetsDropped int
+	// ServicesDropped are the listen ports of the spec the service limit of
+	// the balancer type left out, and MaxServices is that limit.
+	ServicesDropped []int
+	MaxServices     int
 	// PrimaryIPsNotApplied are the Primary IPs of the spec, as it names
 	// them, that the existing balancer does not have, those that do not
 	// exist included.
@@ -314,8 +318,8 @@ type Client struct {
 	clock  Clock
 	logger *slog.Logger
 
-	mu         sync.Mutex
-	maxTargets map[string]int
+	mu    sync.Mutex
+	types map[string]*hcloud.LoadBalancerType
 
 	// adoption holds one token, taken across looking a balancer up by name
 	// and adopting it, so that two services never both adopt one balancer.
@@ -383,12 +387,12 @@ func New(token string, opts ...Option) *Client {
 	}
 
 	return &Client{
-		api:        hcloud.NewClient(clientOpts...),
-		gate:       gate,
-		clock:      settings.clock,
-		logger:     settings.logger,
-		maxTargets: map[string]int{},
-		adoption:   make(chan struct{}, 1),
+		api:      hcloud.NewClient(clientOpts...),
+		gate:     gate,
+		clock:    settings.clock,
+		logger:   settings.logger,
+		types:    map[string]*hcloud.LoadBalancerType{},
+		adoption: make(chan struct{}, 1),
 	}
 }
 
@@ -472,33 +476,43 @@ func (c *Client) Release(ctx context.Context, serviceUID string, beforeDelete fu
 	return ReleaseResult{CertificatesInUse: inUse}, err
 }
 
-// MaxTargets returns how many targets a balancer of lbType holds. Types do
-// not change, so the answer is kept for the life of the Client.
+// MaxTargets returns how many targets a balancer of lbType holds.
 func (c *Client) MaxTargets(ctx context.Context, lbType string) (int, error) {
-	c.mu.Lock()
-	limit, known := c.maxTargets[lbType]
-	c.mu.Unlock()
-
-	if known {
-		return limit, nil
-	}
-
-	found, err := fetch(ctx, c, "look up load balancer type "+quote(lbType), func() (*hcloud.LoadBalancerType, *hcloud.Response, error) {
-		return c.api.LoadBalancerType.GetByName(ctx, lbType)
-	})
+	found, err := c.typeNamed(ctx, lbType)
 	if err != nil {
 		return 0, err
 	}
 
+	return found.MaxTargets, nil
+}
+
+// typeNamed looks up the balancer type called name. Types do not change, so
+// the answer is kept for the life of the Client.
+func (c *Client) typeNamed(ctx context.Context, name string) (*hcloud.LoadBalancerType, error) {
+	c.mu.Lock()
+	known := c.types[name]
+	c.mu.Unlock()
+
+	if known != nil {
+		return known, nil
+	}
+
+	found, err := fetch(ctx, c, "look up load balancer type "+quote(name), func() (*hcloud.LoadBalancerType, *hcloud.Response, error) {
+		return c.api.LoadBalancerType.GetByName(ctx, name)
+	})
+	if err != nil {
+		return nil, err
+	}
+
 	if found == nil {
-		return 0, errors.Errorf("load balancer type %q does not exist", lbType)
+		return nil, errors.Errorf("load balancer type %q does not exist", name)
 	}
 
 	c.mu.Lock()
-	c.maxTargets[lbType] = found.MaxTargets
+	c.types[name] = found
 	c.mu.Unlock()
 
-	return found.MaxTargets, nil
+	return found, nil
 }
 
 // ParseAlgorithm parses an algorithm setting or annotation: round-robin or

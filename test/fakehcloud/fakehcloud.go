@@ -63,15 +63,17 @@ func Call(method, pathSuffix string) func(Request) bool {
 }
 
 const (
-	defaultType      = "lb11"
-	defaultLocation  = "hel1"
-	roundRobin       = "round_robin"
-	leastConnections = "least_connections"
-	targetIP         = "ip"
-	statusSuccess    = "success"
-	codeJSONError    = "json_error"
-	nameUsed         = "name is already used"
-	defaultPerPage   = 25
+	defaultType = "lb11"
+	// defaultMaxServices is how many services defaultType holds.
+	defaultMaxServices = 5
+	defaultLocation    = "hel1"
+	roundRobin         = "round_robin"
+	leastConnections   = "least_connections"
+	targetIP           = "ip"
+	statusSuccess      = "success"
+	codeJSONError      = "json_error"
+	nameUsed           = "name is already used"
+	defaultPerPage     = 25
 	// createdUnix is when every seeded and created resource was created.
 	createdUnix = 1767225600
 )
@@ -99,7 +101,7 @@ type Server struct {
 }
 
 // New returns a fake with the lb11, lb21 and lb31 balancer types, their
-// real target limits, and nothing else.
+// real target and service limits, and nothing else.
 func New() *Server {
 	server := &Server{
 		mux:          http.NewServeMux(),
@@ -110,10 +112,12 @@ func New() *Server {
 	}
 
 	for _, lbType := range []struct {
-		name       string
-		maxTargets int
-	}{{defaultType, 25}, {"lb21", 75}, {"lb31", 150}} {
-		server.types = append(server.types, schema.LoadBalancerType{ID: server.newID(), Name: lbType.name, MaxTargets: lbType.maxTargets})
+		name                    string
+		maxTargets, maxServices int
+	}{{defaultType, 25, defaultMaxServices}, {"lb21", 75, 15}, {"lb31", 150, 30}} {
+		server.types = append(server.types, schema.LoadBalancerType{
+			ID: server.newID(), Name: lbType.name, MaxTargets: lbType.maxTargets, MaxServices: lbType.maxServices,
+		})
 	}
 
 	server.mux.HandleFunc("GET /load_balancers", server.listBalancers)
@@ -269,8 +273,9 @@ func (s *Server) ResetJournal() {
 	s.journal = nil
 }
 
-// AddType adds a balancer type, or fails when it has no name, no room for
-// a target, or the name of a type that exists.
+// AddType adds a balancer type that holds as many services as lb11, or
+// fails when it has no name, no room for a target, or the name of a type
+// that exists.
 func (s *Server) AddType(name string, maxTargets int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -283,7 +288,7 @@ func (s *Server) AddType(name string, maxTargets int) error {
 		return errors.Errorf("a balancer type named %q exists", name)
 	}
 
-	s.types = append(s.types, schema.LoadBalancerType{ID: s.newID(), Name: name, MaxTargets: maxTargets})
+	s.types = append(s.types, schema.LoadBalancerType{ID: s.newID(), Name: name, MaxTargets: maxTargets, MaxServices: defaultMaxServices})
 
 	return nil
 }
