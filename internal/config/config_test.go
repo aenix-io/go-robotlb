@@ -151,6 +151,7 @@ func TestNewSettingsFollowTheEnvironmentVariableNaming(t *testing.T) {
 		"ROBOTLB_HCLOUD_TOKEN":              token,
 		"ROBOTLB_LB_CLASS":                  "example.com/hetzner",
 		"ROBOTLB_HANDLE_UNCLASSED":          "false",
+		"ROBOTLB_SERVICE_PROXY_NAME":        "edge-proxy",
 		"ROBOTLB_LEADER_ELECT":              "true",
 		"ROBOTLB_LEADER_ELECTION_NAMESPACE": "robotlb",
 		"ROBOTLB_LEADER_ELECTION_ID":        "robotlb-west.example.com",
@@ -171,6 +172,7 @@ func TestNewSettingsFollowTheEnvironmentVariableNaming(t *testing.T) {
 	want := defaults()
 	want.LBClass = "example.com/hetzner"
 	want.HandleUnclassed = false
+	want.ServiceProxyName = "edge-proxy"
 	want.LeaderElect = true
 	want.LeaderElectionNamespace = "robotlb"
 	want.LeaderElectionID = "robotlb-west.example.com"
@@ -239,6 +241,7 @@ func TestEmptyEnvironmentVariablesKeepTheDefaults(t *testing.T) {
 		"ROBOTLB_CLUSTER_NAME", "ROBOTLB_DEFAULT_NETWORK", "ROBOTLB_DEFAULT_LB_LOCATION",
 		"ROBOTLB_DEFAULT_LB_RETRIES", "ROBOTLB_IPV6_INGRESS", "ROBOTLB_LOG_LEVEL",
 		"ROBOTLB_METRICS_BIND_ADDRESS", "ROBOTLB_HEALTH_PROBE_BIND_ADDRESS", "ROBOTLB_LEADER_ELECTION_NAMESPACE",
+		"ROBOTLB_SERVICE_PROXY_NAME",
 	} {
 		t.Setenv(name, "")
 	}
@@ -512,6 +515,21 @@ func TestLBClassThatIsNotAQualifiedNameIsRejected(t *testing.T) {
 
 	assertRejectsFlagValues(t, "lb-class", "ROBOTLB_LB_CLASS",
 		"", "a/b/c", "-robotlb", "robot lb", "robotlb.aenix.io/", "Example.com/hetzner")
+}
+
+func TestServiceProxyNameThatIsNotALabelValueIsRejected(t *testing.T) {
+	t.Parallel()
+
+	assertRejectsFlagValues(t, "service-proxy-name", "ROBOTLB_SERVICE_PROXY_NAME",
+		" ", "edge proxy", "example.com/proxy", "-edge", "edge-", strings.Repeat("p", 64))
+}
+
+func TestServiceProxyNameIsEmptyOrALabelValue(t *testing.T) {
+	t.Parallel()
+
+	for _, value := range []string{"", "cilium", "Edge_proxy.1", strings.Repeat("p", 63)} {
+		assertAccepts(t, "service-proxy-name", value, value, func(cfg *config.Config) any { return cfg.ServiceProxyName })
+	}
 }
 
 func TestMetricsBindAddressThatIsNotHostAndPortIsRejected(t *testing.T) {

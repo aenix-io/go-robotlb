@@ -280,6 +280,36 @@ func TestE2EServiceOfAnotherClassMakesNoRequest(t *testing.T) {
 	c.converged(t, "live", "203.0.113.1")
 }
 
+func TestE2EServiceWithAProxyLabelMakesNoRequest(t *testing.T) {
+	c := newCluster(t)
+	c.addNode(t, "e2e-proxy-a", "203.0.113.1")
+	c.quiet(t, func() { c.addService(t, "web", withProxyLabel("edge-proxy")) })
+	assert.Empty(t, c.service(t, "web").Finalizers)
+
+	c.addService(t, "live")
+	c.converged(t, "live", "203.0.113.1")
+}
+
+func TestE2ELabelChangeAloneReleasesTheServiceAndServesItAgain(t *testing.T) {
+	c := newCluster(t)
+	c.addNode(t, "e2e-relabel-a", "203.0.113.1")
+	c.addService(t, "web")
+	c.converged(t, "web", "203.0.113.1")
+	generation := c.service(t, "web").Generation
+
+	c.updateService(t, "web", withProxyLabel("edge-proxy"))
+	require.Eventually(t, func() bool {
+		return len(c.fake.Balancers()) == 0 && !slices.Contains(c.service(t, "web").Finalizers, controller.Finalizer)
+	}, timeout, tick)
+
+	released := c.service(t, "web")
+	assert.Empty(t, released.Status.LoadBalancer.Ingress)
+	assert.Equal(t, generation, released.Generation, "more than the label changed")
+
+	c.updateService(t, "web", func(svc *corev1.Service) { svc.Labels = nil })
+	c.converged(t, "web", "203.0.113.1")
+}
+
 func TestE2EManagedDomainsOnAnHTTPServiceAreRefusedWithoutACertificateRequest(t *testing.T) {
 	c := newCluster(t)
 	c.addNode(t, "e2e-managed-http-a", "203.0.113.1")
