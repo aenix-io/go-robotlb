@@ -36,6 +36,9 @@ const (
 	Finalizer = "robotlb/finalizer"
 	// ClassRobotlb is the loadBalancerClass served besides the configured one.
 	ClassRobotlb = "robotlb"
+	// LabelServiceProxyName names the service proxy that serves a Service in
+	// place of the cluster's default one, which skips a Service with the label.
+	LabelServiceProxyName = "service.kubernetes.io/service-proxy-name"
 
 	// ReasonSyncFailed is the reason of the Warning event a failed reconcile
 	// raises.

@@ -337,6 +337,10 @@ func withClass(class string) func(*corev1.Service) {
 
 func withoutClass(svc *corev1.Service) { svc.Spec.LoadBalancerClass = nil }
 
+func withProxyLabel(value string) func(*corev1.Service) {
+	return func(svc *corev1.Service) { svc.Labels = map[string]string{controller.LabelServiceProxyName: value} }
+}
+
 func withFinalizers(finalizers ...string) func(*corev1.Service) {
 	return func(svc *corev1.Service) { svc.Finalizers = finalizers }
 }

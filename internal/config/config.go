@@ -79,8 +79,11 @@ type Config struct {
 	LogLevel                  slog.Level
 	LogFormat                 logging.Format
 
-	LBClass                 string
-	HandleUnclassed         bool
+	LBClass         string
+	HandleUnclassed bool
+	// ServiceProxyName is the service-proxy-name label of the services to
+	// serve; empty serves the services without the label.
+	ServiceProxyName        string
 	LeaderElect             bool
 	LeaderElectionNamespace string
 	LeaderElectionID        string
@@ -111,6 +114,7 @@ const (
 	keyLogFormat               = "log-format"
 	keyLBClass                 = "lb-class"
 	keyHandleUnclassed         = "handle-unclassed"
+	keyServiceProxyName        = "service-proxy-name"
 	keyLeaderElect             = "leader-elect"
 	keyLeaderElectionNamespace = "leader-election-namespace"
 	keyLeaderElectionID        = "leader-election-id"
@@ -150,6 +154,7 @@ func Bind(flags *pflag.FlagSet) (*viper.Viper, error) {
 	flags.String(keyLogFormat, string(logging.FormatJSON), "json or text")
 	flags.String(keyLBClass, "robotlb.aenix.io/hetzner", "spec.loadBalancerClass served besides robotlb")
 	boolFlag(flags, keyHandleUnclassed, true, "serve LoadBalancer services without a class")
+	flags.String(keyServiceProxyName, "", "serve only services whose service.kubernetes.io/service-proxy-name label has this value; empty serves only services without the label")
 	boolFlag(flags, keyLeaderElect, false, "reconcile only while holding the leader lease")
 	flags.String(keyLeaderElectionNamespace, "", "namespace of the leader lease; empty is the controller's own")
 	flags.String(keyLeaderElectionID, "robotlb-leader", "name of the leader lease, a DNS-1123 subdomain")
@@ -205,6 +210,7 @@ func Load(settings *viper.Viper) (*Config, error) {
 		LogFormat:                 parse(r, keyLogFormat, logging.ParseFormat),
 		LBClass:                   r.lbClass(),
 		HandleUnclassed:           r.boolean(keyHandleUnclassed),
+		ServiceProxyName:          settings.GetString(keyServiceProxyName),
 		LeaderElect:               r.boolean(keyLeaderElect),
 		LeaderElectionNamespace:   r.namespace(keyLeaderElectionNamespace),
 		LeaderElectionID:          r.objectName(keyLeaderElectionID),

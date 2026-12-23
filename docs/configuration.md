@@ -11,7 +11,7 @@ The controller checks its settings before it starts. When one is invalid it exit
 - Booleans are `true` or `false`. `1`, `0`, `t`, `f`, `T`, `F`, `TRUE`, `True`, `FALSE` and `False` are accepted as well.
 - Integers are decimal: `010` is ten. A value outside the range a setting gives is refused.
 - Durations are whole seconds.
-- Names are checked the way Kubernetes checks them: `--cluster-name` and `--leader-election-namespace` are DNS labels, `--leader-election-id` is a DNS subdomain, and `--lb-class` is a qualified name.
+- Names are checked the way Kubernetes checks them: `--cluster-name` and `--leader-election-namespace` are DNS labels, `--leader-election-id` is a DNS subdomain, `--lb-class` is a qualified name, and `--service-proxy-name` is empty or a label value.
 - A listen address is `host:port`, where an empty host listens on all interfaces, an IP address or `localhost`; `0` turns the listener off.
 - An empty environment variable counts as unset, and the default applies.
 - A boolean flag without a value, such as `--leader-elect`, is `true`.
@@ -41,6 +41,7 @@ Contract items: [M-P1](dev/contract.md#m-p1), [N-P1](dev/contract.md#n-p1), [M-K
 | `--log-format` | `ROBOTLB_LOG_FORMAT` | `json` | `json` or `text`. |
 | `--lb-class` | `ROBOTLB_LB_CLASS` | `robotlb.aenix.io/hetzner` | `spec.loadBalancerClass` the controller serves, besides `robotlb`. Changing it releases the Services of the old class and deletes their balancers. |
 | `--handle-unclassed` | `ROBOTLB_HANDLE_UNCLASSED` | `true` | Serve `LoadBalancer` Services without a class. Turning it off releases those Services and deletes their balancers. |
+| `--service-proxy-name` | `ROBOTLB_SERVICE_PROXY_NAME` | empty | Service proxy whose Services the controller serves. Empty serves only Services without the label `service.kubernetes.io/service-proxy-name`; a name serves only Services whose label has exactly that value. See [Services of another service proxy](behaviour.md#services-of-another-service-proxy). Changing it releases the Services it no longer covers and deletes their balancers. |
 | `--leader-elect` | `ROBOTLB_LEADER_ELECT` | `false` | Elect a leader: the replica that holds the lease reconciles. Needed to run more than one replica. |
 | `--leader-election-namespace` | `ROBOTLB_LEADER_ELECTION_NAMESPACE` | empty | Namespace of the leader lease; empty is the controller's own. |
 | `--leader-election-id` | `ROBOTLB_LEADER_ELECTION_ID` | `robotlb-leader` | Name of the leader lease. |
@@ -52,4 +53,4 @@ Contract items: [M-P1](dev/contract.md#m-p1), [N-P1](dev/contract.md#n-p1), [M-K
 
 The health check interval, timeout and retries, location, type, algorithm, PROXY protocol, network and `ipMode` settings are defaults: a Service overrides them with [annotations](annotations.md).
 
-Contract items: [M-P1](dev/contract.md#m-p1), [N-P1](dev/contract.md#n-p1), [N-H5](dev/contract.md#n-h5), [M-O1](dev/contract.md#m-o1), [M-C1](dev/contract.md#m-c1), [M-C2](dev/contract.md#m-c2), [M-L1](dev/contract.md#m-l1), [M-L2](dev/contract.md#m-l2), [M-L7](dev/contract.md#m-l7), [M-K1](dev/contract.md#m-k1), [M-H1](dev/contract.md#m-h1), [M-C4](dev/contract.md#m-c4), [M-L9](dev/contract.md#m-l9), [N-P3](dev/contract.md#n-p3), [M-S1](dev/contract.md#m-s1), [M-S2](dev/contract.md#m-s2), [N-S2](dev/contract.md#n-s2), [N-P2](dev/contract.md#n-p2), [M-P2](dev/contract.md#m-p2).
+Contract items: [M-P1](dev/contract.md#m-p1), [N-P1](dev/contract.md#n-p1), [N-H5](dev/contract.md#n-h5), [M-O1](dev/contract.md#m-o1), [M-C1](dev/contract.md#m-c1), [M-C2](dev/contract.md#m-c2), [M-L1](dev/contract.md#m-l1), [M-L2](dev/contract.md#m-l2), [M-L7](dev/contract.md#m-l7), [M-K1](dev/contract.md#m-k1), [M-H1](dev/contract.md#m-h1), [M-C4](dev/contract.md#m-c4), [M-L9](dev/contract.md#m-l9), [N-P3](dev/contract.md#n-p3), [M-S1](dev/contract.md#m-s1), [M-S2](dev/contract.md#m-s2), [N-S2](dev/contract.md#n-s2), [N-S5](dev/contract.md#n-s5), [N-P2](dev/contract.md#n-p2), [M-P2](dev/contract.md#m-p2).

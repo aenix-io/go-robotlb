@@ -69,6 +69,58 @@ func TestServiceWithoutClassIsReconciledWhenUnclassedServicesAreHandled(t *testi
 	requireReconciled(t, h, "web")
 }
 
+func TestServiceWhoseProxyLabelEqualsTheConfiguredNameIsReconciled(t *testing.T) {
+	t.Parallel()
+
+	for name, class := range map[string]func(*corev1.Service){
+		"configured class": withClass(ownClass),
+		"class robotlb":    withClass("robotlb"),
+		"no class":         withoutClass,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			svc := lbService("web", class, withProxyLabel("edge-proxy"))
+			h := newHarness(t, objects(threeNodes(), objs(svc)), withArgs("--service-proxy-name=edge-proxy"))
+			requireReconciled(t, h, "web")
+		})
+	}
+}
+
+func TestServiceTheClusterProxyDoesNotServeGetsNoRequestNoFinalizerNoStatusAndNoEvent(t *testing.T) {
+	t.Parallel()
+
+	unlabelled := func(*corev1.Service) {}
+
+	for name, c := range map[string]struct {
+		setting string
+		label   func(*corev1.Service)
+	}{
+		"unset, labelled":             {"", withProxyLabel("edge-proxy")},
+		"unset, labelled empty":       {"", withProxyLabel("")},
+		"set, no label":               {"edge-proxy", unlabelled},
+		"set, labelled empty":         {"edge-proxy", withProxyLabel("")},
+		"set, another name":           {"edge-proxy", withProxyLabel("other-proxy")},
+		"set, the name in other case": {"edge-proxy", withProxyLabel("Edge-Proxy")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			svc := lbService("web", c.label, withIngress("192.0.2.1"))
+			h := newHarness(t, objects(threeNodes(), objs(svc)), withArgs("--service-proxy-name="+c.setting))
+			requireUntouched(t, h, "web", svc)
+		})
+	}
+}
+
+func TestServiceOfAnotherClassIsUntouchedWhateverItsProxyLabel(t *testing.T) {
+	t.Parallel()
+
+	svc := lbService("web", withClass("example.com/other"), withProxyLabel("edge-proxy"), withIngress("192.0.2.1"))
+	h := newHarness(t, objects(threeNodes(), objs(svc)), withArgs("--service-proxy-name=edge-proxy"))
+	requireUntouched(t, h, "web", svc)
+}
+
 func TestServiceOfAnotherClassGetsNoRequestNoFinalizerNoStatusAndNoEvent(t *testing.T) {
 	t.Parallel()
 
@@ -213,6 +265,31 @@ func TestServiceWithoutClassIsReleasedAndItsStatusClearedWhenUnclassedServicesSt
 	h.balancers.addresses = ours
 	after := requireReleased(t, h, svc)
 	assert.Empty(t, after.Status.LoadBalancer.Ingress)
+}
+
+func TestOwnedServiceTheClusterProxyStopsServingIsReleasedAndItsStatusCleared(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		setting string
+		label   func(*corev1.Service)
+	}{
+		"label added":                         {"", withProxyLabel("edge-proxy")},
+		"setting changed, no label":           {"edge-proxy", func(*corev1.Service) {}},
+		"setting changed, label of old value": {"edge-proxy", withProxyLabel("other-proxy")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			svc := lbService("web", withFinalizers(otherFin, controller.Finalizer), c.label,
+				withIngress(balancer.IPv4, "203.0.113.50"))
+			h := newHarness(t, objects(threeNodes(), objs(svc)), withArgs("--service-proxy-name="+c.setting))
+			h.balancers.addresses = ours
+
+			after := requireReleased(t, h, svc)
+			assert.Equal(t, []corev1.LoadBalancerIngress{{IP: "203.0.113.50"}}, after.Status.LoadBalancer.Ingress)
+		})
+	}
 }
 
 func TestFailedStatusClearDeletesNothingAndTheRetryClearsIt(t *testing.T) {
