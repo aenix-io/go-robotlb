@@ -18,7 +18,7 @@ kubectl get services --all-namespaces --output json \
 
 A listed Service loses its balancer when the balancer carries the Hetzner Cloud label `robotlb/service-uid` with the Service's UID. One without a balancer, for example because its ports have no `nodePort`, keeps its status and loses the finalizer and any managed certificate labelled for it that nobody else uses.
 
-A balancer without the `robotlb/service-uid` label is neither deleted nor adopted here: it stays in the project unmanaged, and its address stays in the Service status. robotlb before 0.1.4 did not set this label, so a balancer it made has none unless a later version added it. The command for [balancers without the label](#before-switching) lists them. Delete such a balancer by hand if no one needs it, or add `robotlb/service-uid` before the switch to have go-robotlb delete it.
+A balancer without the `robotlb/service-uid` label is neither deleted nor adopted here: it stays in the project unmanaged, and its address stays in the Service status. robotlb before 0.1.4 did not set this label. The command for [balancers without the label](#before-switching) lists them. Delete such a balancer by hand if no one needs it, or add `robotlb/service-uid` before the switch to have go-robotlb delete it.
 
 To keep the balancer of a listed Service, do one of these before go-robotlb starts:
 
