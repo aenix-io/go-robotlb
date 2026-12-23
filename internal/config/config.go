@@ -210,7 +210,7 @@ func Load(settings *viper.Viper) (*Config, error) {
 		LogFormat:                 parse(r, keyLogFormat, logging.ParseFormat),
 		LBClass:                   r.lbClass(),
 		HandleUnclassed:           r.boolean(keyHandleUnclassed),
-		ServiceProxyName:          settings.GetString(keyServiceProxyName),
+		ServiceProxyName:          r.serviceProxyName(),
 		LeaderElect:               r.boolean(keyLeaderElect),
 		LeaderElectionNamespace:   r.namespace(keyLeaderElectionNamespace),
 		LeaderElectionID:          r.objectName(keyLeaderElectionID),
@@ -438,6 +438,18 @@ func (r *reader) namespace(key string) string {
 	}
 
 	return namespace
+}
+
+// An empty service proxy name is the cluster's default proxy.
+func (r *reader) serviceProxyName() string {
+	name := r.settings.GetString(keyServiceProxyName)
+
+	problems := validation.IsValidLabelValue(name)
+	if len(problems) > 0 {
+		r.reject(keyServiceProxyName, errors.Newf("%q is not a label value: %s", name, strings.Join(problems, "; ")))
+	}
+
+	return name
 }
 
 func (r *reader) lbClass() string {
