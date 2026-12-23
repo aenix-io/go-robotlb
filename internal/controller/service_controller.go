@@ -187,9 +187,9 @@ func (r *ServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 }
 
 // serves reports whether svc is a LoadBalancer of a class the controller
-// serves.
+// serves whose node ports the configured service proxy opens.
 func (r *ServiceReconciler) serves(svc *corev1.Service) bool {
-	if svc.Spec.Type != corev1.ServiceTypeLoadBalancer {
+	if svc.Spec.Type != corev1.ServiceTypeLoadBalancer || !r.proxyServes(svc) {
 		return false
 	}
 
@@ -200,6 +200,18 @@ func (r *ServiceReconciler) serves(svc *corev1.Service) bool {
 	class := *svc.Spec.LoadBalancerClass
 
 	return class == r.Config.LBClass || class == ClassRobotlb
+}
+
+// proxyServes reports whether the configured service proxy handles svc. Without
+// a name it is kube-proxy's rule: the label excludes a Service by being
+// there, even empty.
+func (r *ServiceReconciler) proxyServes(svc *corev1.Service) bool {
+	name, labelled := svc.Labels[LabelServiceProxyName]
+	if r.Config.ServiceProxyName == "" {
+		return !labelled
+	}
+
+	return name == r.Config.ServiceProxyName
 }
 
 // failed turns the error of a reconcile or release into its outcome: a
