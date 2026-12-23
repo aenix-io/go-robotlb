@@ -82,12 +82,13 @@ Contract items: [M-C3](dev/contract.md#m-c3), [M-C4](dev/contract.md#m-c4), [N-C
 
 ## Ports and health checks
 
-A TCP port of the Service that has a `nodePort` becomes a service of the balancer that listens on the port and forwards to that `nodePort` on the targets, except port 80 while a redirect holds it ([M-L1](dev/contract.md#m-l1)). It speaks the protocol of `robotlb/lb-protocol`, `tcp` by default; [HTTPS](#https) describes port 80 next to a redirect and a port that waits for its managed certificate.
+A TCP port of the Service that has a `nodePort` becomes a service of the balancer that listens on the port and forwards to that `nodePort` on the targets, except port 80 while a redirect holds it ([M-L1](dev/contract.md#m-l1)) and the ports past the [port limit](#port-limit). It speaks the protocol of `robotlb/lb-protocol`, `tcp` by default; [HTTPS](#https) describes port 80 next to a redirect and a port that waits for its managed certificate.
 
 A port the balancer cannot serve gets an error in the Service status, under `status.loadBalancer.ingress[].ports[]`, and the controller raises a `LoadBalancerPortsNotExposed` event:
 
 - `robotlb.aenix.io/ProtocolNotSupported` for a UDP or SCTP port;
-- `robotlb.aenix.io/NodePortNotAllocated` for a port without a `nodePort`, as with `allocateLoadBalancerNodePorts: false`.
+- `robotlb.aenix.io/NodePortNotAllocated` for a port without a `nodePort`, as with `allocateLoadBalancerNodePorts: false`;
+- `robotlb.aenix.io/BalancerTypeLimitExceeded` for a port past the [port limit](#port-limit).
 
 A Service without a port the balancer can serve gets no new balancer, an existing balancer and the status stay as they are ([N-L5](dev/contract.md#n-l5)), and its reconcile fails with an event.
 
@@ -101,6 +102,14 @@ Each balancer service has a health check. Its interval, timeout and retries come
 A `Local` Service without a `healthCheckNodePort` is checked over TCP at the `nodePort`. `robotlb/lb-check-protocol` replaces the automatic check with one of each port's `nodePort`; see [health check annotations](annotations.md#health-check-annotations).
 
 Contract items: [M-L1](dev/contract.md#m-l1), [M-L5](dev/contract.md#m-l5), [N-L1](dev/contract.md#n-l1), [N-L5](dev/contract.md#n-l5).
+
+### Port limit
+
+Each balancer type holds a limited number of ports: `lb11` holds 5, `lb21` 15 and `lb31` 30. The controller reads the limit of the type the Service asks for from Hetzner Cloud. When the Service has more ports, the balancer gets the first ones in the order of `spec.ports`, and is otherwise reconciled as usual. The others get the error above, and the event says how many ports the type holds. Use fewer ports, or a larger type in `robotlb/balancer-type` or `--default-lb-type`. A port added before the others in `spec.ports` can take the place of one that is already served.
+
+A port without a balancer service for another reason, such as a UDP port, does not count. With `robotlb/http-redirect-http: "true"`, port 443 always gets a place, and port 80 does not count, since the redirect takes it over. While the redirect waits for the managed certificate, port 80 is not served by a balancer that is full.
+
+Contract items: [N-L15](dev/contract.md#n-l15), [M-L2](dev/contract.md#m-l2).
 
 ### PROXY protocol and ipMode
 
@@ -138,7 +147,7 @@ Contract items: [M-L9](dev/contract.md#m-l9), [N-L12](dev/contract.md#n-l12).
 
 `robotlb/http-redirect-http: "true"` turns the redirect on at the balancer's port 443, and the redirect holds port 80: while a port redirects, the balancer's service on port 80 is not deleted as unwanted, and the Service's port 80 is not added there again.
 
-A port 80 of the Service next to the redirect serves plain HTTP on its own `nodePort` while the redirect cannot be turned on yet. A port 443 the balancer already serves over HTTPS turns it on with the certificates it has; one without certificates yet waits for the managed certificate. Then the service on port 80 is deleted and the redirect is turned on.
+A port 80 of the Service next to the redirect serves plain HTTP on its own `nodePort` while the redirect cannot be turned on yet, unless the balancer has no place for it ([port limit](#port-limit)). A port 443 the balancer already serves over HTTPS turns it on with the certificates it has; one without certificates yet waits for the managed certificate. Then the service on port 80 is deleted and the redirect is turned on.
 
 Without a port 80 in the Service, the balancer's service on port 80 is deleted right away, also while the redirect waits: the `nodePort` it sends to is not the Service's any more, and Kubernetes may give it to another Service.
 
@@ -162,7 +171,7 @@ The controller raises events on the Service through the core `v1` Events API, fr
 | Reason | Type | When |
 | --- | --- | --- |
 | `SyncLoadBalancerFailed` | Warning | A reconcile or a release failed. The note says why, with a hint when the fix is in the Service, for example for a balancer that belongs to another Service. When a status write conflict is the reconcile's only failure, or a conflict on the status clear or the finalizer removal is a release's only failure, it is retried without this event after waits that double from one second to five minutes, and the Service counts in `robotlb_services_conflict_backoff` until it is reconciled successfully, released or forgotten by name ([M-P2](dev/contract.md#m-p2)); a sole conflict on adding the finalizer, which comes before any Hetzner Cloud request, is retried after one second. Outside rate-limit handling, a status conflict joined with another failure suppresses neither this event nor the returned error. When a rate limit and a status write conflict coincide, the rate-limit pause applies and this event is raised. |
-| `LoadBalancerPortsNotExposed` | Warning | Some ports have no balancer service; raised when the controller writes the status, and the note lists the ports with the reason. |
+| `LoadBalancerPortsNotExposed` | Warning | Some ports have no balancer service; raised when the controller writes the status, and the note lists the ports with the reason. For ports past the [port limit](#port-limit) it starts with the limit and what to do about it. |
 | `LoadBalancerTargetsDropped` | Warning | The balancer type holds fewer targets than the Service has target addresses, counting the balancer's server and label selector targets; the note says how many addresses were left out. |
 | `LoadBalancerTargetsMissing` | Warning | Hetzner Cloud refused some targets; the note gives their number, and the controller log says why. |
 | `LoadBalancerPrimaryIPsNotApplied` | Warning | An existing balancer does not have the Primary IPs the Service names; a balancer takes Primary IPs when it is created ([M-L6](dev/contract.md#m-l6)). |
