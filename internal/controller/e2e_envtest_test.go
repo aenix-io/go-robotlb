@@ -268,6 +268,87 @@ func TestE2EServiceGetsABalancerTheFinalizerAndAStatus(t *testing.T) {
 	assert.True(t, lb.PublicNet.Enabled, "a service without annotations got a balancer without a public interface")
 }
 
+// tcpPorts gives a service a TCP port for each of ports, and a UDP one
+// before the last.
+func tcpPorts(ports ...int32) func(*corev1.Service) {
+	return func(svc *corev1.Service) {
+		svc.Spec.Ports = nil
+		for _, port := range ports {
+			svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: fmt.Sprintf("p%d", port), Port: port, Protocol: corev1.ProtocolTCP})
+		}
+
+		svc.Spec.Ports = slices.Insert(svc.Spec.Ports, len(ports)-1, corev1.ServicePort{Name: "dns", Port: 53, Protocol: corev1.ProtocolUDP})
+	}
+}
+
+func listenPorts(lb schema.LoadBalancer) []int {
+	ports := make([]int, 0, len(lb.Services))
+	for i := range lb.Services {
+		ports = append(ports, lb.Services[i].ListenPort)
+	}
+
+	slices.Sort(ports)
+
+	return ports
+}
+
+func TestE2EServiceWithMorePortsThanItsTypeHoldsGetsABalancerWithTheFirstOnes(t *testing.T) {
+	c := newCluster(t)
+	c.addNode(t, "e2e-limit-a", "203.0.113.1")
+	c.addService(t, "web", tcpPorts(8001, 8002, 8003, 8004, 8005, 8006))
+
+	lb := c.converged(t, "web", "203.0.113.1")
+	assert.Equal(t, []int{8001, 8002, 8003, 8004, 8005}, listenPorts(lb))
+
+	ports := c.service(t, "web").Status.LoadBalancer.Ingress[0].Ports
+	require.Len(t, ports, 7)
+
+	for _, port := range ports[:5] {
+		assert.Nil(t, port.Error, "port %d has a place", port.Port)
+	}
+
+	assert.Equal(t, corev1.PortStatus{Port: 8006, Protocol: corev1.ProtocolTCP, Error: new(annotations.PortErrorTypeLimit)}, ports[6])
+	c.warned(t, "web", controller.ReasonPortsNotExposed, "type lb11 holds 5")
+
+	var events corev1.EventList
+	require.NoError(t, c.client.List(t.Context(), &events, client.InNamespace(c.namespace)))
+
+	warnings := slices.DeleteFunc(events.Items, func(e corev1.Event) bool { return e.Type != corev1.EventTypeWarning })
+	require.Len(t, warnings, 1)
+	assert.EqualValues(t, 1, warnings[0].Count)
+}
+
+func TestE2ERefusedTypeChangeKeepsTheLimitErrorOfAPort(t *testing.T) {
+	c := newCluster(t)
+	c.addNode(t, "e2e-refused-a", "203.0.113.1")
+	c.addService(t, "web", tcpPorts(8001, 8002, 8003, 8004, 8005, 8006))
+	c.converged(t, "web", "203.0.113.1")
+
+	c.fake.Fail(fakehcloud.Fault{
+		Match: fakehcloud.Call(http.MethodPost, "/actions/change_type"), Status: http.StatusForbidden, Code: "forbidden",
+	})
+	c.updateService(t, "web", func(svc *corev1.Service) { svc.Annotations = map[string]string{annotations.BalancerType: "lb21"} })
+	c.warned(t, "web", controller.ReasonSyncFailed, "change the type")
+
+	lb, found := c.balancerOf(t, "web")
+	require.True(t, found)
+	assert.NotContains(t, listenPorts(lb), 8006)
+	assert.Equal(t, new(annotations.PortErrorTypeLimit), c.service(t, "web").Status.LoadBalancer.Ingress[0].Ports[6].Error)
+}
+
+func TestE2EPortsThatCannotBeExposedTakeNoPlaceInTheServiceLimit(t *testing.T) {
+	c := newCluster(t)
+	c.addNode(t, "e2e-unexposed-a", "203.0.113.1")
+	c.addService(t, "web", tcpPorts(8001, 8002, 8003, 8004, 8005))
+
+	lb := c.converged(t, "web", "203.0.113.1")
+	assert.Equal(t, []int{8001, 8002, 8003, 8004, 8005}, listenPorts(lb))
+
+	for _, port := range c.service(t, "web").Status.LoadBalancer.Ingress[0].Ports {
+		assert.Equal(t, port.Protocol == corev1.ProtocolUDP, port.Error != nil, "port %d/%s", port.Port, port.Protocol)
+	}
+}
+
 func TestE2EServiceOfAnotherClassMakesNoRequest(t *testing.T) {
 	c := newCluster(t)
 	c.addNode(t, "e2e-foreign-a", "203.0.113.1")

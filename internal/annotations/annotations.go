@@ -78,6 +78,9 @@ const (
 const (
 	PortErrorProtocolNotSupported = "robotlb.aenix.io/ProtocolNotSupported"
 	PortErrorNodePortNotAllocated = "robotlb.aenix.io/NodePortNotAllocated"
+	// PortErrorTypeLimit is the error of a port the balancer type has no
+	// place for.
+	PortErrorTypeLimit = "robotlb.aenix.io/BalancerTypeLimitExceeded"
 )
 
 // ErrInvalid marks every error Parse returns for an annotation or a spec

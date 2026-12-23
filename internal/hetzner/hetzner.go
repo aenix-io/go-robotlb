@@ -203,6 +203,10 @@ type Result struct {
 	// TargetsDropped is how many of the wanted IP targets the limit of the
 	// balancer type left out.
 	TargetsDropped int
+	// ServicesDropped are the listen ports of the spec the service limit of
+	// the balancer type left out, and MaxServices is that limit.
+	ServicesDropped []int
+	MaxServices     int
 	// PrimaryIPsNotApplied are the Primary IPs of the spec, as it names
 	// them, that the existing balancer does not have, those that do not
 	// exist included.
