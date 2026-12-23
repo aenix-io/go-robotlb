@@ -52,13 +52,15 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 
 	cancel()
 
+	settings.PortErrors = append(settings.PortErrors, leftOut(svc, &result, err != nil)...)
+
 	if err != nil {
 		var statusErr error
 
 		// A later step failed after the balancer was found or created, so
 		// its address is published all the same, if it has one.
 		if len(r.ingress(svc, settings, result.Balancer)) > 0 {
-			statusErr = r.writeStatus(ctx, svc, settings, result.Balancer)
+			statusErr = r.writeStatus(ctx, svc, settings, &result)
 		}
 
 		reconcileErr := errors.Mark(errors.Wrap(err, "failed to reconcile the load balancer"), errHetznerReconcile)
@@ -66,7 +68,7 @@ func (r *ServiceReconciler) reconcile(ctx context.Context, svc *corev1.Service) 
 		return ctrl.Result{}, errors.Join(reconcileErr, statusErr)
 	}
 
-	err = r.writeStatus(ctx, svc, settings, result.Balancer)
+	err = r.writeStatus(ctx, svc, settings, &result)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -258,10 +260,52 @@ func (r *ServiceReconciler) targetIPs(ctx context.Context, svc *corev1.Service, 
 	return targets.Addresses(selected, settings.Private()), nil
 }
 
+// leftOut returns the status of each port of svc the balancer type has no
+// place for. A reconcile that failed may not have added a port that has a
+// place now, so a port the status of svc names stays among them.
+func leftOut(svc *corev1.Service, result *hetzner.Result, failed bool) []corev1.PortStatus {
+	var ports []corev1.PortStatus
+
+	for _, port := range svc.Spec.Ports {
+		tcp := port.Protocol == corev1.ProtocolTCP || port.Protocol == ""
+		if !tcp || port.NodePort == 0 {
+			continue
+		}
+
+		if slices.Contains(result.ServicesDropped, int(port.Port)) || failed && wasLeftOut(svc, port.Port) {
+			ports = append(ports, corev1.PortStatus{Port: port.Port, Protocol: corev1.ProtocolTCP, Error: new(annotations.PortErrorTypeLimit)})
+		}
+	}
+
+	return ports
+}
+
+// wasLeftOut reports whether the status of svc says that the balancer type
+// has no place for port.
+func wasLeftOut(svc *corev1.Service, port int32) bool {
+	return slices.ContainsFunc(svc.Status.LoadBalancer.Ingress, func(ingress corev1.LoadBalancerIngress) bool {
+		return slices.ContainsFunc(ingress.Ports, func(status corev1.PortStatus) bool {
+			return status.Port == port && status.Error != nil && *status.Error == annotations.PortErrorTypeLimit
+		})
+	})
+}
+
+// limitNote says what to do about the ports the balancer type has no place
+// for, and is empty without any. It goes before the list of ports, which
+// may be longer than a note.
+func limitNote(settings *annotations.Settings, result *hetzner.Result) string {
+	if len(result.ServicesDropped) == 0 {
+		return ""
+	}
+
+	return fmt.Sprintf("the service has %d ports that need a place and a balancer of type %s holds %d: use fewer ports, or a larger type through %s or --default-lb-type; ",
+		result.MaxServices+len(result.ServicesDropped), settings.Type, result.MaxServices, annotations.BalancerType)
+}
+
 // writeStatus writes the balancer's addresses and the state of every port
 // to the status of svc, unless the status already says so.
-func (r *ServiceReconciler) writeStatus(ctx context.Context, svc *corev1.Service, settings *annotations.Settings, balancer hetzner.Balancer) error {
-	want := corev1.LoadBalancerStatus{Ingress: r.ingress(svc, settings, balancer)}
+func (r *ServiceReconciler) writeStatus(ctx context.Context, svc *corev1.Service, settings *annotations.Settings, result *hetzner.Result) error {
+	want := corev1.LoadBalancerStatus{Ingress: r.ingress(svc, settings, result.Balancer)}
 	if equality.Semantic.DeepEqual(svc.Status.LoadBalancer, want) {
 		return nil
 	}
@@ -275,7 +319,7 @@ func (r *ServiceReconciler) writeStatus(ctx context.Context, svc *corev1.Service
 	}
 
 	if len(settings.PortErrors) > 0 {
-		r.warn(svc, ReasonPortsNotExposed, "the load balancer does not expose "+describePorts(settings.PortErrors))
+		r.warn(svc, ReasonPortsNotExposed, limitNote(settings, result)+"the load balancer does not expose "+describePorts(settings.PortErrors))
 	}
 
 	return nil

@@ -16,22 +16,25 @@ import (
 func (c *Client) converge(ctx context.Context, balancer *hcloud.LoadBalancer, spec *Spec, found *found, result *Result) error {
 	result.PrimaryIPsNotApplied = notApplied(balancer, spec, found)
 
-	limit, err := c.MaxTargets(ctx, spec.Type)
+	lbType, err := c.typeNamed(ctx, spec.Type)
 	if err != nil {
 		return err
 	}
 
+	services, dropped := fit(spec.Services, lbType.MaxServices)
+	result.ServicesDropped, result.MaxServices = dropped, lbType.MaxServices
+
 	// Server and label selector targets take places in the type's limit too.
 	var planned []string
 
-	planned, result.TargetsDropped = plan(spec.Targets, limit-foreignTargets(balancer))
+	planned, result.TargetsDropped = plan(spec.Targets, lbType.MaxTargets-foreignTargets(balancer))
 
 	err = c.convergeAlgorithm(ctx, balancer, spec.Algorithm)
 	if err != nil {
 		return err
 	}
 
-	err = c.convergeType(ctx, balancer, spec.Type, planned, limit)
+	err = c.convergeType(ctx, balancer, lbType, planned, services)
 	if err != nil {
 		return err
 	}
@@ -46,7 +49,7 @@ func (c *Client) converge(ctx context.Context, balancer *hcloud.LoadBalancer, sp
 		return err
 	}
 
-	err = c.convergeServices(ctx, balancer, spec.Services, certificatesOf(found.certificates, managed))
+	err = c.convergeServices(ctx, balancer, services, lbType.MaxServices, certificatesOf(found.certificates, managed))
 	if err != nil {
 		return err
 	}
@@ -155,23 +158,29 @@ func (c *Client) convergeAlgorithm(ctx context.Context, balancer *hcloud.LoadBal
 }
 
 // convergeType changes the type. Hetzner refuses a type that holds fewer
-// targets than the balancer has, so for such a type the IP targets that
-// are not planned go first.
-func (c *Client) convergeType(ctx context.Context, balancer *hcloud.LoadBalancer, lbType string, planned []string, limit int) error {
-	if balancer.LoadBalancerType != nil && balancer.LoadBalancerType.Name == lbType {
+// targets or services than the balancer has, so for such a type the IP
+// targets that are not planned and the services that have no place go
+// first.
+func (c *Client) convergeType(ctx context.Context, balancer *hcloud.LoadBalancer, lbType *hcloud.LoadBalancerType, planned []string, services []Service) error {
+	if balancer.LoadBalancerType != nil && balancer.LoadBalancerType.Name == lbType.Name {
 		return nil
 	}
 
-	if limit < len(balancer.Targets) {
+	if lbType.MaxTargets < len(balancer.Targets) {
 		err := c.removeUnplanned(ctx, balancer, planned)
 		if err != nil {
 			return err
 		}
 	}
 
-	return c.act(ctx, "change the type of load balancer "+quote(balancer.Name)+" to "+lbType, func() (*hcloud.Action, *hcloud.Response, error) {
+	err := c.shrinkServices(ctx, balancer, services, lbType.MaxServices)
+	if err != nil {
+		return err
+	}
+
+	return c.act(ctx, "change the type of load balancer "+quote(balancer.Name)+" to "+lbType.Name, func() (*hcloud.Action, *hcloud.Response, error) {
 		return c.api.LoadBalancer.ChangeType(ctx, balancer, hcloud.LoadBalancerChangeTypeOpts{
-			LoadBalancerType: &hcloud.LoadBalancerType{Name: lbType},
+			LoadBalancerType: &hcloud.LoadBalancerType{Name: lbType.Name},
 		})
 	})
 }
