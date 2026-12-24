@@ -97,6 +97,34 @@ func TestServicesPastTheLimitOfTheTypeAreLeftOutInTheOrderOfTheSpec(t *testing.T
 	assert.Empty(t, h.fake.Mutations(), "another reconcile chose other ports")
 }
 
+func TestHetznerIsNeverAskedForAServicePastTheLimit(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		have     []int
+		commands []string
+	}{
+		"on an empty balancer": {
+			commands: []string{"add_service", "add_service", "add_service", "add_service", "add_service"},
+		},
+		"on a full balancer that serves another port": {
+			have:     []int{81, 82, 83, 84, 86},
+			commands: []string{"delete_service", "add_service"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			h.fake.AddBalancer(balancerOn("lb11", tt.have...))
+
+			_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withServices(onPorts(81, 82, 83, 84, 85, 86)...)))
+			require.NoError(t, err)
+			assert.Equal(t, tt.commands, commands(h.fake.Journal()))
+		})
+	}
+}
+
 func TestAsManyServicesAsTheTypeHoldsLeaveNoneOut(t *testing.T) {
 	t.Parallel()
 
