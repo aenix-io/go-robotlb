@@ -31,7 +31,7 @@ Contract items: [M-P1](dev/contract.md#m-p1), [N-P1](dev/contract.md#n-p1), [M-K
 | `--default-lb-timeout` | `ROBOTLB_DEFAULT_LB_TIMEOUT` | `10` | Health check timeout in seconds, 1 to 60 and not above `--default-lb-interval`. |
 | `--default-lb-interval` | `ROBOTLB_DEFAULT_LB_INTERVAL` | `15` | Health check interval in seconds, 3 to 60 and not below `--default-lb-timeout`. |
 | `--default-lb-location` | `ROBOTLB_DEFAULT_LB_LOCATION` | empty | Hetzner Cloud location of new balancers. Empty places a new balancer by its Primary IP or its network, else in `hel1`; see [placement](behaviour.md#placement). |
-| `--default-lb-type` | `ROBOTLB_DEFAULT_LB_TYPE` | `lb11` | Hetzner Cloud balancer type. |
+| `--default-lb-type` | `ROBOTLB_DEFAULT_LB_TYPE` | `lb11` | Hetzner Cloud balancer type. Changing it [interrupts traffic](annotations.md#what-a-change-does). |
 | `--default-lb-algorithm` | `ROBOTLB_DEFAULT_LB_ALGORITHM` | `least-connections` | Balancer algorithm: `round-robin` or `least-connections`. |
 | `--default-lb-proxy-mode-enabled` | `ROBOTLB_DEFAULT_LB_PROXY_MODE_ENABLED` | `false` | Send the PROXY protocol header to the targets. |
 | `--default-ip-mode` | `ROBOTLB_DEFAULT_IP_MODE` | `VIP` | `ipMode` written to the Service status: `VIP` or `Proxy`. A Service with the PROXY protocol gets `Proxy` whatever this says, unless `robotlb/ip-mode` names another ([M-L1](dev/contract.md#m-l1)). |

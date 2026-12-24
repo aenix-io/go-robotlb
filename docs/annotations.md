@@ -15,7 +15,7 @@ A Service tunes its balancer with `robotlb/*` annotations. An annotation wins ov
 | `robotlb/lb-network` | Name of the private network to attach the balancer to. An empty value turns the default network off for this Service. | `--default-network` |
 | `robotlb/lb-private-ip` | IPv4 address of the balancer in its network. Ignored when the balancer has no network. | Hetzner Cloud picks an address. |
 | `robotlb/lb-location` | Hetzner Cloud location, such as `fsn1`. Not empty. Used when the balancer is created; see [what a change does](#what-a-change-does). | `--default-lb-location`; when that is empty too, see [placement](behaviour.md#placement). |
-| `robotlb/balancer-type` | Hetzner Cloud balancer type, such as `lb21`. Not empty. The type limits how many [targets](behaviour.md#target-limit) and [ports](behaviour.md#port-limit) the balancer has. | `--default-lb-type`, lb11 |
+| `robotlb/balancer-type` | Hetzner Cloud balancer type, such as `lb21`. Not empty. The type limits how many [targets](behaviour.md#target-limit) and [ports](behaviour.md#port-limit) the balancer has. Changing it [interrupts traffic](#what-a-change-does). | `--default-lb-type`, lb11 |
 | `robotlb/lb-algorithm` | `round-robin` or `least-connections`. | `--default-lb-algorithm`, least-connections |
 | `robotlb/ip-mode` | `VIP` or `Proxy`: the `ipMode` in the Service status. | `Proxy` with the PROXY protocol, else `--default-ip-mode` |
 | `robotlb/lb-public-interface` | `true` or `false`. `false` gives a balancer without a public address, reachable in its network. | `true` |
@@ -49,6 +49,8 @@ The controller applies a changed annotation to the existing balancer: the health
 - `robotlb/lb-primary-ipv4` and `robotlb/lb-primary-ipv6`: a balancer keeps the addresses it was created with, so a Primary IP named later is not applied.
 
 Removing `robotlb/lb-ipv4-rdns` or `robotlb/lb-ipv6-rdns` leaves the reverse DNS as it is.
+
+Changing the type interrupts traffic. Hetzner Cloud restarts the health checks of all the balancer's services, and the balancer forwards nothing until they pass again. With the default health check this takes about 20 seconds. A changed `--default-lb-type` does the same to every balancer whose Service has no `robotlb/balancer-type`.
 
 Before changing to a type that holds fewer targets, the controller removes the IP targets the new type leaves out, and before a type that holds fewer ports, the balancer services on ports that are not wanted or have no place there ([N-L15](dev/contract.md#n-l15)). Hetzner Cloud refuses the change when the balancer's server and label selector targets alone do not fit the new type.
 

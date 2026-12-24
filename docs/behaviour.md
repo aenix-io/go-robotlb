@@ -74,7 +74,7 @@ Contract items: [M-C1](dev/contract.md#m-c1), [M-C2](dev/contract.md#m-c2), [N-C
 
 ### Target limit
 
-Each balancer type holds a limited number of targets. The controller sorts and deduplicates the addresses and keeps as many as the type holds, less the server and label selector targets the balancer already has; the cut is the same from one reconcile to the next. When addresses are left out, a `LoadBalancerTargetsDropped` event says how many. A larger type in `robotlb/balancer-type` makes room.
+Each balancer type holds a limited number of targets. The controller sorts and deduplicates the addresses and keeps as many as the type holds, less the server and label selector targets the balancer already has; the cut is the same from one reconcile to the next. When addresses are left out, a `LoadBalancerTargetsDropped` event says how many. A larger type in `robotlb/balancer-type` makes room, but [changing the type interrupts traffic](annotations.md#what-a-change-does).
 
 Hetzner Cloud can refuse a single target for good, for example an address it does not accept. The controller logs why and adds the other targets, and a `LoadBalancerTargetsMissing` event gives the number of refused targets. It tries again after 30 seconds, then after waits that double while targets stay missing, up to `--resync-interval`. When there are targets to keep and the balancer ends up with none of them, the reconcile fails ([M-C4](dev/contract.md#m-c4)).
 
@@ -105,7 +105,7 @@ Contract items: [M-L1](dev/contract.md#m-l1), [M-L5](dev/contract.md#m-l5), [N-L
 
 ### Port limit
 
-Each balancer type holds a limited number of ports: `lb11` holds 5, `lb21` 15 and `lb31` 30. The controller reads the limit of the type the Service asks for from Hetzner Cloud. When the Service has more ports, the balancer gets the first ones in the order of `spec.ports`, and is otherwise reconciled as usual. The others get the error above, and the event says how many ports the type holds. Use fewer ports, or a larger type in `robotlb/balancer-type` or `--default-lb-type`. A port added before the others in `spec.ports` can take the place of one that is already served.
+Each balancer type holds a limited number of ports: `lb11` holds 5, `lb21` 15 and `lb31` 30. The controller reads the limit of the type the Service asks for from Hetzner Cloud. When the Service has more ports, the balancer gets the first ones in the order of `spec.ports`, and is otherwise reconciled as usual. The others get the error above, and the event says how many ports the type holds. Use fewer ports, or a larger type in `robotlb/balancer-type` or `--default-lb-type`. Changing the type [interrupts traffic](annotations.md#what-a-change-does): Hetzner Cloud restarts the health checks, and the balancer forwards nothing until they pass, about 20 seconds with the default health check. A port added before the others in `spec.ports` can take the place of one that is already served.
 
 A port without a balancer service for another reason, such as a UDP port, does not count. With `robotlb/http-redirect-http: "true"`, port 443 always gets a place, and port 80 does not count, since the redirect takes it over. While the redirect waits for the managed certificate, port 80 is not served by a balancer that is full.
 
