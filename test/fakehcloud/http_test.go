@@ -1,6 +1,7 @@
 package fakehcloud_test
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
@@ -21,6 +22,12 @@ func addService(t *testing.T, api *hcloud.Client, balancer *hcloud.LoadBalancer,
 	}
 
 	return api.Action.WaitFor(t.Context(), action) //nolint:wrapcheck // the tests assert on the API error
+}
+
+func tcpService(port int) hcloud.LoadBalancerAddServiceOpts {
+	return hcloud.LoadBalancerAddServiceOpts{
+		Protocol: hcloud.LoadBalancerServiceProtocolTCP, ListenPort: new(port), DestinationPort: new(30000 + port),
+	}
 }
 
 func httpsService(port int, certificates ...int64) hcloud.LoadBalancerAddServiceOpts {
@@ -117,12 +124,70 @@ func TestFakeReservesPort80ForARedirectToHTTPS(t *testing.T) {
 	redirect.HTTP.RedirectHTTP = new(true)
 	require.NoError(t, addService(t, api, balancer, redirect))
 
-	plain := hcloud.LoadBalancerAddServiceOpts{Protocol: hcloud.LoadBalancerServiceProtocolTCP, ListenPort: new(80), DestinationPort: new(30080)}
-	requireAPIError(t, addService(t, api, balancer, plain), "source_port_already_used")
+	requireAPIError(t, addService(t, api, balancer, tcpService(80)), "source_port_already_used")
 
 	second := httpsService(8443, certificate)
 	second.HTTP.RedirectHTTP = new(true)
 	requireAPIError(t, addService(t, api, balancer, second), "source_port_already_used")
+}
+
+func requireServiceLimit(t *testing.T, err error, message string) {
+	t.Helper()
+
+	var apiErr hcloud.Error
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, hcloud.ErrorCode("resource_limit_exceeded"), apiErr.Code)
+	assert.Equal(t, message, apiErr.Message)
+	assert.Equal(t, http.StatusForbidden, apiErr.Response().StatusCode)
+}
+
+func TestFakeRefusesAServiceTheBalancerTypeHasNoPlaceFor(t *testing.T) {
+	t.Parallel()
+
+	for lbType, tt := range map[string]struct {
+		holds   int
+		message string
+	}{
+		"lb11": {holds: 5, message: "a load balancer cannot have more than 5 listeners"},
+		"lb21": {holds: 15, message: "a load balancer cannot have more than 15 listeners"},
+	} {
+		t.Run(lbType, func(t *testing.T) {
+			t.Parallel()
+
+			fake := fakehcloud.New()
+			balancer := &hcloud.LoadBalancer{ID: fake.AddBalancer(&schema.LoadBalancer{Name: "web", LoadBalancerType: schema.LoadBalancerType{Name: lbType}})}
+			api := client(t, fake)
+
+			for i := range tt.holds {
+				require.NoError(t, addService(t, api, balancer, tcpService(81+i)))
+			}
+
+			requireServiceLimit(t, addService(t, api, balancer, tcpService(8080)), tt.message)
+
+			got, ok := fake.Balancer(balancer.ID)
+			require.True(t, ok)
+			assert.Len(t, got.Services, tt.holds)
+		})
+	}
+}
+
+func TestFakeCountsARedirectToHTTPSAsOneService(t *testing.T) {
+	t.Parallel()
+
+	fake := fakehcloud.New()
+	certificate := fake.AddCertificate(&schema.Certificate{Name: "uploaded"})
+	balancer := &hcloud.LoadBalancer{ID: fake.AddBalancer(&schema.LoadBalancer{Name: "web"})}
+	api := client(t, fake)
+
+	for port := 81; port <= 84; port++ {
+		require.NoError(t, addService(t, api, balancer, tcpService(port)))
+	}
+
+	redirect := httpsService(443, certificate)
+	redirect.HTTP.RedirectHTTP = new(true)
+	require.NoError(t, addService(t, api, balancer, redirect), "the port 80 the redirect holds took a place")
+
+	requireServiceLimit(t, addService(t, api, balancer, tcpService(80)), "a load balancer cannot have more than 5 listeners")
 }
 
 func TestFakeCreatesAManagedCertificatePendingUntilItIsIssued(t *testing.T) {
