@@ -1,6 +1,7 @@
 package fakehcloud
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 
@@ -102,6 +103,15 @@ func (s *Server) addService(balancer *schema.LoadBalancer, body []byte) *apiErro
 
 	if req.ListenPort == nil || req.DestinationPort == nil {
 		return invalidInput("listen_port and destination_port are required")
+	}
+
+	// The API answers with the limit even when the port is taken too.
+	lbType, ok := s.typeByName(balancer.LoadBalancerType.Name)
+	if ok && len(balancer.Services) >= lbType.MaxServices {
+		return &apiError{
+			http.StatusForbidden, codeLimitExceeded,
+			fmt.Sprintf("a load balancer cannot have more than %d listeners", lbType.MaxServices),
+		}
 	}
 
 	if portTaken(balancer, *req.ListenPort, -1) {

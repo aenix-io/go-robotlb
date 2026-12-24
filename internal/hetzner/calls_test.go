@@ -187,9 +187,10 @@ func TestPermanentErrorsAreNotRetried(t *testing.T) {
 	t.Parallel()
 
 	for code, status := range map[string]int{
-		"invalid_input": http.StatusBadRequest,
-		"protected":     http.StatusForbidden,
-		"not_found":     http.StatusNotFound,
+		"invalid_input":           http.StatusBadRequest,
+		"protected":               http.StatusForbidden,
+		"resource_limit_exceeded": http.StatusForbidden,
+		"not_found":               http.StatusNotFound,
 	} {
 		t.Run(code, func(t *testing.T) {
 			t.Parallel()

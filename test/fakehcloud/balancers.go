@@ -523,7 +523,7 @@ func (s *Server) addTarget(balancer *schema.LoadBalancer, body []byte) *apiError
 
 	lbType, ok := s.typeByName(balancer.LoadBalancerType.Name)
 	if ok && len(balancer.Targets) >= lbType.MaxTargets {
-		return &apiError{http.StatusForbidden, "resource_limit_exceeded", "target limit of the type reached"}
+		return &apiError{http.StatusForbidden, codeLimitExceeded, "target limit of the type reached"}
 	}
 
 	balancer.Targets = append(balancer.Targets, IPTarget(req.IP.IP))

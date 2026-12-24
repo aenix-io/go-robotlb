@@ -97,6 +97,34 @@ func TestServicesPastTheLimitOfTheTypeAreLeftOutInTheOrderOfTheSpec(t *testing.T
 	assert.Empty(t, h.fake.Mutations(), "another reconcile chose other ports")
 }
 
+func TestHetznerIsNeverAskedForAServicePastTheLimit(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		have     []int
+		commands []string
+	}{
+		"on an empty balancer": {
+			commands: []string{"add_service", "add_service", "add_service", "add_service", "add_service"},
+		},
+		"on a full balancer that serves another port": {
+			have:     []int{81, 82, 83, 84, 86},
+			commands: []string{"delete_service", "add_service"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			h.fake.AddBalancer(balancerOn("lb11", tt.have...))
+
+			_, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withServices(onPorts(81, 82, 83, 84, 85, 86)...)))
+			require.NoError(t, err)
+			assert.Equal(t, tt.commands, commands(h.fake.Journal()))
+		})
+	}
+}
+
 func TestAsManyServicesAsTheTypeHoldsLeaveNoneOut(t *testing.T) {
 	t.Parallel()
 
@@ -201,6 +229,56 @@ func TestPort80IsNotAddedToAFullBalancerWhileTheRedirectWaits(t *testing.T) {
 	assert.Equal(t, []int{443, 8441, 8442, 8443, 8444}, portsOf(&balancer))
 	assert.Equal(t, nodes, ipTargets(&balancer), "the targets waited for the certificate")
 	assert.Empty(t, result.ServicesDropped)
+}
+
+// The ports next to the redirect need no certificate, so they are added
+// while it waits.
+func TestPort80TakesOnlyAPlaceLeftOverWhileTheRedirectWaits(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		have, plain []int
+		want        []int
+		commands    []string
+	}{
+		"every place is needed": {
+			have: []int{443}, plain: []int{81, 82, 83, 84}, want: []int{81, 82, 83, 84, 443},
+			commands: []string{"add_service", "add_service", "add_service", "add_service"},
+		},
+		"one place is free": {
+			have: []int{443, 81, 82, 83}, plain: []int{81, 82, 83, 84}, want: []int{81, 82, 83, 84, 443},
+			commands: []string{"add_service"},
+		},
+		"the balancer is full": {
+			have: []int{443, 81, 82, 83, 84}, plain: []int{81, 82, 83, 84}, want: []int{81, 82, 83, 84, 443},
+			commands: []string{},
+		},
+		"a place is left over": {
+			have: []int{443}, plain: []int{81, 82, 83}, want: []int{80, 81, 82, 83, 443},
+			commands: []string{"add_service", "add_service", "add_service", "add_service"},
+		},
+	} {
+		redirect := redirecting(nil, 443)
+		for order, services := range map[string][]hetzner.Service{
+			"port 80 first": slices.Concat(onPorts(80), redirect, onPorts(tt.plain...)),
+			"port 80 last":  slices.Concat(redirect, onPorts(tt.plain...), onPorts(80)),
+		} {
+			t.Run(name+", "+order, func(t *testing.T) {
+				t.Parallel()
+
+				h := newHarness(t)
+				id := h.fake.AddBalancer(balancerOn("lb11", tt.have...))
+
+				result, err := h.client.Reconcile(t.Context(), newSpec("uid-1", withManagedCertificate(managedDomain), withServices(services...)))
+				require.NoError(t, err)
+				require.True(t, result.CertificatePending)
+
+				balancer := h.balancer(t, id)
+				assert.Equal(t, tt.want, portsOf(&balancer))
+				assert.Equal(t, tt.commands, slices.DeleteFunc(commands(h.fake.Journal()), func(c string) bool { return c != "add_service" }))
+			})
+		}
+	}
 }
 
 func TestPort80GetsTheLastPlaceOfABalancer(t *testing.T) {

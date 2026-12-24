@@ -83,9 +83,8 @@ func protocolOf(svc *Service) ServiceProtocol {
 // holds it. A listener of the spec on port 80 is wanted only until the
 // redirect the spec asks for can be turned on. An https service that
 // waits for the managed certificate keeps the certificates it has, or is
-// not added yet. Nothing is added to a balancer that already has limit
-// services: while the redirect waits, the one on port 80 can be one too
-// many.
+// not added yet. The balancer never gets more than limit services: while
+// the redirect waits, the one on port 80 can be one too many.
 func (c *Client) convergeServices(ctx context.Context, balancer *hcloud.LoadBalancer, services []Service, limit int, certificates certificateIDs) error {
 	wanted := byPort(services)
 
@@ -98,12 +97,6 @@ func (c *Client) convergeServices(ctx context.Context, balancer *hcloud.LoadBala
 		return err
 	}
 
-	present := map[int]bool{}
-
-	for i := range balancer.Services {
-		present[balancer.Services[i].ListenPort] = true
-	}
-
 	// What frees port 80 goes before what takes it: a redirect turned off
 	// before one turned on elsewhere.
 	for _, takesPort80 := range []bool{false, true} {
@@ -113,14 +106,28 @@ func (c *Client) convergeServices(ctx context.Context, balancer *hcloud.LoadBala
 		}
 	}
 
+	return c.addServices(ctx, balancer, services, wanted, limit, certificates)
+}
+
+// addServices adds the wanted services balancer does not have, in their
+// order, until it has limit services. Next to a redirect port 80 goes last:
+// it takes no place of its own, only one that is left over.
+func (c *Client) addServices(ctx context.Context, balancer *hcloud.LoadBalancer, services []Service, wanted map[int]*Service, limit int, certificates certificateIDs) error {
+	i := slices.IndexFunc(services, func(svc Service) bool { return svc.ListenPort == redirectPort })
+	if i >= 0 && redirectsHTTP(services) {
+		services = append(slices.Delete(slices.Clone(services), i, i+1), services[i])
+	}
+
+	count := len(balancer.Services)
+
 	for i := range services {
 		svc := &services[i]
-		if wanted[svc.ListenPort] != svc || present[svc.ListenPort] {
+		if wanted[svc.ListenPort] == nil || serviceOn(balancer, svc.ListenPort) != nil {
 			continue
 		}
 
 		ids, ready := certificates.of(svc)
-		if !ready || len(present) >= limit {
+		if !ready || count >= limit {
 			continue
 		}
 
@@ -128,6 +135,8 @@ func (c *Client) convergeServices(ctx context.Context, balancer *hcloud.LoadBala
 		if err != nil {
 			return err
 		}
+
+		count++
 	}
 
 	return nil

@@ -72,6 +72,7 @@ const (
 	targetIP           = "ip"
 	statusSuccess      = "success"
 	codeJSONError      = "json_error"
+	codeLimitExceeded  = "resource_limit_exceeded"
 	nameUsed           = "name is already used"
 	defaultPerPage     = 25
 	// createdUnix is when every seeded and created resource was created.
